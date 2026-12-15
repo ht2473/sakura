@@ -348,6 +348,22 @@ describe("вкладки и окно агента", () => {
     expect(chrome.tabs.create).toHaveBeenCalledWith({ url: "https://example.org/", active: true, windowId: 7 });
   });
 
+  test("tabs.reload делает Ctrl+F5 (bypassCache: true) в той же вкладке; tabs.navigate переходит в той же вкладке", async () => {
+    const { agent, chrome } = setup();
+    const r = await agent.handle("tabs.reload", { tab_id: 11, bypass_cache: true });
+    expect(r.status).toBe("done");
+    expect(chrome.tabs.reload).toHaveBeenCalledWith(11, { bypassCache: true });
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+
+    const r2 = await agent.handle("tabs.navigate", { tab_id: 11, url: "https://e.muiv.ru/course/view.php?id=10" });
+    expect(r2.status).toBe("done");
+    expect(chrome.tabs.update).toHaveBeenCalledWith(11, { url: "https://e.muiv.ru/course/view.php?id=10" });
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+
+    const bad = await agent.handle("tabs.navigate", { tab_id: 11, url: "javascript:alert(1)" });
+    expect(bad.status).toBe("error");
+  });
+
   test("неизвестная вкладка — not_found; неизвестное действие — unsupported", async () => {
     const { agent } = setup();
     expect((await agent.handle("tabs.close", { tab_id: 5 })).status).toBe("not_found");

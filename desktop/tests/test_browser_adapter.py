@@ -125,7 +125,8 @@ def test_schema_enums_are_all_mapped():
     assert set(SCHEMA["page_scroll"]["props"]["direction"]["enum"]) == {"up", "down", "top", "bottom"}
     assert all("note" in s["required"] for s in SCHEMA.values())
     assert set(SCHEMA) - {"done", "fail"} == {
-        "tabs_list", "tabs_activate", "tabs_new", "tabs_close", "page_observe", "page_act", "page_shot",
+        "tabs_list", "tabs_activate", "tabs_new", "tabs_close", "tabs_reload", "tabs_navigate",
+        "page_observe", "page_act", "page_shot",
         "page_forms", "page_questions", "page_fill_form", "page_upload", "page_scroll"}
 
 

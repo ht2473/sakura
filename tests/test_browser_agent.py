@@ -1272,7 +1272,7 @@ def test_moodle_fast_path_skips_llm_for_questions_and_next_and_scrolls_or_reload
     a4 = asyncio.run(desk.step(observation=obs(url=url, elements=els_no_next), last_result=OK))
     a5 = asyncio.run(desk.step(observation=obs(url=url, elements=els_no_next), last_result=OK))
     assert a4["action"] == {"tool": "page_scroll", "args": {"direction": "bottom"}}
-    assert a5["action"] == {"tool": "tabs_new", "args": {"url": url}}
+    assert a5["action"] == {"tool": "tabs_reload", "args": {"bypass_cache": True}}
 
     # Если кнопка «Следующая страница» отключена (disabled) — сначала один observe, затем обновление вкладки
     task2 = new_task("пройди тест")
@@ -1285,7 +1285,7 @@ def test_moodle_fast_path_skips_llm_for_questions_and_next_and_scrolls_or_reload
     a_wait = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
     a_reload = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
     assert a_wait["action"]["tool"] == "page_observe"
-    assert a_reload["action"] == {"tool": "tabs_new", "args": {"url": url}}
+    assert a_reload["action"] == {"tool": "tabs_reload", "args": {"bypass_cache": True}}
 
 
 def test_agent_chain_allows_gemini_fallback_when_enabled(monkeypatch):

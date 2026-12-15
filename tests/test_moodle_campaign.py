@@ -139,7 +139,7 @@ def test_full_lk_campaign_with_blind_retake_zero_nav_llm(env, monkeypatch):
                "options": [{"ref": "f0:e11", "name": "Вариант А"}, {"ref": "f0:e12", "name": "Вариант Б"}]}]
 
     async def run():
-        # 1. /my/ — 2 курса
+        # 1. /my/ — 2 курса: переход в той же вкладке (tabs_navigate, без открытия новых)
         r = await step({"url": "https://e.muiv.ru/my/", "tab_id": 1, "moodle": {
             "page": "dashboard",
             "courses": [
@@ -147,23 +147,17 @@ def test_full_lk_campaign_with_blind_retake_zero_nav_llm(env, monkeypatch):
                 {"url": "https://e.muiv.ru/course/view.php?id=20", "name": "Физика"},
             ],
         }})
-        assert r["action"] == {"tool": "tabs_new", "args": {"url": "https://e.muiv.ru/course/view.php?id=10"}}
+        assert r["action"] == {"tool": "tabs_navigate", "args": {"url": "https://e.muiv.ru/course/view.php?id=10"}}
 
-        # 2. Открылась вкладка 2 → закрываем старую 1
-        r = await step({"url": "https://e.muiv.ru/course/view.php?id=10", "tab_id": 2, "moodle": {
-            "page": "course", "course_title": "Право", "quizzes": []
-        }})
-        assert r["action"] == {"tool": "tabs_close", "args": {"tab_id": 1}}
-
-        # 3. Курс 1: два теста (Тест 1 уже 90%, Тест 2 не сдан)
-        r = await step({"url": "https://e.muiv.ru/course/view.php?id=10", "tab_id": 2, "moodle": {
+        # 2. Курс 1 (в той же вкладке 1!): два теста (Тест 1 уже 90%, Тест 2 не сдан)
+        r = await step({"url": "https://e.muiv.ru/course/view.php?id=10", "tab_id": 1, "moodle": {
             "page": "course", "course_title": "Право",
             "quizzes": [
                 {"url": "https://e.muiv.ru/mod/quiz/view.php?id=101", "name": "Тест 1", "locked": False},
                 {"url": "https://e.muiv.ru/mod/quiz/view.php?id=102", "name": "Тест 2", "locked": False},
             ],
         }})
-        assert r["action"]["args"]["url"] == "https://e.muiv.ru/mod/quiz/view.php?id=101"
+        assert r["action"] == {"tool": "tabs_navigate", "args": {"url": "https://e.muiv.ru/mod/quiz/view.php?id=101"}}
 
         # 4. Тест 1: уже 90% ≥ 85% → сразу переход к Тесту 2
         r = await step({"url": "https://e.muiv.ru/mod/quiz/view.php?id=101", "tab_id": 2, "moodle": {
@@ -189,9 +183,11 @@ def test_full_lk_campaign_with_blind_retake_zero_nav_llm(env, monkeypatch):
         assert (await step(obs_a1, {"status": "done"}))["action"] == {
             "tool": "page_act", "args": {"ref": "f0:e99", "action": "click"}}
 
-        # summary + модалка
+        # summary: сначала кнопка пропала → Ctrl+F5 (tabs_reload), затем появилась → клик → модалка
         obs_sum = {"url": "https://e.muiv.ru/mod/quiz/summary.php?attempt=501", "tab_id": 2,
-                   "moodle": {"page": "quiz_summary", "summary_info": {"submit_ref": "f0:e70"}}}
+                   "moodle": {"page": "quiz_summary", "summary_info": {}}}
+        assert (await step(obs_sum))["action"] == {"tool": "tabs_reload", "args": {"bypass_cache": True}}
+        obs_sum["moodle"]["summary_info"]["submit_ref"] = "f0:e70"
         assert (await step(obs_sum))["action"]["args"]["ref"] == "f0:e70"
         obs_sum["moodle"]["summary_info"]["confirm_ref"] = "f0:e71"
         assert (await step(obs_sum))["action"]["args"]["ref"] == "f0:e71"

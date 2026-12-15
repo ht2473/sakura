@@ -29,11 +29,13 @@ from desktop.core import browser_adapter as A
 
 log = logging.getLogger("sakura.browser_agent")
 
-TOOLS = ("tabs_list", "tabs_activate", "tabs_new", "tabs_close", "page_observe", "page_act", "page_shot",
+TOOLS = ("tabs_list", "tabs_activate", "tabs_new", "tabs_close", "tabs_reload", "tabs_navigate",
+         "page_observe", "page_act", "page_shot",
          "page_forms", "page_questions", "page_fill_form", "page_upload", "page_scroll", "done", "fail")
 # Тайм-аут действия расширения, с.
 EXT_TIMEOUTS = {
-    "tabs.list": 10, "tabs.activate": 10, "tabs.new": 15, "tabs.close": 10, "page.observe": 25,
+    "tabs.list": 10, "tabs.activate": 10, "tabs.new": 15, "tabs.close": 10,
+    "tabs.reload": 25, "tabs.navigate": 25, "page.observe": 25,
     "page.act": 40, "page.shot": 25, "page.forms": 30, "page.questions": 30, "page.fill_form": 90,
     "page.upload": 90, "page.scroll": 25,
 }

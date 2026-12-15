@@ -9,7 +9,7 @@
 
 (function (root) {
   const ACTIONS = new Set([
-    "tabs.list", "tabs.activate", "tabs.close", "tabs.reload", "tabs.mute", "tabs.pin", "tabs.move", "tabs.new",
+    "tabs.list", "tabs.activate", "tabs.close", "tabs.reload", "tabs.navigate", "tabs.mute", "tabs.pin", "tabs.move", "tabs.new",
     "agent_window.open", "agent_window.close",
     "page.observe", "page.act", "page.forms", "page.questions", "page.fill_form", "page.upload",
     "page.shot", "page.scroll",
@@ -341,9 +341,20 @@
       },
       async "tabs.reload"(a) {
         return withTab(a, async (t) => {
-          await chrome.tabs.reload(t.id);
+          const bypassCache = a.bypass_cache !== false;
+          await chrome.tabs.reload(t.id, { bypassCache });
           await settle(t.id);
-          return result("done", "обновлено");
+          return result("done", bypassCache ? "обновлено (Ctrl+F5, без кэша)" : "обновлено",
+            { observe: await observeAfter(t.id, a) });
+        });
+      },
+      async "tabs.navigate"(a) {
+        const url = safeUrl(a.url);
+        if (!url) return result("error", "адрес только http(s) или about:blank");
+        return withTab(a, async (t) => {
+          await chrome.tabs.update(t.id, { url });
+          await settle(t.id);
+          return result("done", "переход выполнен", { observe: await observeAfter(t.id, a) });
         });
       },
       async "tabs.mute"(a) {

@@ -324,11 +324,19 @@ def format_campaign_summary(task: bt.BrowserTask) -> str:
 
 
 def _goto_action(task: bt.BrowserTask, obs: dict, url: str, note: str) -> dict:
-    """Перейти на URL в новой вкладке, запомнив старую для закрытия."""
-    cur_tab = obs.get("tab_id")
-    if cur_tab is not None:
-        task.pending["close_old_tab"] = cur_tab
-    return {"tool": "tabs_new", "args": {"url": url}, "note": note[:bt.NOTE_MAX]}
+    """Перейти на URL в текущей вкладке (не открывая новых вкладок)."""
+    return {"tool": "tabs_navigate", "args": {"url": url}, "note": note[:bt.NOTE_MAX]}
+
+
+def _hard_reload_once(task: bt.BrowserTask, cur_url: str, note: str, *, max_reloads: int = 1) -> dict | None:
+    """Сделать Ctrl+F5 (bypass_cache=True) на текущей вкладке до max_reloads раз на URL."""
+    prev_url = task.pending.get("hard_reload_url")
+    cnt = int(task.pending.get("hard_reload_cnt", 0)) if prev_url == cur_url else 0
+    if cnt >= max_reloads:
+        return None
+    task.pending["hard_reload_url"] = cur_url
+    task.pending["hard_reload_cnt"] = cnt + 1
+    return {"tool": "tabs_reload", "args": {"bypass_cache": True}, "note": note[:bt.NOTE_MAX]}
 
 
 def _next_target(task: bt.BrowserTask, obs: dict) -> dict:
@@ -416,13 +424,17 @@ def _attempt_fast_action(task: bt.BrowserTask, obs: dict, cur_url: str,
         task.pending["waited_next"] = cur_url
         return {"tool": "page_observe", "args": {},
                 "note": "Жду разблокировки кнопки перехода"}
-    if not has_failed and task.pending.get("reloaded_url") != cur_url:
-        task.pending["reloaded_url"] = cur_url
-        if page_idxs:
-            task.answers = [a for a in task.answers if a.get("index") not in page_idxs]
-        task.quiz.pop("url", None)
-        return {"tool": "tabs_new", "args": {"url": cur_url},
-                "note": "Обновляю страницу теста: кнопка перехода недоступна"}
+    if not has_failed:
+        prev_url = task.pending.get("reloaded_url")
+        cnt = int(task.pending.get("reloaded_cnt", 0)) if prev_url == cur_url else 0
+        if cnt < 2:
+            task.pending["reloaded_url"] = cur_url
+            task.pending["reloaded_cnt"] = cnt + 1
+            if page_idxs:
+                task.answers = [a for a in task.answers if a.get("index") not in page_idxs]
+            task.quiz.pop("url", None)
+            return {"tool": "tabs_reload", "args": {"bypass_cache": True},
+                    "note": f"Делаю Ctrl+F5 ({cnt + 1}/2): кнопка перехода пропала или недоступна"}
     return None
 
 
@@ -441,13 +453,6 @@ def step(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solved: bool) -> di
     camp = ensure_campaign(task, obs)
     if not camp or not camp.get("active"):
         return _attempt_fast_action(task, obs, cur_url, quiz_solved, moodle, auto_finish=False)
-
-    # Закрываем старую вкладку после успешного перехода tabs_new, чтобы не плодить десятки вкладок
-    old_tab = task.pending.get("close_old_tab")
-    cur_tab = obs.get("tab_id")
-    if old_tab is not None and cur_tab is not None and old_tab != cur_tab:
-        task.pending.pop("close_old_tab", None)
-        return {"tool": "tabs_close", "args": {"tab_id": old_tab}, "note": "Закрываю предыдущую вкладку"}
 
     if not moodle:
         # Fallback на attempt.php даже если расширение старое (без obs.moodle)
@@ -560,8 +565,16 @@ def step(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solved: bool) -> di
             return {"tool": "page_act", "args": {"ref": qi["action_ref"], "action": "click"},
                     "note": f"Начинаю попытку #{n_try}: {cur_q['name'][:60]}"}
 
+        # Если кнопки старта нет, но лимит попыток ещё не исчерпан — 1 раз делаем Ctrl+F5 (кнопка могла пропасть)
+        max_allowed = qi.get("attempts_max")
+        done_now = qi.get("attempts_done", 0)
+        if not qi.get("can_attempt") and (max_allowed is None or done_now < max_allowed):
+            reload_act = _hard_reload_once(task, q_url, "Делаю Ctrl+F5: кнопка начала теста не отобразилась")
+            if reload_act is not None:
+                return reload_act
+
         # Попытки исчерпаны или тест недоступен
-        done_cnt = max(cur_q.get("attempts_tried", 0), qi.get("attempts_done", 0))
+        done_cnt = max(cur_q.get("attempts_tried", 0), done_now)
         st = "exhausted" if done_cnt > 0 else "locked"
         _record_result(camp, course=cur_q.get("course_name", ""), quiz=cur_q["name"],
                        url=q_url, score_pct=cur_q.get("best_pct"), status=st, attempts=done_cnt)
@@ -583,7 +596,7 @@ def step(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solved: bool) -> di
         if si.get("submit_ref"):
             return {"tool": "page_act", "args": {"ref": si["submit_ref"], "action": "click"},
                     "note": "Отправляю тест на проверку"}
-        return None
+        return _hard_reload_once(task, cur_url, "Делаю Ctrl+F5: кнопка отправки теста не отобразилась")
 
     # 7. Обзор / итог попытки (/mod/quiz/review.php)
     if page == "quiz_review":

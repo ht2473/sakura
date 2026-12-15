@@ -45,8 +45,8 @@ from sakura_core.tasks import spawn
 
 log = logging.getLogger("sakura.browser_step")
 
-TOOLS = ("tabs_list", "tabs_activate", "tabs_new", "tabs_close", "page_observe",
-         "page_act", "page_shot", "page_forms", "page_questions", "page_fill_form",
+TOOLS = ("tabs_list", "tabs_activate", "tabs_new", "tabs_close", "tabs_reload", "tabs_navigate",
+         "page_observe", "page_act", "page_shot", "page_forms", "page_questions", "page_fill_form",
          "page_upload", "page_scroll", "done", "fail")
 NOTE_MAX = bt.NOTE_MAX
 GOAL_MAX = 500
@@ -87,7 +87,8 @@ SYSTEM = """Ты — Сакура, ведёшь задачу Мастера в �
   если этого нет в цели Мастера (при цели пройти весь ЛК или несколько тестов —
   переходи к следующему тесту/курсу).
 - Не видно нужного — page_scroll или page_shot (кадр всей вкладки, crop_ref —
-  вырезка элемента).
+  вырезка элемента). Если кнопки пропали или страница зависла — вызови tabs_reload
+  (жёсткое обновление Ctrl+F5 в текущей вкладке), НЕ открывай новую вкладку.
 - Цель достигнута — done (summary: что сделано). Цель недостижима — fail (reason).
 - note в каждом вызове: что ты делаешь и зачем, по-русски, до 200 символов.
   note видит Мастер в прогрессе и ты сама в журнале следующих шагов."""
@@ -129,6 +130,10 @@ TOOL_SPEC = {
                       _p({"tab_id": {"type": "integer"}}, ("tab_id",))),
     "tabs_new": ("Открыть новую вкладку.", _p({"url": {"type": "string"}}, ("url",))),
     "tabs_close": ("Закрыть вкладку.", _p({"tab_id": {"type": "integer"}}, ("tab_id",))),
+    "tabs_reload": ("Жёстко обновить текущую вкладку (Ctrl+F5, без кэша) — если пропали кнопки или зависла страница.",
+                    _p({"bypass_cache": {"type": "boolean", "description": "сбросить кэш (Ctrl+F5), по умолчанию true"}})),
+    "tabs_navigate": ("Перейти по адресу в текущей вкладке (не открывая новую).",
+                      _p({"url": {"type": "string"}}, ("url",))),
     "page_observe": ("Свежий снимок активной вкладки.", _p()),
     "page_act": ("Действие над элементом по ref.", _p({
         "ref": {"type": "string"},
@@ -1367,8 +1372,8 @@ def _moodle_fast_action(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solv
         if page_idxs:
             task.answers = [a for a in task.answers if a.get("index") not in page_idxs]
         task.quiz.pop("url", None)
-        return {"tool": "tabs_new", "args": {"url": cur_url},
-                "note": "Обновляю страницу теста: кнопка перехода недоступна"}
+        return {"tool": "tabs_reload", "args": {"bypass_cache": True},
+                "note": "Делаю Ctrl+F5: кнопка перехода пропала или недоступна"}
     return None
 
 

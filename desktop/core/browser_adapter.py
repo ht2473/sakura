@@ -26,6 +26,8 @@ EXT_REQUIRED = {
     "tabs.activate": ("tab_id",),
     "tabs.new": ("url",),
     "tabs.close": ("tab_id",),
+    "tabs.reload": ("tab_id",),
+    "tabs.navigate": ("tab_id", "url"),
     "page.observe": ("tab_id",),
     "page.act": ("tab_id", "snapshot_id", "ref", "op"),
     "page.shot": (),                    # tab_id или window_id — проверяет shot_target
@@ -126,6 +128,12 @@ def to_ext(tool: str, args: dict | None, snapshot_id: str | None, *, tab_id=None
         return "tabs.new", out
     if tool == "tabs_close":
         return "tabs.close", {"tab_id": a.get("tab_id", tab_id)}
+    if tool == "tabs_reload":
+        return "tabs.reload", {"tab_id": a.get("tab_id", tab_id),
+                               "bypass_cache": bool(a.get("bypass_cache", True))}
+    if tool == "tabs_navigate":
+        _need(a, "url")
+        return "tabs.navigate", {"tab_id": a.get("tab_id", tab_id), "url": a["url"]}
     if tool in ("page_observe", "page_forms", "page_questions"):
         return "page." + tool[5:], {"tab_id": tab_id}
     if tool == "page_act":
