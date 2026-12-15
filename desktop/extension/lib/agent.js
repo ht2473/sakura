@@ -132,8 +132,22 @@
     out.text = text.length > textLimit ? text.slice(0, textLimit) : text;
     if (out.changed) out.changed = changed.slice(0, MAX_CHANGED); else delete out.changed;
     if (timer) out.timer = timer;
+    if (top && top.result && top.result.moodle) out.moodle = prefixMoodle(0, top.result.moodle);
     if (total > elements.length) out.truncated = total - elements.length;
     return out;
+  }
+
+  function prefixMoodle(frameId, m) {
+    const copy = Object.assign({}, m);
+    for (const sec of ["quiz_info", "attempt_info", "summary_info", "review_info"]) {
+      if (!copy[sec] || typeof copy[sec] !== "object") continue;
+      const s = Object.assign({}, copy[sec]);
+      for (const k of ["action_ref", "confirm_ref", "next_ref", "finish_ref", "submit_ref"]) {
+        if (s[k]) s[k] = pref(frameId, s[k]);
+      }
+      copy[sec] = s;
+    }
+    return copy;
   }
 
   // Префикс кадра для ref в ответах forms/questions/fill.
@@ -156,6 +170,7 @@
       });
       if (q.input_ref) out.input_ref = pref(frameId, q.input_ref);
       if (q.rows) out.rows = prefixRows(frameId, q.rows);
+      if (q.fields) out.fields = q.fields.map((f) => (f.ref ? Object.assign({}, f, { ref: pref(frameId, f.ref) }) : f));
       if (frameId !== 0) {
         if (off) out.bbox = [q.bbox[0] + off[0], q.bbox[1] + off[1], q.bbox[2], q.bbox[3]];
         else out.frame_local = true;

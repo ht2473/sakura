@@ -38,6 +38,7 @@ import time
 
 import config
 from sakura_core import browser_task as bt
+from sakura_core import moodle_orchestrator as mo
 from sakura_core import quiz_solver as qs
 from sakura_core.browser_task import Frame
 from sakura_core.tasks import spawn
@@ -83,7 +84,8 @@ SYSTEM = """Ты — Сакура, ведёшь задачу Мастера в �
   теста сама не заполняй: не вписался ответ — переходи дальше, сервер отметит.
 - Тест или форма отправлены и видна страница результата — сразу done (summary:
   итог со страницы). Не проходи тест заново и не отправляй форму повторно,
-  если этого нет в цели Мастера.
+  если этого нет в цели Мастера (при цели пройти весь ЛК или несколько тестов —
+  переходи к следующему тесту/курсу).
 - Не видно нужного — page_scroll или page_shot (кадр всей вкладки, crop_ref —
   вырезка элемента).
 - Цель достигнута — done (summary: что сделано). Цель недостижима — fail (reason).
@@ -496,8 +498,10 @@ def form_errors(obs: dict) -> list[dict]:
 
 
 def _limit(task: bt.BrowserTask) -> str | None:
-    if config.BROWSER_MAX_STEPS and task.step > config.BROWSER_MAX_STEPS:
-        return f"лимит шагов ({config.BROWSER_MAX_STEPS})"
+    max_steps = (getattr(config, "BROWSER_CAMPAIGN_MAX_STEPS", 3000)
+                 if task.campaign.get("active") else config.BROWSER_MAX_STEPS)
+    if max_steps and task.step > max_steps:
+        return f"лимит шагов ({max_steps})"
     if config.BROWSER_MAX_SECONDS and task.active_seconds() > config.BROWSER_MAX_SECONDS:
         return f"лимит времени ({config.BROWSER_MAX_SECONDS // 60} мин)"
     if config.BROWSER_MAX_TOKENS and task.tokens_used >= config.BROWSER_MAX_TOKENS:
@@ -601,6 +605,8 @@ async def quiz_step(task: bt.BrowserTask, obs: dict, last_result) -> dict | None
         for item in questions:
             known[item["index"]] = item
         refs = {o.get("ref") for item in questions for o in item.get("options") or []}
+        refs |= {r.get("row_ref") or r.get("ref") for item in questions for r in item.get("rows") or [] if isinstance(r, dict)}
+        refs |= {f.get("ref") for item in questions for f in item.get("fields") or [] if isinstance(f, dict)}
         refs |= {item.get("ref") for item in questions}
         refs.discard(None)
         answered = {a["index"] for a in task.answers if a.get("status") in ("verified", "filled")}
@@ -608,7 +614,8 @@ async def quiz_step(task: bt.BrowserTask, obs: dict, last_result) -> dict | None
         queue = [item["index"] for item in questions
                  if not item.get("answered") and item["index"] not in skipped
                  and (final or item["index"] not in answered)]
-        task.quiz = q = {"url": obs.get("url"), "questions": known, "refs": refs,
+        task.quiz = q = {"url": obs.get("url"), "attempt_key": mo.attempt_key(str(obs.get("url") or "")),
+                         "questions": known, "refs": refs,
                          "page_idxs": [item["index"] for item in questions],
                          "queue": queue, "batch": [], "phase": None, "solved": set(),
                          "final": final, "labels": q.get("labels", {}), "shot": set(),
@@ -723,9 +730,14 @@ async def _solve_batch(task: bt.BrowserTask, obs: dict) -> None:
     timer = obs.get("timer")
     left = timer.get("seconds_left") if isinstance(timer, dict) else None
     todo = [idx for idx in q["batch"] if idx not in q["solved"]]
+    ctx = mo.quiz_context(task)
+    verify_on = bool(getattr(config, "QUIZ_VERIFY", True))
     results = await asyncio.gather(
         *(qs.solve(q["questions"][idx], _crop(task, idx), seconds_left=left,
-                   on_event=recorder(task, "solver")) for idx in todo),
+                   on_event=recorder(task, "solver"),
+                   context=ctx or None,
+                   retry_hint=mo.build_retry_hint(task, q["questions"][idx]),
+                   verify=verify_on) for idx in todo),
         return_exceptions=True)
     if not task.active or task.quiz is not q:
         return                              # задачу отменили во время вызовов решателя
@@ -740,8 +752,10 @@ async def _solve_batch(task: bt.BrowserTask, obs: dict) -> None:
         else:
             task.tokens_used += res["tokens"]
             task.reasoning[idx] = res["reasoning"]
-            q["labels"][idx] = qs.answer_label(question, res["answer"])
+            lbl = qs.answer_label(question, res["answer"])
+            q["labels"][idx] = lbl
             _set_answer(task, question, res["answer"], "solved")
+            mo.record_attempt_memory(task, question, res, lbl)
             q["solved"].add(idx)
     # без годного ответа — из пакета; отложенные (квота, сбой) — остаются
     q["batch"] = [idx for idx in q["batch"] if idx not in failed]
@@ -976,17 +990,21 @@ def report(task: bt.BrowserTask, outcome: str) -> str:
     head = {"done": "✅ Готово", "fail": "❌ Не получилось",
             "cancelled": "⏹ Остановлено"}.get(task.state, task.state)
     lines = [f"{head}: {task.goal[:200]}", f"Итог: {outcome}", f"Шагов: {task.step}"]
-    labels = task.quiz.get("labels") or {}
-    for a in sorted(task.answers, key=lambda a: a["index"]):
-        answer = labels.get(a["index"]) or qs.answer_label({}, a.get("answer") or {}) or "—"
-        if a.get("status") == "skipped":
-            lines.append(f"Вопрос {a['index']}: пропущен — {a.get('reason') or 'не поддерживается'}"
-                         f" (ответ решателя: {answer})")
-            continue
-        mark = {"verified": "", "filled": "", "solved": " (не проверен)",
-                "failed": " (не вписан" + (f": {a['reason']}" if a.get("reason") else "") + ")"
-                }.get(a.get("status"), "")
-        lines.append(f"Вопрос {a['index']}: {answer}{mark}")
+    if task.campaign.get("results"):
+        lines.append("")
+        lines.append(mo.format_campaign_summary(task))
+    else:
+        labels = task.quiz.get("labels") or {}
+        for a in sorted(task.answers, key=lambda a: a["index"]):
+            answer = labels.get(a["index"]) or qs.answer_label({}, a.get("answer") or {}) or "—"
+            if a.get("status") == "skipped":
+                lines.append(f"Вопрос {a['index']}: пропущен — {a.get('reason') or 'не поддерживается'}"
+                             f" (ответ решателя: {answer})")
+                continue
+            mark = {"verified": "", "filled": "", "solved": " (не проверен)",
+                    "failed": " (не вписан" + (f": {a['reason']}" if a.get("reason") else "") + ")"
+                    }.get(a.get("status"), "")
+            lines.append(f"Вопрос {a['index']}: {answer}{mark}")
     lines.append(metrics_text(task))
     return "\n".join(lines)
 
@@ -1139,6 +1157,7 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
         return await _pause(task, "captcha", "Реши капчу в окне агента и скажи «готово»")
     last_result = data.get("last_result")
     cur_url = str(obs.get("url") or "")
+    mo.sync_attempt(task, cur_url)
     dead = _update_dead_clicks(task, cur_url, has_form_errors=bool(form_errors(obs)))
     try:
         action, confirmed = None, False
@@ -1152,7 +1171,20 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
             quiz_solved = (bool(cur_url) and task.quiz.get("url") == cur_url
                            and bool(task.quiz.get("refs"))
                            and not task.quiz.get("queue") and not task.quiz.get("batch"))
-            action = _moodle_fast_action(task, obs, cur_url, quiz_solved)
+            action = mo.step(task, obs, cur_url, quiz_solved)
+            notify_msg = task.pending.pop("campaign_notify", None)
+            if notify_msg:
+                await tg_send(notify_msg)
+            if isinstance(action, dict) and "_pause" in action:
+                pkind, preason = action["_pause"]
+                return await _pause(task, pkind, preason)
+            if isinstance(action, dict) and action.get("tool") in ("done", "fail"):
+                tool = action["tool"]
+                args = action.get("args") or {}
+                note = action.get("note") or tool
+                text = str(args.get("summary" if tool == "done" else "reason") or note)[:1500]
+                task.record(tool, note, status=tool)
+                return await _terminal(task, tool, text)
         hint = ""
         if action is None:
             hint = _form_hint(task, obs)

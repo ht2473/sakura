@@ -625,7 +625,10 @@ describe("сопоставление и порядок: rows/options и пары
 
   test("single select исключает «Выберите...» и находит длинный усечённый («…») вариант", async () => {
     const longOpt = "Асимметричный алгоритм шифрования на основе эллиптических кривых с длиной ключа не менее " +
-      "двухсот пятидесяти шести бит в стандарте ГОСТ Р 34.10-2012 для электронной подписи";
+      "двухсот пятидесяти шести бит в стандарте ГОСТ Р 34.10-2012 для электронной подписи, " +
+      "применяемый в государственных информационных системах Российской Федерации для подтверждения " +
+      "подлинности и целостности электронных документов при межведомственном электронном взаимодействии " +
+      "и квалифицированной электронной подписи должностных лиц организаций";
     document.body.innerHTML = `<div class="que">
       <div class="qtext">Вопрос <span class="qno">5</span></div>
       <select id="q5_sel">
@@ -642,5 +645,100 @@ describe("сопоставление и порядок: rows/options и пары
     const r = await A.fill({ snapshot_id: "s1", settle_ms: 0, values: { [q5.input_ref]: q5.options[0].text } });
     expect(r.status).toBe("done");
     expect(document.getElementById("q5_sel").value).toBe("1");
+  });
+});
+
+describe("Moodle ЛК и расширенные типы вопросов", () => {
+  test("numerical, фильтр «Отменить выбор», MathJax hasMedia, Cloze blanks и gapselect с разными списками", () => {
+    document.body.innerHTML = `
+      <div class="que multichoice notyetanswered">
+        <div class="info"><span class="qno">1</span></div>
+        <div class="qtext">Решите <mjx-container>x^2 = 4</mjx-container></div>
+        <div class="answer">
+          <input type="radio" name="q1" value="0" id="r0"><label for="r0">2</label>
+          <input type="radio" name="q1" value="1" id="r1"><label for="r1">3</label>
+          <div class="qtype_multichoice_clearchoice"><input type="radio" name="q1" value="-1" id="rc"><label for="rc">Отменить выбор</label></div>
+        </div>
+      </div>
+      <div class="que numerical answersaved">
+        <div class="info"><span class="qno">2</span></div>
+        <div class="qtext">Чему равно 2+2?</div>
+        <input type="text" name="q2" value="4">
+      </div>
+      <div class="que multianswer notyetanswered">
+        <div class="info"><span class="qno">3</span></div>
+        <div class="qtext">Столица России — <input type="text" name="q3_1">, год основания — <input type="text" name="q3_2">.</div>
+      </div>
+      <div class="que gapselect notyetanswered">
+        <div class="info"><span class="qno">4</span></div>
+        <div class="qtext">Небо <select name="q4_1"><option value="0">Выбрать...</option><option value="1">синее</option><option value="2">зелёное</option></select>, а трава <select name="q4_2"><option value="0">Выбрать...</option><option value="1">зелёная</option><option value="2">жёлтая</option></select>.</div>
+      </div>`;
+    A.observe({ snapshot_id: "s1" });
+    const qs = A.questions({ snapshot_id: "s1" }).questions;
+    expect(qs).toHaveLength(4);
+    expect(qs[0].kind).toBe("single");
+    expect(qs[0].options).toHaveLength(2);
+    expect(qs[0].has_media).toBe(true);
+    expect(qs[0].answered).toBe(false);
+
+    expect(qs[1].kind).toBe("number");
+    expect(qs[1].answered).toBe(true);
+
+    expect(qs[2].kind).toBe("blanks");
+    expect(qs[2].fields).toHaveLength(2);
+    expect(qs[2].text).toContain("[___1___]");
+    expect(qs[2].text).toContain("[___2___]");
+
+    expect(qs[3].kind).toBe("match");
+    expect(qs[3].text).toContain("[___1___]");
+    expect(qs[3].rows[0].choices).toEqual(["синее", "зелёное"]);
+    expect(qs[3].rows[1].choices).toEqual(["зелёная", "жёлтая"]);
+  });
+
+  test("extractMoodle: quiz_view (балл и кнопка старта) и quiz_summary (модалка подтверждения)", () => {
+    document.body.className = "path-mod-quiz";
+    document.body.innerHTML = `<div id="page-mod-quiz-view">
+      <nav aria-label="Навигация"><ol class="breadcrumb">
+        <li><a href="https://e.muiv.ru/course/view.php?id=42">Информатика</a></li>
+      </ol></nav>
+      <main>
+        <h2>Тест по теме 1</h2>
+        <div class="quizinfo"><p>Разрешено попыток: 3</p></div>
+        <table class="quizattemptsummary"><tbody>
+          <tr><td>1</td><td>Завершено</td><td>16,00 из 20,00</td></tr>
+        </tbody></table>
+        <div id="feedback"><h3>Ваша итоговая оценка за этот тест — 16,00 из 20,00.</h3></div>
+        <div class="quizstartbuttondiv"><button type="submit">Пройти тест заново</button></div>
+      </main>
+    </div>`;
+    const obs = A.observe({ snapshot_id: "s1" });
+    expect(obs.moodle.page).toBe("quiz_view");
+    expect(obs.moodle.course_title).toBe("Информатика");
+    expect(obs.moodle.course_url).toBe("https://e.muiv.ru/course/view.php?id=42");
+    expect(obs.moodle.quiz_title).toBe("Тест по теме 1");
+    expect(obs.moodle.quiz_info.best_pct).toBe(80);
+    expect(obs.moodle.quiz_info.attempts_done).toBe(1);
+    expect(obs.moodle.quiz_info.attempts_max).toBe(3);
+    expect(obs.moodle.quiz_info.can_attempt).toBe(true);
+    expect(obs.moodle.quiz_info.action_ref).toBeTruthy();
+
+    document.body.innerHTML = `<div id="page-mod-quiz-summary">
+      <main>
+        <table class="quizsummaryofattempt"><tbody>
+          <tr><td>1</td><td>Ответ сохранён</td></tr>
+          <tr><td>2</td><td>Пока нет ответа</td></tr>
+        </tbody></table>
+        <form action="/mod/quiz/processattempt.php"><button type="submit">Отправить всё и завершить тест</button></form>
+        <div class="modal show" role="dialog">
+          <button type="button">Отмена</button>
+          <button type="button">Отправить всё и завершить тест</button>
+        </div>
+      </main>
+    </div>`;
+    const obs2 = A.observe({ snapshot_id: "s2" });
+    expect(obs2.moodle.page).toBe("quiz_summary");
+    expect(obs2.moodle.summary_info.unanswered).toEqual([2]);
+    expect(obs2.moodle.summary_info.submit_ref).toBeTruthy();
+    expect(obs2.moodle.summary_info.confirm_ref).toBeTruthy();
   });
 });

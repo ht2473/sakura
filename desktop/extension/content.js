@@ -668,6 +668,236 @@
     if (changed) out.changed = changed;
     const timer = findTimer();
     if (timer) out.timer = timer;
+    if (window.top === window) {
+      const moodle = extractMoodle(cache);
+      if (moodle) out.moodle = moodle;
+    }
+    return out;
+  }
+
+  // ── Moodle ЛК (e.muiv.ru и стандартный Moodle 3.x/4.x) ──────────
+  function parseMoodlePct(text) {
+    const s = norm(text);
+    if (!s) return null;
+    // «18,00 из 20,00 (90%)» или «(85,5%)» — явный процент приоритетнее
+    const pct = s.match(/(\d+(?:[.,]\d+)?)\s*%/);
+    if (pct) {
+      const v = parseFloat(pct[1].replace(",", "."));
+      if (Number.isFinite(v) && v >= 0 && v <= 100) return Math.round(v * 100) / 100;
+    }
+    // «17,00 из 20,00» / «17.0 / 20.0» / «17 out of 20»
+    const frac = s.match(/(\d+(?:[.,]\d+)?)\s*(?:из|out\s+of|\/)\s*(\d+(?:[.,]\d+)?)/i);
+    if (frac) {
+      const got = parseFloat(frac[1].replace(",", "."));
+      const total = parseFloat(frac[2].replace(",", "."));
+      if (Number.isFinite(got) && Number.isFinite(total) && total > 0 && got >= 0 && got <= total * 1.05) {
+        return Math.round(Math.min(100, (got / total) * 100) * 100) / 100;
+      }
+    }
+    return null;
+  }
+
+  function cleanCourseUrl(rawHref) {
+    try {
+      const u = new URL(rawHref, location.href);
+      if (!/\/course\/view\.php$/i.test(u.pathname)) return null;
+      const id = u.searchParams.get("id");
+      if (!id || !/^\d+$/.test(id)) return null;
+      return `${u.origin}${u.pathname}?id=${id}`;
+    } catch (_) { return null; }
+  }
+
+  function cleanQuizUrl(rawHref) {
+    try {
+      const u = new URL(rawHref, location.href);
+      if (!/\/mod\/quiz\/view\.php$/i.test(u.pathname)) return null;
+      const id = u.searchParams.get("id");
+      if (!id || !/^\d+$/.test(id)) return null;
+      return `${u.origin}${u.pathname}?id=${id}`;
+    } catch (_) { return null; }
+  }
+
+  function visibleModalConfirm(cache) {
+    const modals = deepAll(".modal.show, .modal[aria-modal=true], .moodle-dialogue-wrap:not(.moodle-dialogue-hidden), [role=dialog]");
+    for (const m of modals) {
+      if (!shown(m, cache)) continue;
+      const btns = Array.from(m.querySelectorAll("button, input[type=submit], input[type=button]"))
+        .filter((b) => visible(b, cache) && enabledOf(b));
+      const hit = btns.find((b) => /отправить|заверш|начать|подтверд|submit|finish|start|confirm|да\b|yes\b/i.test(nameOf(b))
+        && !/отмен|cancel|закры|close|вернут|return/i.test(nameOf(b)));
+      if (hit) return refFor(hit);
+    }
+    return null;
+  }
+
+  function detectMoodlePage() {
+    const path = String(location.pathname || "");
+    const cls = String((document.body && document.body.className) || "");
+    const isMoodleDom = /\b(path-|pagelayout-)/.test(cls) || !!document.querySelector("#page-mod-quiz-attempt, #page-mod-quiz-view, #page-mod-quiz-summary, #page-mod-quiz-review, .que, .quizattemptsummary, .quizreviewsummary, #responseform");
+    if (/\/login\/index\.php/i.test(path) || (isMoodleDom && document.querySelector("input[type=password]"))) return "login";
+    if (/\/mod\/quiz\/attempt\.php/i.test(path) || document.getElementById("page-mod-quiz-attempt")) return "quiz_attempt";
+    if (/\/mod\/quiz\/summary\.php/i.test(path) || document.getElementById("page-mod-quiz-summary")) return "quiz_summary";
+    if (/\/mod\/quiz\/review\.php/i.test(path) || document.getElementById("page-mod-quiz-review")) return "quiz_review";
+    if (/\/mod\/quiz\/view\.php/i.test(path) || document.getElementById("page-mod-quiz-view")) return "quiz_view";
+    if (/\/course\/view\.php/i.test(path) || /\bpath-course-view\b/.test(cls)) return "course";
+    if (/^\/my(\/|$)/i.test(path) || /\bpath-my\b/.test(cls)) return "dashboard";
+    if (isMoodleDom && document.querySelector('a[href*="/course/view.php?id="]')) return "dashboard";
+    return isMoodleDom ? "other" : null;
+  }
+
+  function extractMoodle(cache) {
+    const page = detectMoodlePage();
+    if (!page) return null;
+    const out = { page };
+    // Хлебные крошки и заголовки курса/теста
+    const bcLinks = Array.from(document.querySelectorAll(".breadcrumb a[href], nav[aria-label] a[href]"));
+    const courseCrumb = bcLinks.find((a) => cleanCourseUrl(a.href));
+    if (courseCrumb) {
+      out.course_url = cleanCourseUrl(courseCrumb.href);
+      out.course_title = cut(textOf(courseCrumb), 180);
+    }
+    const h1 = document.querySelector(".page-header-headings h1, #page-header h1, main h1, [role=main] h1, h1");
+    const h2 = document.querySelector("[role=main] h2, main h2");
+    if (page === "course" && h1 && textOf(h1)) out.course_title = cut(textOf(h1), 180);
+    if (page.startsWith("quiz_")) {
+      const qt = (h2 && textOf(h2)) || (h1 && textOf(h1)) || document.title;
+      if (qt) out.quiz_title = cut(qt, 180);
+      if (!out.course_title && h1 && h2 && textOf(h1) !== textOf(h2)) out.course_title = cut(textOf(h1), 180);
+    }
+
+    // Список курсов на дашборде / главной
+    if (page === "dashboard" || page === "other") {
+      const seen = new Set();
+      const courses = [];
+      for (const a of document.querySelectorAll('a[href*="/course/view.php"]')) {
+        const url = cleanCourseUrl(a.href);
+        if (!url || seen.has(url)) continue;
+        const name = cut(textOf(a) || a.getAttribute("title") || a.getAttribute("aria-label") || "", 160);
+        if (!name || /^(перейти|go|view|открыть)$/i.test(name)) continue;
+        seen.add(url);
+        courses.push({ url, name });
+      }
+      if (courses.length) out.courses = courses;
+    }
+
+    // Список тестов на странице курса
+    if (page === "course") {
+      const seen = new Set();
+      const quizzes = [];
+      for (const a of document.querySelectorAll('a[href*="/mod/quiz/view.php"]')) {
+        const url = cleanQuizUrl(a.href);
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        const item = a.closest(".activity, li, .course-content-item-content") || a.parentElement;
+        const clone = a.cloneNode(true);
+        clone.querySelectorAll(".accesshide, .sr-only").forEach((n) => n.remove());
+        const name = cut(textOf(clone) || textOf(a), 180);
+        const locked = !!(item && (item.classList.contains("dimmed") || item.classList.contains("stealth")
+          || (item.querySelector(".availabilityinfo") && a.classList.contains("dimmed"))));
+        const completed = !!(item && item.querySelector('[data-completionstate="1"], .completion-complete, .badge-success, img[src*="completion-auto-y"], img[src*="completion-manual-y"]'));
+        quizzes.push({ url, name: name || "Тест", completed, locked });
+      }
+      out.quizzes = quizzes;
+    }
+
+    // Карточка теста (/mod/quiz/view.php)
+    if (page === "quiz_view") {
+      const info = { best_pct: null, attempts_done: 0, attempts_max: null, has_in_progress: false, can_attempt: false };
+      const mainEl = document.querySelector("[role=main], main, #region-main") || document.body;
+      const mainText = mainEl ? rawText(mainEl) : "";
+      const maxM = mainText.match(/(?:разрешено\s+попыток|attempts\s+allowed)\s*[:：]?\s*(\d+)/i);
+      if (maxM) info.attempts_max = parseInt(maxM[1], 10);
+
+      // Итоговая/лучшая оценка
+      const gradeNodes = document.querySelectorAll("#feedback, .quizgradefeedback, .quizinfo, .box.py-3, h3");
+      for (const gn of gradeNodes) {
+        const t = textOf(gn);
+        if (/(итогов|лучш|высш|оценк|final\s+grade|highest\s+grade|your\s+final)/i.test(t)) {
+          const p = parseMoodlePct(t);
+          if (p !== null) { info.best_pct = info.best_pct === null ? p : Math.max(info.best_pct, p); }
+        }
+      }
+      // Таблица прошлых попыток
+      const rows = Array.from(document.querySelectorAll(".quizattemptsummary tbody tr, table.generaltable tbody tr"));
+      for (const tr of rows) {
+        const t = textOf(tr);
+        if (/(в\s+процессе|in\s+progress)/i.test(t)) info.has_in_progress = true;
+        if (/(завершен|finished|отправлен|submitted)/i.test(t)) {
+          info.attempts_done += 1;
+          const p = parseMoodlePct(t);
+          if (p !== null) info.best_pct = info.best_pct === null ? p : Math.max(info.best_pct, p);
+        }
+      }
+      // Кнопка старта / продолжения / пересдачи
+      const startCands = Array.from(document.querySelectorAll(
+        ".quizstartbuttondiv button, .quizstartbuttondiv input[type=submit], " +
+        "form[action*='startattempt.php'] button, form[action*='startattempt.php'] input[type=submit], " +
+        ".quizstartbuttondiv a, [role=main] a[href*='attempt.php']"
+      )).filter((el) => visible(el, cache) && enabledOf(el));
+      const actionBtn = startCands.find((el) => /(начать|продолж|пройти|пересда|попытк|attempt|re-attempt|continue|start)/i.test(nameOf(el))) || startCands[0];
+      if (actionBtn) {
+        info.can_attempt = true;
+        info.action_ref = refFor(actionBtn);
+        info.action_text = cut(nameOf(actionBtn), 100);
+        if (/продолж|continue/i.test(info.action_text)) info.has_in_progress = true;
+      }
+      const conf = visibleModalConfirm(cache);
+      if (conf) info.confirm_ref = conf;
+      out.quiz_info = info;
+    }
+
+    // Страница прохождения (/mod/quiz/attempt.php)
+    if (page === "quiz_attempt") {
+      const sp = new URLSearchParams(location.search);
+      const info = { attempt_id: sp.get("attempt") || "", cmid: sp.get("cmid") || "" };
+      const navBtns = Array.from(document.querySelectorAll(".submitbtns input[type=submit], .submitbtns button, .mod_quiz-next-nav"))
+        .filter((el) => visible(el, cache));
+      for (const b of navBtns) {
+        const n = lower(nameOf(b));
+        if (/^(следующая страница|next page)$/.test(n) && enabledOf(b)) info.next_ref = refFor(b);
+        else if (/(закончить попытку|завершить попытку|finish attempt)/.test(n) && enabledOf(b)) {
+          if (!info.finish_ref) info.finish_ref = refFor(b);
+        }
+      }
+      const conf = visibleModalConfirm(cache);
+      if (conf) info.confirm_ref = conf;
+      out.attempt_info = info;
+    }
+
+    // Страница сводки перед отправкой (/mod/quiz/summary.php)
+    if (page === "quiz_summary") {
+      const info = { unanswered: [] };
+      for (const tr of document.querySelectorAll(".quizsummaryofattempt tbody tr, table.generaltable tbody tr")) {
+        const t = textOf(tr);
+        if (/(пока нет ответа|not yet answered|неполный ответ|incomplete)/i.test(t)) {
+          const numM = t.match(/^\s*(\d{1,3})\b/);
+          if (numM) info.unanswered.push(parseInt(numM[1], 10));
+        }
+      }
+      const conf = visibleModalConfirm(cache);
+      if (conf) info.confirm_ref = conf;
+      const subBtns = Array.from(document.querySelectorAll("form[action*='processattempt.php'] button, form[action*='processattempt.php'] input[type=submit], [role=main] button, [role=main] input[type=submit]"))
+        .filter((b) => visible(b, cache) && enabledOf(b));
+      const sub = subBtns.find((b) => /(отправить вс[её]|завершить тест|submit all and finish)/i.test(nameOf(b)));
+      if (sub) info.submit_ref = refFor(sub);
+      out.summary_info = info;
+    }
+
+    // Страница обзора (/mod/quiz/review.php)
+    if (page === "quiz_review") {
+      const info = { score_pct: null };
+      for (const tr of document.querySelectorAll(".quizreviewsummary tr, table.generaltable tr")) {
+        const t = textOf(tr);
+        if (/(оценк|балл|grade|marks)/i.test(t)) {
+          const p = parseMoodlePct(t);
+          if (p !== null) { info.score_pct = p; break; }
+        }
+      }
+      const back = document.querySelector("a.mod_quiz-next-nav[href], a[href*='/mod/quiz/view.php']");
+      if (back) info.back_url = cleanQuizUrl(back.href) || back.href;
+      out.review_info = info;
+    }
+
     return out;
   }
 
@@ -1064,6 +1294,10 @@
     "input[type=tel], input[type=search], input[type=date], textarea, [contenteditable='true'], [contenteditable='']";
 
   function hasMedia(box) {
+    // Формулы MathJax / KaTeX / TeX-картинки всегда требуют кадра, независимо от размера.
+    if (box.querySelector("mjx-container, .MathJax, .MathJax_Display, .katex, math, .filter_mathjaxloader_equation, img.texrender")) {
+      return true;
+    }
     for (const m of box.querySelectorAll("img, video, audio, canvas, svg, picture, iframe, object, embed")) {
       if (!shown(m)) continue;
       if (m.closest && m.closest(".questionflag, .editquestion, .info")) continue;
@@ -1081,7 +1315,7 @@
     const tr = sel.closest("tr");
     if (tr) {
       const cell = Array.from(tr.children).find((c) => !c.contains(sel) && textOf(c));
-      if (cell) return cut(textOf(cell), 150);
+      if (cell) return cut(textOf(cell), 400);
     }
     return nameOf(sel);
   }
@@ -1099,11 +1333,11 @@
     for (let n = w.nextNode(); n; n = w.nextNode()) {
       if (!n.parentElement.closest("select, .sr-only, .accesshide")) t += " " + n.nodeValue;
     }
-    return cut(t, 150) || nameOf(sel);
+    return cut(t, 400) || nameOf(sel);
   }
   // Варианты списка без заглушки «Выбрать...» / «Выберите...».
   function choiceTexts(sel) {
-    return Array.from(sel.options).map((o) => cut(textOf(o), 150)).filter((t) => t && !/^(выбрать|выберите|choose)/i.test(t));
+    return Array.from(sel.options).map((o) => cut(textOf(o), 400)).filter((t) => t && !/^(выбрать|выберите|choose)/i.test(t));
   }
   // Списки номеров 1…n в каждой строке — это порядок, а не сопоставление.
   function numberedRows(selects) {
@@ -1114,65 +1348,158 @@
   }
   const positionOptions = (n) => Array.from({ length: n }, (_, i) => ({ text: String(i + 1) }));
 
-  function questionText(box, given) {
-    if (norm(given)) return cut(given, 600);
+  function cleanTextNode(el, inlineControls) {
+    if (!el) return "";
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll(".MJX_Assistive_MathML, mjx-assistive-mml, script, style").forEach((n) => n.remove());
+    if (inlineControls && inlineControls.length) {
+      const liveSel = "select, input[type=text], input:not([type]), input[type=number], textarea, span.drop, span.place";
+      const origList = Array.from(el.querySelectorAll(liveSel));
+      const cloneList = Array.from(clone.querySelectorAll(liveSel));
+      const idxMap = new Map(inlineControls.map((c, i) => [c, i + 1]));
+      for (let i = 0; i < origList.length && i < cloneList.length; i += 1) {
+        const num = idxMap.get(origList[i]);
+        if (num != null) {
+          const rep = document.createTextNode(` [___${num}___] `);
+          cloneList[i].replaceWith(rep);
+        }
+      }
+    }
+    return cut(textOf(clone), 2500);
+  }
+
+  function questionText(box, given, inlineControls) {
+    if (inlineControls && inlineControls.length) {
+      const qt = box.querySelector(".qtext") || box;
+      const marked = cleanTextNode(qt, inlineControls);
+      if (marked) return marked;
+    }
+    if (norm(given)) return cut(given, 2500);
     const pick = box.querySelector(".qtext, legend, h1, h2, h3, h4, h5, h6, p, [class*=question], [class*=Question]");
-    if (pick && textOf(pick)) return cut(textOf(pick), 600);
+    if (pick && textOf(pick)) return cleanTextNode(pick);
     let t = textOf(box);
     for (const o of optionsIn(box)) { const ot = optionText(o); if (ot) t = t.replace(ot, ""); }
-    return cut(t, 600);
+    return cut(t, 2500);
+  }
+
+  function isClearChoice(el) {
+    if (typeOf(el) !== "radio") return false;
+    if (el.value === "-1") return true;
+    return !!(el.closest && el.closest(".qtype_multichoice_clearchoice"));
+  }
+
+  function isNumericQuestion(box, inp) {
+    if (inp && typeOf(inp) === "number") return true;
+    return !!(box.classList && (box.classList.contains("numerical")
+      || box.classList.contains("calculated") || box.classList.contains("calculatedsimple")));
   }
 
   function buildQuestion(box, text, claimed, index) {
     const free = (el) => !claimed.has(el) && visible(el);
-    const radios = Array.from(box.querySelectorAll("input[type=radio], [role=radio]")).filter(free);
+    const radios = Array.from(box.querySelectorAll("input[type=radio], [role=radio]")).filter((el) => free(el) && !isClearChoice(el));
     const checks = Array.from(box.querySelectorAll("input[type=checkbox], [role=checkbox]")).filter(free);
     const selects = Array.from(box.querySelectorAll("select")).filter(free);
     const texts = Array.from(box.querySelectorAll(TEXT_IN)).filter(free);
     const roleOpts = Array.from(box.querySelectorAll("[role=option]")).filter(free);
     const order = Array.from(box.querySelectorAll(".sortableitem, [class*=sortable] > li, li[draggable=true], [data-sortable-item]"))
       .filter((x) => shown(x));
+    const ddDrops = box.classList.contains("ddwtos")
+      ? Array.from(box.querySelectorAll(".qtext .drop, .qtext span[class*='place']")).filter((x) => shown(x))
+      : [];
+    const ddDrags = box.classList.contains("ddwtos")
+      ? Array.from(box.querySelectorAll(".draggables .draghome:not(.dragplaceholder)")).filter((x) => shown(x))
+      : [];
 
     const q = { q_ref: refFor(box), index, text: questionText(box, text), kind: "", options: [] };
     const take = (els) => els.forEach((e) => claimed.add(e));
-    // match/order: строки rows [{row_ref, text}] и общий список вариантов options [{text}];
-    // у порядка варианты — позиции 1…n. Ответ — пары {row_ref, option_text} (fill_form).
-    if (order.length >= 2 && (box.classList.contains("ordering") || !radios.length && !checks.length && !texts.length)) {
+    // 0. Moodle ddwtos (перетаскивание слов в пропуски текста)
+    if (ddDrops.length && ddDrags.length) {
+      q.kind = "match";
+      q.text = questionText(box, text, ddDrops);
+      q.rows = ddDrops.map((d, i) => ({ row_ref: refFor(d), text: `Пропуск ${i + 1}` }));
+      const uniq = Array.from(new Set(ddDrags.map((d) => cut(textOf(d), 400)).filter(Boolean)));
+      q.options = uniq.map((t) => ({ text: t }));
+      take(ddDrops);
+    // 1. Порядок перетаскиванием (qtype_ordering)
+    } else if (order.length >= 2 && (box.classList.contains("ordering") || !radios.length && !checks.length && !texts.length)) {
       q.kind = "order";
-      q.rows = order.map((li) => ({ row_ref: refFor(li), text: cut(textOf(li), 150) }));
+      q.rows = order.map((li) => ({ row_ref: refFor(li), text: cut(textOf(li), 400) }));
       q.options = positionOptions(order.length);
       take(order);
+    // 2. Moodle Cloze (multianswer) с несколькими текстовыми полями или смесью input + select
+    } else if ((texts.length >= 2 || (texts.length >= 1 && selects.length >= 1)) && !radios.length && !checks.length) {
+      const ctrls = Array.from(box.querySelectorAll(`${TEXT_IN}, select`))
+        .filter((el) => texts.includes(el) || selects.includes(el));
+      q.kind = "blanks";
+      q.text = questionText(box, text, ctrls);
+      q.fields = ctrls.map((el, i) => {
+        const isSel = tagOf(el) === "select";
+        const f = {
+          ref: refFor(el),
+          label: `Пропуск ${i + 1}`,
+          kind: isSel ? "select" : (isNumericQuestion(box, el) ? "number" : "text"),
+        };
+        if (isSel) f.choices = choiceTexts(el);
+        return f;
+      });
+      take(ctrls);
+    // 3. Сопоставление (match) / порядок списками / gapselect (2+ select)
     } else if (selects.length >= 2) {
+      const qtextEl = box.querySelector(".qtext");
+      const inQtext = !!(qtextEl && selects.every((s) => qtextEl.contains(s)));
       q.kind = numberedRows(selects) ? "order" : "match";
-      q.rows = selects.map((s) => { const row = rowOf(s, box); return { row_ref: refFor(row), text: rowText(row, s) }; });
-      q.options = q.kind === "order" ? positionOptions(selects.length) : choiceTexts(selects[0]).map((text) => ({ text }));
+      if (inQtext && q.kind === "match") {
+        q.text = questionText(box, text, selects);
+      }
+      const perSelChoices = selects.map((s) => choiceTexts(s));
+      const sameChoices = perSelChoices.every((c) => JSON.stringify(c) === JSON.stringify(perSelChoices[0]));
+      q.rows = selects.map((s, i) => {
+        const row = rowOf(s, box);
+        const r = {
+          row_ref: refFor(row),
+          text: (inQtext && row === s) ? `Пропуск ${i + 1}` : rowText(row, s),
+        };
+        if (!sameChoices && q.kind === "match") r.choices = perSelChoices[i];
+        return r;
+      });
+      if (q.kind === "order") {
+        q.options = positionOptions(selects.length);
+      } else {
+        const allChoices = Array.from(new Set(perSelChoices.flat()));
+        q.options = allChoices.map((t) => ({ text: t }));
+      }
       take(selects);
     } else if (radios.length) {
       q.kind = "single";
-      q.options = radios.map((o) => ({ ref: refFor(o), text: cut(optionText(o), 150), checked: !!checkedOf(o) }));
+      q.options = radios.map((o) => ({ ref: refFor(o), text: cut(optionText(o), 400), checked: !!checkedOf(o) }));
       take(radios);
     } else if (checks.length) {
       q.kind = "multi";
-      q.options = checks.map((o) => ({ ref: refFor(o), text: cut(optionText(o), 150), checked: !!checkedOf(o) }));
+      q.options = checks.map((o) => ({ ref: refFor(o), text: cut(optionText(o), 400), checked: !!checkedOf(o) }));
       take(checks);
     } else if (roleOpts.length) {
       const lb = roleOpts[0].closest("[role=listbox]");
       q.kind = lb && lb.getAttribute("aria-multiselectable") === "true" ? "multi" : "single";
-      q.options = roleOpts.map((o) => ({ ref: refFor(o), text: cut(optionText(o), 150), checked: !!checkedOf(o) }));
+      q.options = roleOpts.map((o) => ({ ref: refFor(o), text: cut(optionText(o), 400), checked: !!checkedOf(o) }));
       take(roleOpts);
     } else if (selects.length === 1) {
       q.kind = selects[0].multiple ? "multi" : "single";
       q.input_ref = refFor(selects[0]);
       q.options = Array.from(selects[0].options)
         .filter((o) => (norm(o.value) || textOf(o)) && !/^(выбрать|выберите|choose)/i.test(textOf(o)))
-        .map((o) => ({ ref: refFor(o), text: cut(textOf(o), 150), checked: o.selected }));
+        .map((o) => ({ ref: refFor(o), text: cut(textOf(o), 400), checked: o.selected }));
       take(selects);
     } else if (texts.length) {
-      q.kind = "text";
+      q.kind = isNumericQuestion(box, texts[0]) ? "number" : "text";
       q.input_ref = refFor(texts[0]);
       take(texts.slice(0, 1));
     } else {
       return null;
+    }
+    if (box.classList && (box.classList.contains("answersaved") || box.classList.contains("complete"))) {
+      q.answered = true;
+    } else if (box.classList && box.classList.contains("notyetanswered")) {
+      q.answered = false;
     }
     q.bbox = rectOf(box);
     q.has_media = hasMedia(box);
@@ -1301,6 +1628,34 @@
     return { status: "done", detail: "порядок: " + texts.join(" → "), rows: rowsOut };
   }
 
+  async function fillDdwtos(box, rows) {
+    const scope = (box && box.closest && box.closest(".que.ddwtos")) || box || document;
+    const drags = Array.from(scope.querySelectorAll(".draggables .draghome:not(.dragplaceholder)")).filter((x) => shown(x));
+    if (!drags.length) return { status: "unsupported", detail: "нет перетаскиваемых слов ddwtos" };
+    const used = new Set();
+    const out = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      const pool = drags.filter((d) => !used.has(d) || d.classList.contains("infinite"));
+      const src = matchBy(pool.length ? pool : drags, r.text, textOf);
+      if (!src) return { status: "not_found", detail: `строка ${i + 1}: нет слова «${cut(r.text, 60)}»`, rows: out };
+      used.add(src);
+      const moved = () => lower(textOf(r.el)).includes(lower(textOf(src)));
+      let ok = await dragBefore(src, r.el, moved);
+      if (!ok) {
+        // Fallback Moodle accessibility: клик по слоту + выбор или клик по слову → клик по слоту
+        clickEl(src);
+        await sleep(50);
+        clickEl(r.el);
+        await sleep(80);
+        ok = moved();
+      }
+      out.push({ row_ref: r.ref, value: ok ? cut(textOf(src), 80) : cut(textOf(r.el), 80) });
+      if (!ok) return { status: "unsupported", detail: `строка ${i + 1}: слово не встало в пропуск`, rows: out };
+    }
+    return { status: "done", detail: `заполнено ${rows.length} пропусков`, rows: out };
+  }
+
   async function fillPairs(box, spec, snapshotId) {
     const rows = spec.pairs.map((p) => ({ ref: p.row_ref, el: resolve(snapshotId, p.row_ref), text: String(p.option_text) }));
     if (!rows.length) return { status: "error", detail: "нет пар" };
@@ -1314,6 +1669,9 @@
       return { status: "done", detail: `выбрано в ${rows.length} строках`, rows: out };
     }
     if (sels.some(Boolean)) return { status: "unsupported", detail: "строки разного вида" };
+    if (box && box.classList && box.classList.contains("ddwtos")) {
+      return fillDdwtos(box, rows);
+    }
     if (spec.kind && spec.kind !== "order") return { status: "unsupported", detail: "сопоставление без списков выбора" };
     return reorder(rows);
   }

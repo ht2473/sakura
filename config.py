@@ -260,6 +260,16 @@ QUIZ_TEMPERATURE = (lambda v: float(v) if v else None)(os.getenv("QUIZ_TEMPERATU
 QUIZ_MAX_TOKENS = max(256, int(os.getenv("QUIZ_MAX_TOKENS", "1536")))
 # Сколько вопросов теста решать одновременно (каждый вызов — через лимитер квот).
 QUIZ_PARALLEL = max(1, int(os.getenv("QUIZ_PARALLEL", "3")))
+# Целевой балл (%) для автоматического прохождения и пересдачи тестов ЛК.
+QUIZ_TARGET_SCORE = max(0.0, min(100.0, float(os.getenv("QUIZ_TARGET_SCORE", "85"))))
+# Максимум попыток на один тест за одну кампанию (защита от бесконечных пересдач).
+QUIZ_MAX_RETRIES = max(1, int(os.getenv("QUIZ_MAX_RETRIES", "5")))
+# Двухмодельная верификация решателя (строго Gemma: 31b ↔ 26b + арбитр 31b).
+QUIZ_VERIFY = os.getenv("QUIZ_VERIFY", "1").strip().lower() not in ("0", "false", "no", "")
+QUIZ_VERIFY_CHAIN = _gemma_only("QUIZ_VERIFY_CHAIN", _parse_model_chain(
+    "QUIZ_VERIFY_CHAIN", ("gemma-4-26b-a4b-it", "gemma-4-31b-it")))
+# Лимит шагов для кампании обхода всего ЛК (0 — без лимита).
+BROWSER_CAMPAIGN_MAX_STEPS = int(os.getenv("BROWSER_CAMPAIGN_MAX_STEPS", "3000"))
 # Лимиты задачи; 0 — без лимита. Время считается без пауз (капча, квота);
 # по умолчанию без лимита: Gemma отвечает десятки секунд на шаг.
 BROWSER_MAX_STEPS = int(os.getenv("BROWSER_MAX_STEPS", "200"))

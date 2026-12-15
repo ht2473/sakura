@@ -37,7 +37,7 @@ _PERSISTED = ("task_id", "goal", "start_url", "device_id", "window_id", "tab_id"
               "steps", "notes", "summary", "summarized_upto", "answers", "started_at",
               "tokens_used", "state", "step", "pause_kind", "pause_reason", "resume_at",
               "last_note", "last_url", "stale_streak", "form_retries", "finished_at",
-              "paused_s", "paused_since", "metrics")
+              "paused_s", "paused_since", "metrics", "campaign", "quiz_history")
 
 
 @dataclass
@@ -85,6 +85,10 @@ class BrowserTask:
     # лимитера, задержки удачных вызовов (browser_step.record_event).
     metrics: dict = field(default_factory=lambda: {"calls": {}, "errors": {},
                                                     "wait_s": 0.0, "lat": []})
+    # Кампания обхода ЛК Moodle (очередь курсов/тестов, баллы, память попыток).
+    campaign: dict = field(default_factory=dict)
+    # Архив ответов завершённых тестов/попыток в рамках одной задачи.
+    quiz_history: list = field(default_factory=list)
     # ── только в памяти ──
     ws: object = field(default=None, repr=False)
     reasoning: dict = field(default_factory=dict, repr=False)   # index → рассуждение решателя
