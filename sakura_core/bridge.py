@@ -16,8 +16,11 @@ import re
 import config
 
 from sakura_core.executor import ExecutionContext, Executor, get_handler
+from sakura_core.dialog_context import DialogTurn
+from sakura_core.situation import Situation
+from sakura_core.topic_search import TopicSearch
 from sakura_core.llm import make_llm_parse
-from sakura_core.registry import load as _load_registry
+from sakura_core.registry import load as _load_registry, unquoted
 from sakura_core.router import Decision, Router
 
 import conversation as conversation_layer
@@ -94,6 +97,7 @@ def get_router() -> Router:
             # Структурированный разбор намерений: план действий с параметрами.
             # Сбой или таймаут — LlmUnavailable, роутер уходит на локальный разбор.
             llm_parse=make_llm_parse(timeout=config.INTENT_TIMEOUT_S),
+            topic_search=TopicSearch.installed(),
             conversation=conversation_layer.try_handle,
         )
     return _router
@@ -159,7 +163,7 @@ async def execute_decision(decision, *, device_ws, device_id, register_command,
                                   "source": source or payload.get("source"),
                                   # «да» из диалога подтверждения — исполнять
                                   # без повторного вопроса (executor).
-                                  "confirmed": decision.source == "session",
+                                  "confirmed": decision.source == "session" and decision.verdict == "confirm",
                                   "prepared_command": payload.get("command")})
     result = await get_executor().execute(decision.action, ctx,
                                           param=effective_param)
@@ -174,22 +178,35 @@ async def execute_decision(decision, *, device_ws, device_id, register_command,
 
 _WORK_LAPTOP = re.compile(
     r"[,\s]*на\s+рабоч(?:ем|ий)\s+(?:ноутбуке|ноуте|компьютере|компе|пк)\b", re.IGNORECASE)
+_DEVICE_LOCATION = r"на\s+(компьютере|пк|десктопе|ноутбуке|телефоне|смартфоне)"
+_DEVICE_SUFFIX = re.compile(r"\s+" + _DEVICE_LOCATION + r"[.!?]*$", re.IGNORECASE)
+_DEVICE_PREFIX = re.compile(r"^(?:сакура[,\s]+)?" + _DEVICE_LOCATION + r"[,\s]+", re.IGNORECASE)
 
 
 def target_device(text: str) -> tuple[str, str | None]:
-    """«… на рабочем ноутбуке» → (фраза без уточнения, WORK_LAPTOP_DEVICE).
+    """Извлечь явную цель из фразы, не затрагивая цитаты.
 
     Без уточнения — (фраза, None): команда уходит устройству в фокусе
     (голос — источнику, Telegram — активному)."""
-    if not text or not _WORK_LAPTOP.search(text):
-        return text, None
-    return _WORK_LAPTOP.sub("", text).strip(), config.WORK_LAPTOP_DEVICE
+    from modules.device_manager import parse_device_from_text
+    visible = unquoted(text or "")
+    match = _WORK_LAPTOP.search(visible)
+    if match:
+        return (text[:match.start()] + text[match.end():]).strip(), config.WORK_LAPTOP_DEVICE
+    match = _DEVICE_PREFIX.match(visible)
+    if match:
+        return text[match.end():].strip(), parse_device_from_text(match[1])
+    match = _DEVICE_SUFFIX.search(visible)
+    if match:
+        return text[:match.start()].strip(), parse_device_from_text(match[1])
+    return text, None
 
 
 async def v3_fast_path(text, *, data, device_ws, device_id, register_command,
                        ack=None, speak=None, resolve_reply=None,
                        on_llm=None, on_command=None, on_agent_command=None,
-                       on_chat=None, source: str | None = None) -> bool:
+                       on_chat=None, source: str | None = None,
+                       turn: DialogTurn | None = None) -> bool:
     """Быстрый путь: реестр (без LLM) → исполнение переехавших доменов.
 
     False — решение не для v3 (разговор или id без хендлера), старый путь
@@ -217,42 +234,65 @@ async def v3_fast_path(text, *, data, device_ws, device_id, register_command,
     План из нескольких действий (decision.steps) исполняется по порядку,
     ответы собираются в один.
     """
-    from modules.state import connected_devices, device_track, prompt_track
+    from modules.state import connected_devices, device_track
     from sakura_core.send import is_share_request
+    from sakura_core.planning import interpret
 
-    if is_share_request(text):
+    from sakura_core.experience import signal, trusted
+    planning_turn = interpret(text) is not None or bool(turn and signal(
+        re.sub(r"^сакура[ ,.!:;-]+", "", text.strip(), flags=re.I)))
+    if not planning_turn and is_share_request(text):
         # «Скинь в телегу …» — явная просьба: мимо роутера и разговорного слоя
         # (страхи, шутки), её обрабатывает ветка отправки в Telegram вызывающего.
         log.info("[v3] просьба прислать в Telegram → ветка отправки")
         return False
 
-    text, target = target_device(text)
+    original_device = device_id
+    remaining, target = (text, None) if planning_turn else target_device(text)
+    if target:
+        # Упоминание места в задаче или напоминании — часть её текста.
+        target_ctx = resolve_context((data or {}).get("active_window", "") if target == device_id else "",
+                                     device_track(target))
+        if get_router().targets_agent(remaining, target_ctx):
+            text = remaining
+        else:
+            target = None
     if target and target != device_id:
         target_ws = connected_devices.get(target)
         if target_ws is None:
-            msg = "Рабочий ноутбук сейчас не в сети."
-            for deliver in (ack, speak):
-                if deliver is not None:
-                    try:
-                        await deliver(msg)
-                        break
-                    except Exception as e:
-                        log.debug(f"[v3] ответ не доставлен: {type(e).__name__}: {e}")
+            from modules.device_manager import device_name
+            name = "Рабочий ноутбук" if target == config.WORK_LAPTOP_DEVICE else device_name(target)
+            msg = f"{name} сейчас не в сети."
+            await _deliver(msg, ack, speak)
             return True
         log.info(f"[v3] устройство из фразы: {target} (вместо {device_id})")
         device_ws, device_id = target_ws, target
 
-    context = resolve_context(
-        (data or {}).get("active_window", ""),
-        device_track(device_id) or prompt_track() or None
-    )
+    situation = Situation.capture(data, device_id, source, remote=original_device != device_id)
+    context = resolve_context(situation.window, dict(situation.track))
     route_source = {"source": source} if source is not None else {}
-    decision = _vision_intent(text, (data or {}).get("active_window"))
+    decision = None if planning_turn else _vision_intent(text, situation.window, source=source, situation=situation)
     if decision is None:
         router = get_router()
         if _accepts_dialog(router):
-            route_source["dialog"] = _dialog_context(data, device_id, source=source)
+            route_source["dialog"] = _dialog_context(data, device_id, source=source, situation=situation)
+            if turn is not None and turn.private:
+                route_source["dialog"] = {"_device_id": device_id}
+            elif turn is not None:
+                turn.situation = situation
+            if turn is not None:
+                route_source["turn"] = turn
         decision = await router.route(text, context, on_llm=on_llm, **route_source)
+    text = getattr(decision, "effective_text", None) or text
+    if getattr(decision, "pending_kind", None) == "clarify" and decision.pending_payload:
+        if decision.source != "registry_clarify":
+            dest = decision.pending_payload.get("device_id")
+            if dest and dest != device_id:
+                device_ws = connected_devices.get(dest)
+                if device_ws is None:
+                    await _deliver("Устройство сейчас не в сети.", ack, speak)
+                    return True
+                device_id = dest
     if on_command is not None and (decision.action or decision.reply is not None):
         await on_command()
     if isinstance(decision.reply, str):
@@ -264,7 +304,8 @@ async def v3_fast_path(text, *, data, device_ws, device_id, register_command,
         return await _run_plan(decision, text=text, device_ws=device_ws,
                                device_id=device_id, register_command=register_command,
                                ack=ack, speak=speak, on_agent_command=on_agent_command,
-                               on_chat=on_chat, source=source)
+                               on_chat=on_chat, source=source, private=bool(turn and (turn.private or turn.forwarded)),
+                               remember_device=trusted(source, turn))
     if decision.reply is not None:
         if resolve_reply is not None:
             await resolve_reply(decision.reply)
@@ -287,6 +328,16 @@ async def v3_fast_path(text, *, data, device_ws, device_id, register_command,
     from sakura_core import power_confirm
     if result is power_confirm.DELIVERED:
         return True                        # вопрос о питании уже задан там, где Мастер
+    if trusted(source, turn) and isinstance(result, str) and result:
+        from sakura_core.plan_results import Receipt, Run
+        from modules.state import _pending_commands
+        entry = _pending_commands.get(result)
+        memory = getattr(get_router().session, "dialog", None)
+        if memory is not None and entry and entry.get("device") == device_id:
+            label = next((d.desc for d in _declarations if d.id == decision.action), decision.action)
+            step = Receipt(label, entry.get("plan_outcome", "sent"))
+            entry["plan_step"] = step
+            memory.last_device_result[source] = (device_id, Run([step]))
     if on_agent_command is not None and isinstance(result, str) and result:
         await on_agent_command(decision, result)
 
@@ -357,38 +408,16 @@ def _accepts_dialog(router) -> bool:
         return False
 
 
-def _dialog_context(data, device_id, *, source: str | None = None) -> dict:
-    """Контекст хода для LLM-разбора: окно, трек, pending и последние реплики.
-
-    Только дешёвые локальные чтения; любая ошибка — контекст просто беднее."""
-    out: dict = {}
+def _dialog_context(data, device_id, *, source: str | None = None,
+                    situation: Situation | None = None) -> dict:
+    """Live fields only. Slow sources are fetched after the local command path."""
+    out = (situation or Situation.capture(data, device_id, source)).dialogue()
     if source and source != "telegram":
         import os as _os
         if not _os.getenv("INTENT_MODEL_CHAIN", "").strip():
             out["_chain"] = config.VOICE_MODEL_CHAIN
     try:
-        window = (data or {}).get("active_window") or ""
-        if window:
-            out["window"] = window
-        from modules.state import device_track, get_recent_windows, prompt_track
-        track = device_track(device_id) or prompt_track()
-        if track and track.get("title"):
-            title_str = f"{track.get('artist', '')} — {track.get('title', '')}".strip(" —")
-            st_str = str(track.get("status") or "").strip()
-            if st_str and st_str.lower() not in ("играет", "playing"):
-                title_str = f"{title_str} ({st_str})"
-            out["track"] = title_str
-        win_dev = None if (source == "telegram" or not device_id) else device_id
-        wins = get_recent_windows(win_dev, max_age_s=900)
-        if not wins and win_dev is not None:
-            wins = get_recent_windows(None, max_age_s=900)
-        filtered = [(t, age) for t, age in wins if t and t != window]
-        if filtered:
-            out["recent_windows"] = filtered[:4]
-    except Exception as e:
-        log.debug(f"[v3] контекст разбора: {type(e).__name__}: {e}")
-    try:
-        pending = getattr(get_router().session, "pending", None)
+        pending = get_router().session.pending_for(source)
         if pending is not None:
             parts = [pending.kind or "confirm"]
             if pending.action:
@@ -399,73 +428,75 @@ def _dialog_context(data, device_id, *, source: str | None = None) -> dict:
             out["pending"] = ": ".join(parts)
     except Exception as e:
         log.debug(f"[v3] контекст разбора (pending): {type(e).__name__}: {e}")
-    try:
-        from modules import chat_log
-        messages, _ = chat_log.history(limit=4)
-        names = {"user": "Мастер", "assistant": "Сакура"}
-        out["recent"] = [f"{names.get(m.get('role'), m.get('role'))}: {m.get('text', '')}"
-                         for m in messages if m.get("text")]
-    except Exception as e:
-        log.debug(f"[v3] контекст разбора (журнал): {type(e).__name__}: {e}")
     return out
 
 
 async def _run_plan(decision, *, text, device_ws, device_id, register_command,
-                    ack, speak, on_agent_command, on_chat, source) -> bool:
+                    ack, speak, on_agent_command, on_chat, source, private=False, remember_device=False) -> bool:
     """Исполнить план по шагам и ответить один раз.
 
     Текстовые результаты (погода, расписание) склеиваются в один ответ;
-    команды агенту подтверждает одна фраза — по результату последней.
-    Шаг с вопросом подтверждения останавливает план: остальное подождёт
-    ответа Мастера. Гибрид (chat_tail + on_chat) подтверждения не озвучивает —
-    о сделанном скажет разговорный ответ.
+    статусы команд устройства уточняются по ID. При ошибке отправки или
+    запросе подтверждения последующие шаги автоматически не запускаются.
     """
-    from sakura_core import action_note, power_confirm
+    from sakura_core import action_note, power_confirm, plan_results
     from sakura_core.registry import followup_for
 
     texts: list[str] = []
     done: list[str] = []
     last_agent = None
-    executed_any = False
     stopped_on_confirm = False
     by_id = {d.id: d for d in _declarations}
-    for step in decision.plan:
+    run = plan_results.Run([plan_results.Receipt(by_id[s.action].desc if s.action in by_id else s.action)
+                            for s in decision.plan])
+    memory = getattr(get_router().session, "dialog", None)
+    if memory is not None and not private:
+        memory.runs[source] = run
+        if remember_device:
+            memory.last_device_result[source] = (device_id, run)
+    for step, receipt in zip(decision.plan, run.steps):
         sub = Decision(step.action, decision.source, trigger=step.trigger, param=step.param)
-        label = by_id[step.action].desc if step.action in by_id else step.action
+        label = receipt.label
         try:
             executed, result = await execute_decision(
                 sub, device_ws=device_ws, device_id=device_id,
                 register_command=register_command, text=step.text or text, source=source)
         except Exception as e:
             log.warning(f"[v3] шаг плана {step.action}: {type(e).__name__}: {e}")
-            texts.append(f"Не получилось: {label.lower()}.")
-            executed_any = True
-            continue
+            receipt.status = "failed"
+            break
         if not executed:
-            log.info(f"[v3] шаг плана {step.action}: нет исполнителя — пропущен")
-            continue
-        executed_any = True
+            receipt.status = "unsupported"
+            break
         if result is power_confirm.DELIVERED:
+            receipt.status = "confirm"
             return True
         pending = get_router().session.pending
         if pending is not None and pending.kind == "confirm" and pending.action == step.action:
+            receipt.status = "confirm"
             stopped_on_confirm = True
             if isinstance(result, tuple) and result and isinstance(result[0], str):
                 texts.append(result[0])
             break
         if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], str):
+            receipt.status = "response"
             texts.append(result[0])
             done.append(f"— {label}: {result[0]}")
         elif isinstance(result, str) and result:
+            run.attach(receipt, result, device_id)
+            if receipt.status not in ("sent", "done"):
+                break
             last_agent = (sub, result)
-            done.append(f"— {label}" + (f" ({step.param})" if step.param else "")
-                        + ": команда отправлена на устройство")
+            done.append(f"— {label}: команда отправлена на устройство")
         else:
-            done.append(f"— {label}")
-    if not executed_any:
-        return False
-    log.info(f"[v3] план исполнен: {', '.join(decision.actions)} ({decision.source})"
+            receipt.status = "unknown"
+            break
+    log.info(f"[v3] обработан план: {', '.join(decision.actions)} ({decision.source})"
              + (" + разговор" if decision.chat_tail else ""))
+
+    if any(item.status in ("failed", "unsupported", "unknown", "noop") for item in run.steps):
+        await _deliver(" ".join([*texts, run.summary()]), ack, speak)
+        return True
 
     if decision.chat_tail and on_chat is not None and not stopped_on_confirm:
         action_note.set_note("\n".join(done))
@@ -473,7 +504,7 @@ async def _run_plan(decision, *, text, device_ws, device_id, register_command,
             await on_chat(text)
         except Exception as e:
             log.warning(f"[v3] разговорная часть гибрида: {type(e).__name__}: {e}")
-            await _deliver(" ".join(texts) or "Готово.", ack, speak)
+            await _deliver(" ".join(texts) or run.summary(), ack, speak)
         finally:
             action_note.clear()
         return True
@@ -487,13 +518,13 @@ async def _run_plan(decision, *, text, device_ws, device_id, register_command,
     elif ack is not None and (speak is None or last_agent is None
                               or followup_for(last_agent[0].action) == "ack"):
         try:
-            await ack("Готово.")
+            await ack(run.summary())
         except Exception as e:
             log.debug(f"[v3] ответ не доставлен: {type(e).__name__}: {e}")
     return True
 
 
-def _vision_intent(text: str, active_window: str | None):
+def _vision_intent(text: str, active_window: str | None, *, source=None, situation=None):
     """Вопрос про игру во время игры → vision.ask до классификатора
     (sakura_core/vision/intent.py). Висит вопрос подтверждения — не трогаем:
     «да/нет» решает роутер."""
@@ -501,8 +532,19 @@ def _vision_intent(text: str, active_window: str | None):
         if get_router().session.pending is not None:
             return None
         from sakura_core.vision.intent import wants_screen
-        if not wants_screen(text, active_window):
+        game = dict(situation.game).get("game_name") if situation else None
+        foreground = bool(game and active_window and game.casefold() in active_window.casefold())
+        if not wants_screen(text, active_window, device_id=situation.device if situation else None,
+                            active_game=foreground):
             return None
+        # A game in the background is not sufficient to hijack a return to
+        # another named object or a pending disambiguation.
+        memory = getattr(get_router().session, "dialog", None)
+        if memory is not None:
+            from sakura_core.object_memory import references
+            if (memory.unresolved(source) or references(text, memory.candidates(source))
+                    or memory.continuations(source, text)):
+                return None
     except Exception as e:
         log.debug(f"[v3] vision intent: {type(e).__name__}: {e}")
         return None
@@ -530,11 +572,12 @@ async def handle_v3_confirm(text, *, source: str | None = None,
     """
     try:
         router = get_router()
-        pending = router.session.pending
-        if pending is None:
+        pending = router.session.pending_for(source)
+        # Уточнение параметра проходит обычный путь ровно один раз.
+        if pending is None or pending.kind == "clarify":
             return False
-        dec = await router.route(text, None, source=source)
-        if dec.source != "session" or dec.verdict is None:
+        dec = router.resolve_verdict(text, source=source)
+        if dec is None:
             return False
         action = pending.action or dec.action or "unknown"
         if dec.verdict == "wrong_source":

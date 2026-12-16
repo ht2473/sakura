@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import random
+import re
 from datetime import datetime
 
 log = logging.getLogger("sakura.fortune")
@@ -171,15 +172,17 @@ def is_fortune_request(text: str) -> bool:
     """Проверяет, просит ли пользователь предсказание."""
     tl = text.lower().strip().rstrip(".?!")
     keywords = (
-        "предсказание", "предскажи", "что ждёт", "что будет",
+        "предсказание", "предскажи",
         "печенье", "печенька", "печеньки", "с печеньем",
         "fortune", "руна", "руны",
-        "что меня ждёт", "какой день", "погадай",
+        "что меня ждёт", "погадай",
         "угадай", "гадай", "гадание", "судьба",
         "что предскажешь", "дай предсказание",
         "шар предсказаний", "волшебный шар",
     )
-    return any(kw in tl for kw in keywords)
+    if tl in {"что ждёт", "что будет", "какой день"}:
+        return True
+    return any(re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", tl) for kw in keywords)
 
 
 def get_fortune(cooldown_hours: float = 2.0) -> dict:
@@ -296,7 +299,7 @@ def handle_voice(text: str) -> str | None:
     """
     text_lower = text.lower().strip()
 
-    if any(t in text_lower for t in VOICE_TRIGGERS):
+    if any(re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text_lower) for t in VOICE_TRIGGERS):
         fortune = get_fortune()
         return format_fortune(fortune)
 

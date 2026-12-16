@@ -1,0 +1,129 @@
+"""Контракты смыслового поиска и выбор темы в реальном роутере."""
+import asyncio
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from sakura_core import llm
+from sakura_core.dialog_context import DialogTurn
+from sakura_core.nlu import IntentParse, LlmUnavailable
+from sakura_core.router import Router
+from sakura_core.topic_search import TopicSearch, choose
+
+
+def ask(router, text, **kwargs):
+    return asyncio.run(router.route(text, source="pc", **kwargs))
+
+
+def seeded(search, parse=None):
+    router = Router([], topic_search=search, llm_parse=parse)
+    for text, reply in [
+        ("Какой грузовик выбрать для болота?", "Попробуй Azov 64131."),
+        ("Приняты ли тесты в ЛК?", "Один результат неизвестен."),
+        ("Что приготовить на ужин?", "Можно сварить борщ."),
+    ]:
+        turn = DialogTurn()
+        router.session.dialog.chat("pc", text, "new", turn)
+        turn.remember(reply)
+    return router
+
+
+@pytest.mark.parametrize("scores, expected", [
+    ({}, None), ({"a": 1}, None), ({"a": .77, "b": .62}, None),
+    ({"a": .90, "b": .89}, None), ({"a": float("nan"), "b": .85}, None),
+    ({"a": .77, "b": .88}, "b"),
+])
+def test_search_can_abstain(scores, expected):
+    assert choose(scores) == expected
+
+
+def test_topic_recalled_after_intermediate_replies():
+    router = seeded(None)
+    for _ in range(6):
+        question = DialogTurn()
+        ask(router, "А почему?", turn=question)
+        question.remember("Это займёт час.")
+    ask(router, "Ещё вопрос про отпуск")
+    turn = DialogTurn()
+    ask(router, "А борщ можно заморозить?", turn=turn)
+    assert "ужин" in turn.hint and "отпуск" not in turn.hint
+    assert len(router.session.dialog.current("pc").history) == 2
+
+
+def test_scorer_fallback_and_private_scope():
+    search = Mock(suggest=AsyncMock(return_value="t1"))
+    router = seeded(search, AsyncMock(side_effect=LlmUnavailable("offline")))
+    turn = DialogTurn()
+    result = ask(router, "Сколько солярки влезет в бак?", turn=turn)
+    assert not result.actions and "Azov" in turn.hint and "борщ" not in turn.hint
+    ask(router, "А почему?")
+    ask(router, "Личное сообщение", turn=DialogTurn(private=True))
+    asyncio.run(router.route("Что там?", source="phone"))
+    search.suggest.assert_awaited_once()
+
+
+def test_llm_and_embedding_disagree_then_paraphrased_clarification():
+    search = Mock(suggest=AsyncMock(side_effect=["t1", "t2"]))
+    parse = AsyncMock(side_effect=[IntentParse(topic="t2"), IntentParse(topic="t2")])
+    router = seeded(search, parse)
+    result = ask(router, "А это уже готово?")
+    assert not result.actions and result.reply
+    turn = DialogTurn()
+    result = ask(router, "Имею в виду учёбу в университете", turn=turn)
+    assert not result.actions and "тесты" in turn.hint and "уже готово" in turn.hint
+    assert "Azov" not in turn.hint
+
+
+def test_new_topic_decision_wins_and_no_extra_model_call(monkeypatch):
+    generate = AsyncMock(return_value='{"actions":[],"topic":"new","chat":true,"confidence":1,"answer":false}')
+    monkeypatch.setattr(llm, "generate", generate)
+    router = seeded(Mock(suggest=AsyncMock(return_value="t1")), llm.make_llm_parse())
+    turn = DialogTurn()
+    assert not ask(router, "Какие фильмы выходят в мае?", turn=turn).actions
+    assert not turn.hint
+    generate.assert_awaited_once()
+    schema = generate.await_args.kwargs["response_schema"]
+    assert set(schema.properties["topic"].enum) == {"new", "ambiguous", "t1", "t2", "t3"}
+    assert "topic" in schema.required
+
+
+def test_pending_questions_not_ranked(monkeypatch):
+    search = TopicSearch()
+    score = Mock(return_value=None)
+    monkeypatch.setattr(search, "_score", score)
+    topics = [{"id": "p", "topic": "удали", "waiting": "что?"},
+              {"id": "a", "topic": "работа"}, {"id": "b", "topic": "планы"}]
+    asyncio.run(search.suggest("В какой день встреча?", topics))
+    assert set(score.call_args.args[1]) == {"a", "b"}
+
+
+def test_broken_model_falls_back_once(monkeypatch):
+    search = TopicSearch()
+    load = Mock(side_effect=RuntimeError("unavailable"))
+    monkeypatch.setattr(search, "_load", load)
+    router = seeded(search)
+    for _ in range(2):
+        assert not ask(router, "Кто придумал борщ?").actions
+    load.assert_called_once()
+
+
+def test_real_local_encoder():
+    search = TopicSearch.installed()
+    if not search:
+        pytest.skip("Optional model absent. Run python tools/install_dialog_model.py")
+    router = seeded(search)
+    turn = DialogTurn()
+    result = ask(router, "Есть уже оценки за экзамены?", turn=turn)
+    assert result.topic == "t2" and not result.actions
+    assert "тесты" in turn.hint and "грузовик" not in turn.hint
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("А струны лучше нейлоновые?", False),
+    ("Что будет, если поменять материал?", False),
+    ("На какой день назначили встречу?", False),
+    ("Погадай мне", True), ("Что меня ждёт?", True), ("Вытяни руны!", True),
+])
+def test_conversation_trigger_cannot_steal_a_followup(text, expected):
+    from modules.fortune_cookie import is_fortune_request
+    assert is_fortune_request(text) is expected

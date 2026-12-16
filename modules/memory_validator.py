@@ -82,7 +82,12 @@ def validate_fact(fact: str, category: str = "") -> tuple[bool, str]:
         return False, "слишком длинный"
 
     # 5. Проверка на повторяющиеся символы (галлюцинация)
-    if len(set(fact)) < len(fact) * 0.3:
+    # Нормальная фраза может быть длиннее русского алфавита в несколько раз.
+    # Отсекаем повторы фрагментов, а не низкую долю уникальных букв.
+    normalized = " ".join(fact.casefold().split())
+    if (re.search(r"(.)\1{7,}", normalized)
+            or re.fullmatch(r"(.{2,48}?)(?:\s*\1){3,}[.!?]?", normalized)
+            or len(set(normalized)) <= 2):
         return False, "повторяющиеся символы"
 
     # 6. Проверка на бессмыслицу (нет ни одного глагола/существительного в предложении)
@@ -132,7 +137,7 @@ def get_existing_facts(category: str = "facts", limit: int = 50) -> list[str]:
         conn = _conn()
         rows = conn.execute("""
             SELECT text FROM master_memory
-            WHERE category = ?
+            WHERE category = ? AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))
             ORDER BY hits DESC, last_access DESC
             LIMIT ?
         """, (category, limit)).fetchall()
@@ -150,7 +155,7 @@ def get_contradiction_candidates(fact: str, category: str = "facts", limit: int 
         rows = _conn().execute("""
             SELECT id, text FROM master_memory
             WHERE category = ?
-              AND (expires_at IS NULL OR expires_at > datetime('now'))
+              AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))
             ORDER BY hits DESC, last_access DESC
             LIMIT 50
         """, (category,)).fetchall()

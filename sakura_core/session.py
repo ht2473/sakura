@@ -13,6 +13,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from sakura_core.dialog_context import DialogContext
+
 log = logging.getLogger("sakura.session")
 
 # ── check_confirmation: перенесено как есть из modules/state.py ──────────
@@ -104,10 +106,11 @@ class Pending:
 
 
 class Session:
-    """Состояние одного диалога: активное ожидание и его разрешение."""
+    """Общее подтверждение и независимые уточнения по источникам реплик."""
 
     def __init__(self):
         self._pending: Optional[Pending] = None
+        self.dialog = DialogContext()
 
     # — выставить ожидание —
     def expect(self, kind: str, *, action: Optional[str] = None,
@@ -115,23 +118,40 @@ class Session:
                payload: Optional[dict] = None) -> Pending:
         from sakura_core import power_confirm
         power_confirm.supersede("задан другой вопрос")
-        self._pending = Pending(kind=kind, action=action, device=device,
-                                until=time.monotonic() + ttl,
-                                payload=dict(payload or {}))
-        return self._pending
+        self._expire()
+        pending = Pending(kind=kind, action=action, device=device,
+                          until=time.monotonic() + ttl, payload=dict(payload or {}))
+        if kind == "clarify":
+            self.dialog.ask(pending)
+        else:
+            self._pending = pending
+            self.dialog.pause(pending.payload.get("source") or device)
+        return pending
 
     @property
     def pending(self) -> Optional[Pending]:
-        """Активное ожидание или None (просроченное сбрасывается)."""
+        """Есть ли ожидание где-либо (для фоновых задач и индикаторов)."""
         self._expire()
-        return self._pending
+        return self._pending or self.dialog.active_question()
+
+    def pending_for(self, source: str | None) -> Pending | None:
+        self._expire()
+        current = self.dialog.current(source)
+        return self._pending or (current.question if current else None)
+
+    def drop_question(self, source: str | None) -> None:
+        current = self.dialog.current(source)
+        if current and current.question:
+            self.dialog.remove(source, current)
 
     def cancel(self) -> None:
         self._pending = None
+        self.dialog = DialogContext()
 
     def _expire(self) -> None:
+        now = time.monotonic()
         p = self._pending
-        if p is not None and p.until is not None and time.monotonic() >= p.until:
+        if p is not None and p.until is not None and now >= p.until:
             if p.kind == "confirm":
                 log.info(f"[confirm] истекло: action={p.action or 'unknown'}")
             self._pending = None
@@ -141,7 +161,7 @@ class Session:
         """Если ждём ответа, разрешить ожидание.
 
         Для kind="confirm"/"plan": проверяет check_confirmation (да/нет).
-        Для kind="clarify": любой ответ принимается как значение параметра.
+        Уточнения разбирает Router с учётом типа параметра и контекста.
 
         Возвращает (kind, verdict_or_value, pending) или None.
         """
@@ -149,11 +169,6 @@ class Session:
         p = self._pending
         if p is None:
             return None
-
-        if p.kind == "clarify":
-            # Любой ответ — значение параметра
-            self._pending = None
-            return p.kind, text.strip(), p
 
         verdict = check_confirmation(text)
         if p.kind == "confirm":

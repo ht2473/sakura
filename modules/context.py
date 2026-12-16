@@ -11,6 +11,7 @@ modules/context.py — Единый контекстный движок Саку
 
 import json
 import os
+import time
 from datetime import datetime, date
 
 from modules.device_manager import get_active_device
@@ -448,8 +449,8 @@ def get_presence(ctx: dict) -> dict:
 #  Текстовый блок для промпта
 # ─────────────────────────────────────────────
 
-def build_context_block(active_window_override: str | None = None) -> str:
-    ctx = get_full_context(active_window_override)
+def build_context_block(active_window_override: str | None = None, *, live_snapshot=False) -> str:
+    ctx = get_full_context(None if live_snapshot else active_window_override)
     t, m, d, s, p, body = (ctx["time"], ctx["master"], ctx["devices"],
                            ctx["sakura"], ctx["proactive"], ctx["body"])
     lines = [f"СЕЙЧАС: {t['now']} ({t['time_of_day']}), {t['weekday']}",
@@ -467,14 +468,14 @@ def build_context_block(active_window_override: str | None = None) -> str:
         "coding":   f"пишет код ({m['current_app']})" if m["current_app"] else "пишет код",
         "browsing": "в браузере", "discord": "в Discord", "music": "слушает музыку",
     }
-    if activity_map.get(m["activity"]):
+    if not live_snapshot and activity_map.get(m["activity"]):
         lines.append(f"АКТИВНОСТЬ: {activity_map[m['activity']]}")
 
     # Подмешивание реального игрового состояния (HUD / телеметрия)
     try:
         from modules.game_sessions import get_game_state
         _active_dev_name = d.get("active_device") or "laptop"
-        _gst = get_game_state(_active_dev_name)
+        _gst = None if live_snapshot else get_game_state(_active_dev_name)
         if _gst and _gst.get("summary"):
             lines.append(f"ИГРОВОЕ СОСТОЯНИЕ: {_gst['summary']}")
     except Exception:
@@ -506,7 +507,7 @@ def build_context_block(active_window_override: str | None = None) -> str:
     # Подмешивание недавних окон ПК (Theory of Mind: переход между задачами)
     try:
         from modules.state import get_recent_windows
-        _rec_wins = get_recent_windows(d.get("active_device") or None, max_age_s=900)
+        _rec_wins = [] if live_snapshot else get_recent_windows(d.get("active_device") or None, max_age_s=900)
         if _rec_wins:
             _win_fmt = ", ".join(
                 f"{w} ({'сейчас' if age < 60 else f'{age // 60}м назад'})"
@@ -545,14 +546,25 @@ def should_be_silent(ctx: dict = None) -> bool:
 
 _focus_state: dict = {}  # window → {"since": float, "duration": int}
 
-def set_focus_duration(window: str, seconds: int):
+def set_focus_duration(window: str, seconds: int, device_id=None):
     """Сохраняет длительность фокуса в окне — от агента."""
     if not window:
         return
-    _focus_state["current"] = {
+    entry = {
         "window":   window,
         "duration": seconds,
+        "at": time.monotonic(),
     }
+    _focus_state["current"] = entry
+    if device_id:
+        _focus_state[device_id] = entry
+
+
+def focus_seconds(device_id, window):
+    entry = _focus_state.get(device_id)
+    if entry and window and window == entry["window"] and time.monotonic() - entry["at"] <= 60:
+        return entry["duration"]
+    return 0
 
 def get_focus_context() -> str:
     """Строка для промпта — если Мастер давно в одном окне."""

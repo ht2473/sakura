@@ -12,9 +12,8 @@ modules/sakura_narrative.py — Её история/нарратив (бэкло
   - дневниковых записей
 """
 
-import asyncio
 import logging
-from datetime import datetime
+from functools import lru_cache
 
 log = logging.getLogger("sakura.narrative")
 
@@ -45,35 +44,35 @@ def _is_noise(text: str) -> bool:
     return t.startswith(_NOISE_PREFIXES) or any(m in low for m in _LOCATION_MARKERS)
 
 
+@lru_cache(maxsize=1)
+def _first_facts(revision: int) -> str:
+    """Only durable facts belong in the origin story. Refresh on edit/forget."""
+    from memory.db import _conn
+    rows = _conn().execute("""
+        SELECT text FROM master_memory
+        WHERE category = 'facts' AND expires_at IS NULL
+        ORDER BY created_at, id LIMIT 20
+    """).fetchall()
+    return "; ".join([r["text"][:60] for r in rows if not _is_noise(r["text"])][:3])
+
+
 async def build_narrative() -> str:
     """Строит нарратив Сакуры из всех источников."""
     import time
     global _narrative_cache, _cache_built_at
 
     if _narrative_cache and time.monotonic() - _cache_built_at < _CACHE_TTL:
-        return _narrative_cache
+        return get_narrative_hint()
 
     try:
         from modules.relationship import get_first_run_date, get_relationship_age_days, get_sakura_interests
         from modules.episodes import get_recent_episodes
         from modules.secret_diary import get_recent_entries
-        from memory.db import _conn
 
         # Дата рождения
         first_run  = get_first_run_date()
         age_days   = get_relationship_age_days()
         birth_str  = first_run.strftime("%d %B %Y")
-
-        # Первые воспоминания
-        conn = _conn()
-        first_facts = conn.execute("""
-            SELECT text FROM master_memory
-            WHERE category = 'facts'
-            ORDER BY created_at ASC
-            LIMIT 20
-        """).fetchall()
-        first_facts = [r["text"] for r in first_facts if not _is_noise(r["text"])][:3]
-        first_facts_text = "; ".join(t[:60] for t in first_facts)
 
         # Последние эпизоды — без команд и местонахождения
         episodes = [e for e in get_recent_episodes(limit=30)
@@ -92,8 +91,6 @@ async def build_narrative() -> str:
             f"МОЯ ИСТОРИЯ: Я появилась {birth_str}. "
             f"{together_phrase(age_days).capitalize()}. "
         )
-        if first_facts_text:
-            narrative += f"Первое что запомнила о Мастере: {first_facts_text}. "
         if int_text:
             narrative += f"Темы которые стали мне интересны через разговоры: {int_text}. "
         if ep_text:
@@ -103,7 +100,7 @@ async def build_narrative() -> str:
 
         _narrative_cache = narrative
         _cache_built_at  = time.monotonic()
-        return narrative
+        return get_narrative_hint()
 
     except Exception as e:
         log.error(f"[narrative] Ошибка: {e}")
@@ -115,9 +112,11 @@ def get_narrative_hint() -> str:
     Возвращает подсказку для промпта — Сакура может упомянуть своё происхождение.
     Только если нарратив уже построен (не блокируем).
     """
-    if _narrative_cache:
-        return _narrative_cache
-    return ""
+    if not _narrative_cache:
+        return ""
+    from memory.db import memory_revision
+    first = _first_facts(memory_revision())
+    return _narrative_cache + (f" Первое что запомнила о Мастере: {first}." if first else "")
 
 
 async def ensure_narrative():

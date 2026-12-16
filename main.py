@@ -154,6 +154,12 @@ async def graceful_shutdown(dispatcher, websocket_server, discord_bot) -> None:
     for task, result in zip(close_tasks, results):
         if isinstance(result, BaseException):
             log.error("[shutdown] %s failed: %s", task.get_name(), result)
+    # Give the last partial batch a chance to persist before closing clients.
+    from sakura_core.memory_tasks import flush_memory_batch
+    try:
+        await asyncio.wait_for(flush_memory_batch(), timeout=4.0)
+    except asyncio.TimeoutError:
+        log.warning("[shutdown] memory batch did not finish in time")
     log.info("[shutdown] cancelling spawned tasks")
     pending = await cancel_all(timeout=5.0)
     if pending:

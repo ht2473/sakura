@@ -54,10 +54,10 @@ def latest(*, now: float | None = None) -> Seen | None:
     return _last
 
 
-def context_line(*, now: float | None = None) -> str:
+def context_line(*, now: float | None = None, device_id: str | None = None) -> str:
     """Строка для системного промпта или пусто."""
     s = latest(now=now)
-    if s is None:
+    if s is None or (device_id is not None and device_id != s.device_id):
         return ""
     now = time.monotonic() if now is None else now
     minutes = max(0, int((now - s.at) // 60))

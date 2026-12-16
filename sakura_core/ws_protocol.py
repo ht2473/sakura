@@ -198,10 +198,10 @@ async def handle_ping(websocket, data, ctx) -> None:
         except Exception as e:
             log.debug(f"[ws] handle_ping: {type(e).__name__}: {e}")
 
-    if focus_sec and focus_sec > 120:
+    if active_win and isinstance(focus_sec, (int, float)):
         try:
             from modules.context import set_focus_duration
-            set_focus_duration(active_win, focus_sec)
+            set_focus_duration(active_win, focus_sec, device_id)
         except Exception as e:
             log.debug(f"[ws] handle_ping: {type(e).__name__}: {e}")
 
@@ -505,6 +505,11 @@ async def _handle_command_result(websocket, data, ctx) -> None:
     # status главнее ok — «Готово» только при done.
     _status = data.get("status") if data.get("status") in acks.RESULT_STATUSES else None
     if _cmd_id_from_agent and _cmd_id_from_agent in st._pending_commands:
+        from sakura_core.plan_results import check_result
+        check_result(_pend_entry, data)
+        if _pend_entry.get("device") and _pend_entry["device"] != dev_name:
+            log.warning("[ws] результат команды от другого устройства")
+            return
         if "ok" in data or _status is not None:
             _cmd_ok = (_status == "done") if _status is not None else data["ok"]
             _cmd_detail = data.get("detail", "")
