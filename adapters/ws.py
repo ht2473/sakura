@@ -89,15 +89,17 @@ async def _execute_plan(plan: dict, master_key: str, ws_dev, device_id) -> tuple
             for _ in range(50):
                 await asyncio.sleep(0.2)
                 cmd = _pending_commands.get(_cmd_id, {})
-                if cmd.get("status") in ("executed", "failed"):
-                    if cmd["status"] == "failed":
-                        return False, f"План остановлен на шаге {i + 1}: {full_action} — {cmd.get('detail', 'ошибка')}"
+                if cmd.get("plan_outcome"):
+                    if cmd["plan_outcome"] != "done":
+                        return False, f"План остановлен на шаге {i + 1}. Успех не подтверждён."
                     break
             else:
                 return False, f"План остановлен на шаге {i + 1}: {full_action} — таймаут ожидания"
         else:
             await asyncio.sleep(1.0)
 
+    if not PLAN_WAIT_ACK:
+        return False, "Команды отправлены. Результат не подтверждён."
     return True, f"План выполнен: {summary}"
 
 
@@ -517,16 +519,6 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
 
     device_id  = data.get("device_id")
     text       = data.get("text", "")
-    context    = list(data.get("context", []) or [])
-    if data.get("context_envelope"):
-        try:
-            from sakura_core.context_envelope import format_context_block
-            env_ctx = format_context_block(data.get("context_envelope"))
-            if env_ctx:
-                context.append(env_ctx)
-        except Exception:
-            pass
-    ctx_str    = f"\n\nПассивный контекст: {' | '.join(context)}" if context else ""
     ws_dev     = websocket or st.connected_devices.get(device_id)
     text_lower = text.lower()
     raw_channel = data.get("channel", "voice")
@@ -656,6 +648,18 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
     # пока вердикт не станет «не команда» (шлюз VoiceGate).
     voice_gate = None
     voice_task = None
+    from sakura_core.dialog_context import DialogTurn
+    from modules.intimacy_mode import is_active
+    dialog_turn = DialogTurn(private=is_active(channel))
+
+    def _voice_context():
+        if dialog_turn.situation:
+            return {"situation": dialog_turn.situation}
+        if not dialog_turn.private and (data.get("context") or data.get("context_envelope")):
+            # Compatibility for handlers that bypass routing.
+            from sakura_core.situation import Situation
+            return {"passive_context": "\n\n" + Situation.capture(data, device_id, device_id).block()}
+        return {}
 
     def _prefetch_voice():
         """Хук Router.route: классификатор запущен — стартует и голос."""
@@ -675,13 +679,15 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
             turn_timing.flag("early_gate")
             log.info("[voice] ранний шлюз: вопрос без командных глаголов — звук не ждёт вердикта")
         voice_task = asyncio.create_task(ask_gemini_voice(
-            user_message  = text + ctx_str,
+            user_message  = text,
+            **_voice_context(),
             websocket     = ws_dev,
             device_id     = device_id or "laptop",
             active_window = data.get("active_window", ""),
             gate          = voice_gate,
             received_at   = t_recv,
             channel       = channel,
+            **({"dialog_hint": dialog_turn.hint} if dialog_turn.hint else {}),
         ))
 
     prefetch_closed = False
@@ -757,7 +763,8 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                 # из sakura_core/action_note (блок системного промпта).
                 turn_timing.set_kind("conversation")
                 await ask_gemini_voice(
-                    user_message  = chat_text + ctx_str,
+                    user_message  = chat_text,
+                    **_voice_context(),
                     websocket     = ws_dev,
                     device_id     = device_id or "laptop",
                     active_window = data.get("active_window", ""),
@@ -773,7 +780,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                                   on_command=_on_command_verdict,
                                   on_agent_command=_arm_ack,
                                   on_chat=_v3_chat if ws_dev is not None else None,
-                                  source=device_id):
+                                  source=device_id, turn=dialog_turn):
                 await _cancel_voice_prefetch()
                 return
         except Exception as _v3_err:
@@ -781,7 +788,9 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
 
         # «Протокол чистый лист» — в conversation/clean_slate (этап 5, 3/3).
         # ── ГОЛОСОВЫЕ ТРИГГЕРЫ (проверяются первыми) ──────
-        _trigger = match_voice_trigger(text)
+        # A proposed step may literally contain a trigger or a request to share.
+        command_text = "" if dialog_turn.advisory else text_lower
+        _trigger = None if dialog_turn.advisory else match_voice_trigger(text)
         if _trigger and ws_dev:
             await _cancel_voice_prefetch()
             log.info(f"[trigger] сработал: '{_trigger['phrase']}'")
@@ -802,7 +811,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
             return
 
         # ── ОБУЧЕНИЕ НОВЫМ КОМАНДАМ (раньше всего) ───────────
-        if any(w in text.lower() for w in ('покажи команды', 'список команд', 'мои команды')):
+        if any(w in command_text for w in ('покажи команды', 'список команд', 'мои команды')):
             await _cancel_voice_prefetch()
             from config import VOICE_HISTORY_LIMIT, VOICE_MODEL_CHAIN
             cmds = list_cmds()
@@ -823,7 +832,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                 await stream_tts_to_device(_lr, ws_dev, device_id or 'laptop', literal=True,
                                            reply_kind="llm")
             return
-        _teaching = parse_teaching(text)
+        _teaching = None if dialog_turn.advisory else parse_teaching(text)
         if _teaching:
             await _cancel_voice_prefetch()
             from config import VOICE_HISTORY_LIMIT, VOICE_MODEL_CHAIN
@@ -840,7 +849,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
             return
 
         # ── ПОЛЬЗОВАТЕЛЬСКИЕ ЦЕПОЧКИ ────────────────────
-        if any(w in text.lower() for w in ("создай цепочку", "новая цепочка", "добавь цепочку")):
+        if any(w in command_text for w in ("создай цепочку", "новая цепочка", "добавь цепочку")):
             await _cancel_voice_prefetch()
             from config import VOICE_HISTORY_LIMIT, VOICE_MODEL_CHAIN
             _chain_prompt = (
@@ -858,7 +867,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                                            literal=True, reply_kind="llm")
             return
 
-        if any(w in text.lower() for w in ("цепочки", "список цепочек", "мои цепочки")):
+        if any(w in command_text for w in ("цепочки", "список цепочек", "мои цепочки")):
             await _cancel_voice_prefetch()
             _chain_list = list_custom_chains()
             if ws_dev:
@@ -866,7 +875,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
             return
 
         # ── ГОЛОСОВЫЕ ТРИГГЕРЫ: создание ──────────────────
-        if "запомни триггер" in text.lower() or "создай триггер" in text.lower():
+        if "запомни триггер" in command_text or "создай триггер" in command_text:
             await _cancel_voice_prefetch()
             from config import VOICE_HISTORY_LIMIT, VOICE_MODEL_CHAIN
             _trig_prompt = (
@@ -885,7 +894,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                                            literal=True, reply_kind="llm")
             return
 
-        if any(w in text.lower() for w in ("триггеры", "список триггеров", "мои триггеры")):
+        if any(w in command_text for w in ("триггеры", "список триггеров", "мои триггеры")):
             await _cancel_voice_prefetch()
             _trig_list = list_voice_triggers()
             if ws_dev:
@@ -896,7 +905,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
         # ext.page_content_youtube, этап 5 2/2) — ветка снята.
         # Написать VIP — в conversation/vip_message (этап 5, 3/3).
         # ── отправка в Telegram по голосу ──
-        if _has_tg_trigger(text_lower):
+        if not dialog_turn.advisory and _has_tg_trigger(text_lower):
             await _cancel_voice_prefetch()
             payload = _strip_payload_words(text_lower)
 
@@ -936,16 +945,20 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
             # сработали): удержанный звук — на устройство, ждём стрим.
             voice_gate.open()
             handed_off = True
-            await voice_task
+            spoken = await voice_task
         else:
-            await ask_gemini_voice(
-                user_message  = text + ctx_str,
+            spoken = await ask_gemini_voice(
+                user_message  = text,
+                **_voice_context(),
                 websocket     = ws_dev,
                 device_id     = device_id or "laptop",
                 active_window = active_win,
                 received_at   = t_recv,
                 channel       = channel,
+                **({"dialog_hint": dialog_turn.hint} if dialog_turn.hint else {}),
             )
+        if isinstance(spoken, tuple) and spoken:
+            dialog_turn.remember(spoken[0])
         # ── ПРАНКИ + РЕАКЦИИ САКУРЫ (фоновая задача) ──────
         async def _maybe_prank_and_react():
             try:

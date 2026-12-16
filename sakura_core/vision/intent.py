@@ -36,11 +36,12 @@ _COMMAND = re.compile(r"^\s*(?:сакура[,\s]+)?(включи|выключи|
                       r"сделай тише|громче|тише|напомни|запомни|добавь задачу)(?!\w)", re.IGNORECASE)
 
 
-def game_on(active_window: str | None, *, now: float | None = None) -> bool:
+def game_on(active_window: str | None, *, now: float | None = None, device_id=None) -> bool:
     """Идёт игра: Steam, заголовок окна или недавно увиденное на экране."""
     try:
         from modules import steam_integration
-        if steam_integration._current_game:
+        # Steam reports the account, not which screen to capture.
+        if steam_integration._current_game and not device_id:
             return True
     except Exception as e:
         log.debug(f"[intent] steam: {type(e).__name__}")
@@ -53,19 +54,20 @@ def game_on(active_window: str | None, *, now: float | None = None) -> bool:
     from sakura_core.vision import seen
     now = time.monotonic() if now is None else now
     s = seen.latest(now=now)
-    if s and s.subject and now - s.at <= RECENT_SEEN_S:
+    if s and s.subject and (not device_id or device_id == s.device_id) and 0 <= now - s.at <= RECENT_SEEN_S:
         return True
     # То же окно, что Сакура видела раньше (любой давности): игра всё ещё открыта.
     last = seen.last_any()
     window = (active_window or "").lower()
-    if last and last.subject and window:
+    if last and last.subject and window and (not device_id or device_id == last.device_id):
         names = [n.lower() for n in (last.title, last.subject) if n and len(n) >= 3]
         if any(n in window or window in n for n in names):
             return True
     return False
 
 
-def wants_screen(text: str, active_window: str | None = None, *, now: float | None = None) -> bool:
+def wants_screen(text: str, active_window: str | None = None, *, now: float | None = None,
+                 device_id=None, active_game=False) -> bool:
     """Вопрос про игру, на который стоит ответить, посмотрев на экран."""
     t = " ".join((text or "").split())
     if not t or _COMMAND.search(t) or not _GAME_TOPIC.search(t) or not _QUESTION.search(t):
@@ -73,4 +75,4 @@ def wants_screen(text: str, active_window: str | None = None, *, now: float | No
     from sakura_core.send import has_tg_trigger
     if has_tg_trigger(t.lower()):           # «скинь в телегу, где найти …» — это отправка (tg_share)
         return False
-    return bool(_EXPLICIT_GAME.search(t)) or game_on(active_window, now=now)
+    return bool(_EXPLICIT_GAME.search(t)) or active_game or game_on(active_window, now=now, device_id=device_id)

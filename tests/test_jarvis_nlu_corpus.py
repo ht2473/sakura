@@ -560,7 +560,8 @@ def test_bridge_plan_in_telegram_answers_once(bridge):
 
     assert _fast("поставь чайник и включи музыку", ack=ack) is True
     assert [a for a, _, _ in executed] == ["kettle.boil", "open.app"]
-    assert answers == ["Готово."]
+    assert len(answers) == 1 and answers[0].count("жду ответ") == 2
+    assert "Готово" not in answers[0]
 
 
 def test_bridge_hybrid_executes_then_talks_with_action_context(bridge):
@@ -582,8 +583,8 @@ def test_bridge_hybrid_executes_then_talks_with_action_context(bridge):
     (chat_text, executed_before_chat, note), = chats
     assert chat_text == phrase
     assert [a for a, _, _ in executed_before_chat] == ["kettle.boil"], "сначала команда"
-    assert "ТОЛЬКО ЧТО ВЫПОЛНЕНО" in note and "команда отправлена на устройство" in note
-    assert "не выполняй и не обещай их заново" in note
+    assert "СТАТУС ДЕЙСТВИЙ" in note and "команда отправлена на устройство" in note
+    assert "Не повторяй действия" in note and "Отправка не подтверждает успех" in note
     assert spoken == [] and armed == [], "подтверждение скажет разговорный ответ"
     assert action_note.current() is None, "заметка живёт только в пределах хода"
 
@@ -597,9 +598,9 @@ def test_bridge_hybrid_note_reaches_system_prompt(bridge):
 
     _fast("что-то прохладно, поставь чайник на 85", on_chat=on_chat)
     assert bridge[1][0][:2] == ("kettle.heat", "85")
-    assert "ТОЛЬКО ЧТО ВЫПОЛНЕНО" in seen["system"]
+    assert "СТАТУС ДЕЙСТВИЙ" in seen["system"]
     after = _run(prompt._build_system(query="как дела"))
-    assert "ТОЛЬКО ЧТО ВЫПОЛНЕНО" not in after
+    assert "СТАТУС ДЕЙСТВИЙ" not in after
 
 
 def test_bridge_hybrid_without_chat_hook_still_executes(bridge):
@@ -610,7 +611,8 @@ def test_bridge_hybrid_without_chat_hook_still_executes(bridge):
         answers.append(text)
 
     assert _fast("кстати поставь чайник, а я пока расскажу как прошёл день", ack=ack) is True
-    assert [a for a, _, _ in executed] == ["kettle.boil"] and answers == ["Готово."]
+    assert [a for a, _, _ in executed] == ["kettle.boil"]
+    assert len(answers) == 1 and "жду ответ" in answers[0]
 
 
 def test_bridge_delayed_shutdown_executes_nothing(bridge):

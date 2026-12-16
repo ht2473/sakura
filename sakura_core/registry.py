@@ -93,6 +93,26 @@ class Param:
     def cued(self, text: str) -> bool:
         return bool(self.cue and re.search(self.cue, text or "", re.IGNORECASE))
 
+    def followup(self, text: str) -> str | None:
+        """Проверить отдельный ответ без повтора глагола и имени параметра."""
+        value = text.strip().rstrip("!?…").strip()
+        if self.resolve and not resolve_passes(value):
+            return None
+        if self.is_numeric:
+            from sakura_core.ru_numbers import digits_in
+
+            match = re.fullmatch(r"(?:(?:до|на)\s+)?(\d+|[а-яё]+)(?:\s*(%|°|градус\w*|процент\w*))?[.]?",
+                                 digits_in(value.lower()))
+            if not match:
+                return None
+            if match[2]:
+                degrees = match[2].startswith(("°", "градус"))
+                if degrees != (self.name == "temp" or self.cued("градус")):
+                    return None
+            number = match[1]
+            return number if number.isdigit() else _WORD_DIGITS.get(number)
+        return value or None
+
     def extract(self, text: str) -> Optional[str]:
         """Извлечь значение параметра из текста. None если не найдено."""
         m = re.search(self.pattern, text, re.IGNORECASE)
@@ -416,6 +436,15 @@ def _has_words_after(pattern: "re.Pattern", lowered: str) -> bool:
     return any(w not in _TAIL_FILLERS for w in tail)
 
 
+# Сохраняем позиции: разбиение и исправления читают только слова вне цитат,
+# извлечение параметров получает исходный текст вместе с кавычками.
+_QUOTED = re.compile(r'«[^»]*»|“[^”]*”|„[^“]*“|"[^"]*"|\x60[^\x60]*\x60')
+
+
+def unquoted(text: str) -> str:
+    return _QUOTED.sub(lambda match: "_" * len(match[0]), text)
+
+
 class TriggerIndex:
     """Индекс триггеров: поиск от самых длинных к коротким, по границам слов."""
 
@@ -458,7 +487,7 @@ class TriggerIndex:
         """
         if not text:
             return None
-        lowered = text.lower()
+        lowered = unquoted(text).lower()
 
         best_len = 0
         best_matches: list[tuple[str, Declaration, Optional[str], bool]] = []

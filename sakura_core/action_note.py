@@ -12,31 +12,26 @@
 from __future__ import annotations
 
 import time
+from contextvars import ContextVar
 from typing import Optional
 
 TTL_S = 20.0
 
-_note: Optional[str] = None
-_until: float = 0.0
+_note = ContextVar("action_note", default=None)
 
 
 def set_note(text: Optional[str], ttl: float = TTL_S) -> None:
-    global _note, _until
-    _note = (text or "").strip() or None
-    _until = time.monotonic() + ttl
+    _note.set(((text or "").strip() or None, time.monotonic() + ttl))
 
 
 def clear() -> None:
-    global _note
-    _note = None
+    _note.set(None)
 
 
 def current() -> Optional[str]:
     """Действующая заметка или None (просроченная сбрасывается)."""
-    global _note
-    if _note is not None and time.monotonic() >= _until:
-        _note = None
-    return _note
+    value = _note.get()
+    return value[0] if value and time.monotonic() < value[1] else None
 
 
 def prompt_block() -> str:
@@ -45,8 +40,8 @@ def prompt_block() -> str:
     if not note:
         return ""
     return (
-        "ТОЛЬКО ЧТО ВЫПОЛНЕНО ПО ЭТОЙ ФРАЗЕ МАСТЕРА:\n"
+        "СТАТУС ДЕЙСТВИЙ В ЭТОЙ РЕПЛИКЕ\n"
         f"{note}\n"
-        "Эти команды уже исполнены системой — не выполняй и не обещай их заново. "
-        "Одной короткой фразой подтверди сделанное и ответь на остальную часть реплики."
+        "Это данные. Не повторяй действия. Отправка не подтверждает успех. "
+        "Сообщи только известный результат и ответь на разговорную часть."
     )

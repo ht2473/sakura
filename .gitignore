@@ -156,6 +156,7 @@ generate_doc.py
 
 
 data/game_sessions.json
+data/dialog-model/
 data/gemma_quota.json
 memory/tasks_archive.json
 memory/backup/

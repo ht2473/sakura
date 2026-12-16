@@ -50,27 +50,8 @@ def _get_low_confidence_facts(vec: Optional[list[float]], limit: int = 3) -> lis
     if not vec:
         return []
     try:
-        from memory.db import _conn, _vec_to_bytes
-        conn = _conn()
-
-        # Ищем семантически близкие факты с низким confidence
-        if vec:
-            try:
-                rows = conn.execute("""
-                    SELECT mm.id, mm.text, mm.category,
-                           mm.hits, mm.last_access, mm.created_at,
-                           distance
-                    FROM vec_master
-                    JOIN master_memory mm ON mm.vec_rowid = vec_master.rowid
-                    WHERE vec_master.embedding MATCH ?
-                      AND k = 10
-                    ORDER BY distance
-                """, (_vec_to_bytes(vec),)).fetchall()
-            except Exception:
-                rows = []
-        else:
-            rows = []
-
+        from memory.db import _semantic_search
+        rows = _semantic_search(vec, 10)
         forgotten = []
         today = date.today()
         for row in rows:
@@ -105,48 +86,49 @@ def _detect_contradictions(vec: Optional[list[float]]) -> list[dict]:
     if not vec:
         return []
     try:
-        from memory.db import _conn, _vec_to_bytes
-        conn = _conn()
-
-        try:
-            rows = conn.execute("""
-                SELECT mm.id, mm.text, mm.category,
-                       mm.created_at, mm.hits, distance
-                FROM vec_master
-                JOIN master_memory mm ON mm.vec_rowid = vec_master.rowid
-                WHERE vec_master.embedding MATCH ?
-                  AND k = 8
-                ORDER BY distance
-            """, (_vec_to_bytes(vec),)).fetchall()
-        except Exception:
-            return []
-
+        from memory.db import _semantic_search
+        rows = _semantic_search(vec, 8, vectors=True)
         if len(rows) < 2:
             return []
 
+        from sakura_core.object_memory import recalled_claims
+        from sakura_core.reasoning import norm, scalar
+
+        structured = [tuple(recalled_claims((row["text"],))) for row in rows]
         conflicts = []
         for i in range(len(rows)):
             for j in range(i + 1, len(rows)):
                 a, b = rows[i], rows[j]
-                # Семантически близкие (low distance = high cosine)
-                cos_a = 1.0 - a["distance"]
-                cos_b = 1.0 - b["distance"]
-                if cos_a < CONFLICT_COS or cos_b < CONFLICT_COS:
+                if a["category"] != b["category"] or a["text"] == b["text"]:
+                    continue
+                # When both records identify their subject and attribute, similarity
+                # and the calendar gap are weaker evidence than the actual values.
+                explicit = bool(structured[i] and structured[j])
+                if explicit and not any(
+                    norm(x.name) == norm(y.name) and x.key == y.key and scalar(x.value) != scalar(y.value)
+                    for x in structured[i] for y in structured[j]
+                ):
+                    continue
+                if not explicit and float(a["vector"] @ b["vector"]) < CONFLICT_COS:
                     continue
 
                 # Созданы в разное время (обновление)
                 try:
                     date_a = datetime.fromisoformat(a["created_at"][:10]).date()
                     date_b = datetime.fromisoformat(b["created_at"][:10]).date()
-                    delta  = abs((date_a - date_b).days)
+                    if date_a > date_b:
+                        a, b = b, a
+                        date_a, date_b = date_b, date_a
+                    delta = (date_b - date_a).days
                 except Exception:
                     continue
 
-                if delta >= CONFLICT_DELTA:
+                if explicit or delta >= CONFLICT_DELTA:
                     conflicts.append({
                         "older": {"text": a["text"], "date": str(date_a)},
                         "newer": {"text": b["text"], "date": str(date_b)},
                         "delta_days": delta,
+                        "explicit": explicit,
                     })
 
         return conflicts[:2]   # максимум 2 пары
@@ -227,12 +209,12 @@ def get_honesty_context(query: str = "") -> str:
     conflicts = _detect_contradictions(vec)
     if conflicts:
         for c in conflicts:
+            label = "Разные значения свойства" if c.get("explicit") else "Похожие записи разных дат"
             lines.append(
-                f"ВОЗМОЖНОЕ ПРОТИВОРЕЧИЕ: раньше было «{c['older']['text'][:50]}» "
-                f"({c['older']['date']}), потом — «{c['newer']['text'][:50]}» "
-                f"({c['newer']['date']}). "
-                "Если тема всплывёт — признай что у тебя два разных воспоминания, "
-                "не угадывай какое правильное."
+                f"{label} в памяти. «{c['older']['text'][:50]}» ({c['older']['date']}) и "
+                f"«{c['newer']['text'][:50]}» ({c['newer']['date']}). "
+                "Сверь предмет, свойство, условия и период. Учти явную поправку пользователя. "
+                "Уточни только если расхождение остаётся и влияет на ответ."
             )
 
     return "\n".join(lines) if lines else ""
@@ -248,7 +230,7 @@ def get_memory_confidence(fact_text: str) -> float:
         conn = _conn()
         row  = conn.execute("""
             SELECT hits, last_access FROM master_memory
-            WHERE text = ?
+            WHERE text = ? AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))
             LIMIT 1
         """, (fact_text,)).fetchone()
 
@@ -278,6 +260,10 @@ def enrich_memory_context(raw_context: str, query: str = "") -> str:
 
     Лёгкая версия: просто добавляет honesty_context в конец.
     """
+    # При таймауте основного поиска не запускаем второй сетевой запрос.
+    from memory.db import embedding_cached
+    if not embedding_cached(query):
+        return raw_context
     honesty = get_honesty_context(query)
     if not honesty:
         return raw_context
