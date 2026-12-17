@@ -34,7 +34,6 @@ const SakuraCoreBase: React.FC<SakuraCoreProps> = ({ state, audioLevel = 0, size
   const webViewReady = useRef(false);
   const recoveryCount = useRef(0);
   const latestUpdate = useRef<VisualUpdate>({ state, audioLevel });
-  const latestActive = useRef(true);
   const orbOpacity = useSharedValue(0);
 
   useFocusEffect(
@@ -86,7 +85,6 @@ const SakuraCoreBase: React.FC<SakuraCoreProps> = ({ state, audioLevel = 0, size
   }, []);
 
   const active = isFocused && appActive;
-  latestActive.current = active;
 
   const handleMessage = useCallback(
     (event: { nativeEvent: { data: string } }) => {
@@ -94,10 +92,10 @@ const SakuraCoreBase: React.FC<SakuraCoreProps> = ({ state, audioLevel = 0, size
       webViewReady.current = true;
       recoveryCount.current = 0;
       sendVisualUpdate(latestUpdate.current);
-      sendPaused(!latestActive.current);
-      orbOpacity.value = withTiming(1, { duration: 280 });
+      sendPaused(!active);
+      orbOpacity.set(withTiming(1, { duration: 280 }));
     },
-    [orbOpacity, sendPaused, sendVisualUpdate]
+    [active, orbOpacity, sendPaused, sendVisualUpdate]
   );
 
   // Pause/resume rAF smoothly without destroying WebView (eliminates tab-switch lag & flashes)
@@ -145,7 +143,7 @@ const SakuraCoreBase: React.FC<SakuraCoreProps> = ({ state, audioLevel = 0, size
                 `[SakuraCore] Embedded renderer ${nativeEvent.didCrash ? 'crashed' : 'terminated'} — recovering`
               );
               webViewReady.current = false;
-              orbOpacity.value = 0;
+              orbOpacity.set(0);
               if (recoveryCount.current < MAX_RENDER_RECOVERIES) {
                 recoveryCount.current += 1;
                 setWebViewKey((k) => k + 1);

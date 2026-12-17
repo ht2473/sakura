@@ -4,13 +4,13 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** One request, one result across reconnects. A rejection is terminal. */
-internal class WatchAck {
+internal class WatchAck(private val control: Boolean = false) {
   private val latch = CountDownLatch(1)
   @Volatile private var result: Boolean? = null
 
   @Synchronized fun complete(status: String) {
     if (result != null) return
-    result = status == "accepted" || status == "listening"
+    result = if (control) status == "control_done" else status == "accepted" || status == "listening"
     latch.countDown()
   }
 

@@ -27,7 +27,7 @@ const EqBar: React.FC<{
   maxH: number;
   delayMs: number;
   durationMs: number;
-}> = memo(({ active, color, maxH, delayMs, durationMs }) => {
+}> = memo(function EqBar({ active, color, maxH, delayMs, durationMs }) {
   const scale = useSharedValue(0.32);
 
   useEffect(() => {

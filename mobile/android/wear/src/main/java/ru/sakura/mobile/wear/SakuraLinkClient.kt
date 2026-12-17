@@ -199,7 +199,7 @@ object SakuraLinkClient {
           } catch (_: Exception) {}
 
           Log.i(TAG, "Connecting RFCOMM SakuraLink to ${device.name} (${device.address})...")
-          socket = device.createInsecureRfcommSocketToServiceRecord(SAKURA_LINK_UUID)
+          socket = device.createRfcommSocketToServiceRecord(SAKURA_LINK_UUID)
           socket.connect()
 
           synchronized(writeLock) {
@@ -476,7 +476,7 @@ object SakuraLinkClient {
     payloadObj.put("req_id", reqId)
     val serialized = payloadObj.toString()
 
-    val ack = WatchAck()
+    val ack = WatchAck(control = payloadObj.optString("type") == "agent_control")
     if (pending.putIfAbsent(reqId, ack) != null) return false
     try {
       repeat(2) { attempt ->
@@ -550,6 +550,11 @@ object SakuraLinkClient {
 
   fun sendSyncRequest(): Boolean =
     sendJson(JSONObject().put("type", "sync").put("ts", System.currentTimeMillis()).toString())
+
+  fun sendPhoneControl(action: String): Boolean {
+    val payload = JSONObject().put("type", "agent_control").put("action", action)
+    return sendJsonWithAck(payload, nextRequestId("control"))
+  }
 
   fun sendTtsStop(): Boolean =
     sendJson(JSONObject().put("type", "tts_stop").put("ts", System.currentTimeMillis()).toString())

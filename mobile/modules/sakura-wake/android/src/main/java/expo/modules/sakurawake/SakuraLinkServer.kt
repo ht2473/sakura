@@ -47,6 +47,7 @@ object SakuraLinkServer {
 
   private val writeLock = Any()
   private val commands = WatchRequestWindow()
+  internal val playback = PhoneControls()
 
   @Volatile
   private var serverSocket: BluetoothServerSocket? = null
@@ -164,7 +165,7 @@ object SakuraLinkServer {
       }
 
       try {
-        val srv = adapter.listenUsingInsecureRfcommWithServiceRecord(SERVICE_NAME, SAKURA_LINK_UUID)
+        val srv = adapter.listenUsingRfcommWithServiceRecord(SERVICE_NAME, SAKURA_LINK_UUID)
         serverSocket = srv
         Log.i(TAG, "RFCOMM Server listening on UUID=$SAKURA_LINK_UUID")
 
@@ -196,6 +197,10 @@ object SakuraLinkServer {
 
   @SuppressLint("MissingPermission")
   private fun attachClientSocket(context: Context, sock: BluetoothSocket) {
+    if (sock.remoteDevice.bondState != android.bluetooth.BluetoothDevice.BOND_BONDED) {
+      sock.close()
+      return
+    }
     // Force-evict any previous zombie socket immediately so reconnect completes in <1s
     closeClient()
     clientReaderThread?.interrupt()
@@ -207,7 +212,7 @@ object SakuraLinkServer {
       isWatchConnected = true
     }
     SakuraWatchBridge.emitTelemetry("""{"type":"watch_link"}""")
-    Log.i(TAG, "Watch connected via SakuraLink RFCOMM: ${sock.remoteDevice?.name} (${sock.remoteDevice?.address})")
+    Log.i(TAG, "Watch connected via SakuraLink RFCOMM")
 
     val reader = Thread({
       readClientLoop(context, sock)
@@ -278,6 +283,13 @@ object SakuraLinkServer {
       when (type) {
         "pong" -> Unit
         "ping" -> sendJson(JSONObject().put("type", "pong").put("ts", System.currentTimeMillis()).toString())
+        "agent_control" -> {
+          val ok = playback.apply(reqId, obj.optString("action")) {
+            SakuraTtsPlayer.stop()
+            SakuraWatchBridge.handleIncomingRequest(context, """{"type":"tts_stop"}""", isCommand = false)
+          }
+          if (ok) sendAck(reqId, "control_done") else sendError(reqId, "Недоступная команда телефона")
+        }
         "tts_stop" -> {
           Log.i(TAG, "Watch barge-in: stopping TTS playback")
           SakuraTtsPlayer.stop()

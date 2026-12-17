@@ -157,7 +157,11 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
-        handleBottomButtonPress()
+        if (coreState == CoreState.IDLE && replyText.isBlank()) {
+          moveTaskToBack(true)
+        } else {
+          handleBottomButtonPress()
+        }
       }
     })
 
@@ -179,9 +183,6 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     resetInactivityTimer()
     renderState()
 
-    if (intent?.getBooleanExtra(EXTRA_PINCH_WAKE, false) == true) {
-      handlePinchOrTap("intent_pinch")
-    }
   }
 
   private fun buildUiHierarchy() {
@@ -203,7 +204,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       isFocusableInTouchMode = true
       isClickable = true
       defaultFocusHighlightEnabled = false
-      contentDescription = "Сакура. Удерживайте для настройки жеста"
+      contentDescription = "Сакура. Удерживайте для жестов, телефона и приложений"
       setOnLongClickListener {
         if (coreState == CoreState.IDLE || coreState == CoreState.WAITING) {
           startActivity(Intent(this@SakuraHomeActivity, PinchSettingsActivity::class.java))
@@ -257,9 +258,6 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     setIntent(intent)
     wakeFromSoftAod()
     ensureOrbFocus("onNewIntent")
-    if (intent.getBooleanExtra(EXTRA_PINCH_WAKE, false)) {
-      handlePinchOrTap("new_intent_pinch")
-    }
   }
 
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -759,6 +757,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       needed.add(Manifest.permission.BLUETOOTH_CONNECT)
       needed.add(Manifest.permission.BLUETOOTH_SCAN)
     }
+    if (android.os.Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
     val missing = needed.filter {
       ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
     }
@@ -828,7 +827,6 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     private const val TAG = "SakuraOS"
     private const val REQ_PERMS = 2001
     private const val INACTIVITY_AOD_MS = 12_000L
-    const val EXTRA_PINCH_WAKE = "extra_pinch_wake"
 
     @Volatile
     var isForegroundActive: Boolean = false

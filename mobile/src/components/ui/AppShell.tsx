@@ -38,7 +38,7 @@ const AURORA_STATES: CoreVisualState[] = ['idle', 'listening', 'thinking', 'spea
 const StateAuroraLayer: React.FC<{
   stateKey: CoreVisualState;
   active: boolean;
-}> = memo(({ stateKey, active }) => {
+}> = memo(function StateAuroraLayer({ stateKey, active }) {
   const theme = CORE_STATE_STYLE[stateKey];
   const opacity = useSharedValue(active ? 1 : 0);
 
@@ -80,7 +80,7 @@ const StateAuroraLayer: React.FC<{
   );
 });
 
-const AmbientBackdrop: React.FC<{ visualState: CoreVisualState }> = memo(({ visualState }) => {
+const AmbientBackdrop: React.FC<{ visualState: CoreVisualState }> = memo(function AmbientBackdrop({ visualState }) {
   const breathe = useSharedValue(1);
 
   useEffect(() => {

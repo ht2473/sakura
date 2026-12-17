@@ -865,7 +865,7 @@ object SakuraNativeTransport {
 
       "tts_chunk" -> {
         val ctx = appContext
-        if (ctx != null && config.voiceRepliesEnabled) {
+        if (ctx != null && SakuraLinkServer.playback.canSpeak(config.voiceRepliesEnabled)) {
           val audio = msg.optString("audio", "")
           if (audio.isNotBlank()) {
             val sr = msg.optInt("sample_rate", 24000)
@@ -1107,7 +1107,7 @@ object SakuraNativeTransport {
             .put("request_id", vpsReqId)
             .put("device_id", config.deviceId)
             .put("envelope", env)
-            .put("speak", config.voiceRepliesEnabled)
+            .put("speak", SakuraLinkServer.playback.canSpeak(config.voiceRepliesEnabled))
           if (!config.hasNoiseKeys && config.token.isNotBlank()) {
             payload.put("token", config.token)
           }
@@ -1133,7 +1133,7 @@ object SakuraNativeTransport {
               .put("device_id", config.deviceId)
               .put("text", obj.optString("text"))
               .put("channel", "text")
-              .put("speak", config.voiceRepliesEnabled)
+              .put("speak", SakuraLinkServer.playback.canSpeak(config.voiceRepliesEnabled))
             if (!config.hasNoiseKeys && config.token.isNotBlank()) payload.put("token", config.token)
             SakuraLinkServer.sendState("thinking")
             armWatchReplyTimeout(vpsReqId, reqId, 18_000L)
@@ -1150,7 +1150,7 @@ object SakuraNativeTransport {
               .put("device_id", config.deviceId)
               .put("audio", obj.optString("audio"))
               .put("mime_type", obj.optString("mime", "audio/mp4"))
-              .put("speak", config.voiceRepliesEnabled)
+              .put("speak", SakuraLinkServer.playback.canSpeak(config.voiceRepliesEnabled))
             if (!config.hasNoiseKeys && config.token.isNotBlank()) payload.put("token", config.token)
             SakuraLinkServer.sendState("thinking")
             armWatchReplyTimeout(vpsReqId, reqId, 18_000L)
