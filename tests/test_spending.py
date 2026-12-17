@@ -189,3 +189,25 @@ def test_interrupted_audio_does_not_release_unused_reserve(book):
     t.observe(NS(data=b"x"*48000, server_content=NS(turn_complete=False)))
     t.settle()
     assert totals(book) == (t.reserved, 1, 1)
+
+def test_duplicate_completion_does_not_consume_a_parallel_reservation(book):
+    first = cost.reserve(MODEL, "chat", "", 100)
+    second = cost.reserve(MODEL, "chat", "", 100)
+    first.observe(NS(usage_metadata=usage()))
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda _: first.settle(), range(16)))
+    assert totals(book) == (289 + 105, 2, 1)
+    second.observe(NS(usage_metadata=usage()))
+    second.settle()
+    assert totals(book) == (210, 2, 0)
+
+
+@pytest.mark.parametrize("invalid", [-10, "20", True, float("nan")])
+def test_invalid_usage_keeps_conservative_reserve(book, invalid):
+    t = cost.reserve(MODEL, "chat", "", 100)
+    t.observe(NS(usage_metadata=NS(prompt_token_count=invalid, candidates_token_count=5)))
+    t.settle()
+    assert totals(book) == (289, 1, 1)
+    t.observe(NS(usage_metadata=usage()))
+    t.settle()
+    assert totals(book) == (105, 1, 0)
