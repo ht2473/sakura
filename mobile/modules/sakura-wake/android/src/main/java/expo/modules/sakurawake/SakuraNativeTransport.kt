@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.os.BatteryManager
 import android.os.Build
 import android.os.SystemClock
@@ -34,8 +33,7 @@ import kotlin.random.Random
  *   START_STICKY restart, and BOOT_COMPLETED).
  * - Uses OkHttp pingInterval(20s) + Noise InnerType.PING watchdog (35s RX timeout) +
  *   ConnectivityManager.NetworkCallback to kill half-open zombie sockets instantly on Wi-Fi <-> 4G/5G switch.
- * - Coordinates cleanly with foreground JS: yields the VPS session when JS UI is active in foreground
- *   (zero 4000 replaced collisions), takes over automatically in background OR within 500ms if JS freezes.
+ * - Shares a single VPS session with foreground JS. Only command ownership changes.
  */
 object SakuraNativeTransport {
   private const val TAG = "SakuraNativeWS"
@@ -49,6 +47,7 @@ object SakuraNativeTransport {
   private const val KEY_VOICE_REPLIES = "voice_replies"
   private const val KEY_TTS_SPEED = "tts_speed"
   private const val KEY_NOTIFICATIONS = "notifications"
+  private const val KEY_TELEMETRY = "telemetry_enabled"
   private const val KEY_WATCH_GESTURE = "watch_gesture"
   private const val KEY_MIC_ROUTING = "mic_routing"
 
@@ -66,6 +65,7 @@ object SakuraNativeTransport {
     val ttsSpeed: Float = 1.0f,
     val notificationsEnabled: Boolean = true,
     val watchGestureEnabled: Boolean = true,
+    val telemetryEnabled: Boolean = true,
     val micRoutingMode: String = "auto"
   ) {
     val hasNoiseKeys: Boolean
@@ -162,7 +162,8 @@ object SakuraNativeTransport {
   private var telemetryPingCounter = 0
 
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
-  private var lastNetworkSignature: String = ""
+  private val desktopWake = DesktopWake()
+  private var wakeTimeout: ScheduledFuture<*>? = null
 
   private val registerWaiters = ConcurrentHashMap<Int, CountDownLatch>()
   private val activeWatchReplyTimeouts = ConcurrentHashMap<String, ScheduledFuture<*>>()
@@ -173,7 +174,6 @@ object SakuraNativeTransport {
     appContext = appCtx
     synchronized(stateLock) {
       loadConfigLocked(appCtx)
-      intentionalDisconnect = false
       if (!started) {
         started = true
         registerNetworkCallback(appCtx)
@@ -213,6 +213,7 @@ object SakuraNativeTransport {
         voiceRepliesEnabled = (map["voiceRepliesEnabled"] as? Boolean) ?: prev.voiceRepliesEnabled,
         ttsSpeed = (map["ttsSpeed"] as? Number)?.toFloat() ?: prev.ttsSpeed,
         notificationsEnabled = (map["notificationsEnabled"] as? Boolean) ?: prev.notificationsEnabled,
+        telemetryEnabled = (map["telemetryEnabled"] as? Boolean) ?: prev.telemetryEnabled,
         watchGestureEnabled = (map["watchGestureEnabled"] as? Boolean) ?: prev.watchGestureEnabled,
         micRoutingMode = (map["micRoutingMode"] as? String)?.trim()?.ifBlank { "auto" } ?: prev.micRoutingMode
       )
@@ -222,14 +223,13 @@ object SakuraNativeTransport {
         started = true
         registerNetworkCallback(appCtx)
       }
-      intentionalDisconnect = false
-
       val connChanged = prev.url != next.url ||
         prev.token != next.token ||
         prev.deviceId != next.deviceId ||
         prev.devicePrivB64 != next.devicePrivB64 ||
         prev.serverPubB64 != next.serverPubB64
 
+      if (map.containsKey("url")) intentionalDisconnect = false
       if (connChanged) {
         Log.i(TAG, "Synced native transport config CHANGED (url=${next.url.take(36)}, noise=${next.hasNoiseKeys}, device=${next.deviceId})")
       } else {
@@ -401,6 +401,7 @@ object SakuraNativeTransport {
       voiceRepliesEnabled = p.getBoolean(KEY_VOICE_REPLIES, true),
       ttsSpeed = p.getFloat(KEY_TTS_SPEED, 1.0f),
       notificationsEnabled = p.getBoolean(KEY_NOTIFICATIONS, true),
+      telemetryEnabled = p.getBoolean(KEY_TELEMETRY, true),
       watchGestureEnabled = p.getBoolean(KEY_WATCH_GESTURE, true),
       micRoutingMode = p.getString(KEY_MIC_ROUTING, "auto").orEmpty().ifBlank { "auto" }
     )
@@ -416,6 +417,7 @@ object SakuraNativeTransport {
       .putBoolean(KEY_VOICE_REPLIES, c.voiceRepliesEnabled)
       .putFloat(KEY_TTS_SPEED, c.ttsSpeed)
       .putBoolean(KEY_NOTIFICATIONS, c.notificationsEnabled)
+      .putBoolean(KEY_TELEMETRY, c.telemetryEnabled)
       .putBoolean(KEY_WATCH_GESTURE, c.watchGestureEnabled)
       .putString(KEY_MIC_ROUTING, c.micRoutingMode)
       .apply()
@@ -426,40 +428,26 @@ object SakuraNativeTransport {
   private fun registerNetworkCallback(context: Context) {
     if (networkCallback != null) return
     val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+    val networks = DefaultNetwork<Network>()
     val cb = object : ConnectivityManager.NetworkCallback() {
       override fun onAvailable(network: Network) {
-        onNetworkChanged(context, network, "available")
-      }
-
-      override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-        val kind = when {
-          caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-          caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
-          caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "eth"
-          else -> "other"
-        }
-        val sig = "${network}:$kind"
-        if (sig != lastNetworkSignature) {
-          lastNetworkSignature = sig
-          onNetworkChanged(context, network, "caps:$kind")
+        synchronized(stateLock) {
+          if (networkCallback !== this || !networks.available(network)) return
+          onNetworkChanged(context, network, "available")
         }
       }
 
       override fun onLost(network: Network) {
-        Log.i(TAG, "Network lost ($network)")
         synchronized(stateLock) {
-          if (shouldHoldConnectionLocked()) {
-            closeSocketLocked("network_lost")
-            publishWatchTelemetryLocked(vpsOnline = false)
-          }
+          if (networkCallback !== this || !networks.lost(network) || !shouldHoldConnectionLocked()) return
+          cancelTimersLocked()
+          closeSocketLocked("network_lost")
+          setLinkStateLocked("disconnected", "Нет сети")
         }
       }
     }
     try {
-      val req = NetworkRequest.Builder()
-        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        .build()
-      cm.registerNetworkCallback(req, cb)
+      cm.registerDefaultNetworkCallback(cb)
       networkCallback = cb
     } catch (e: Exception) {
       Log.w(TAG, "Failed to register NetworkCallback: ${e.message}")
@@ -480,6 +468,7 @@ object SakuraNativeTransport {
       if (!shouldHoldConnectionLocked()) return
       SakuraClanService.acquireProcessingWakeLock(context, "net_reconnect", 15_000L)
       closeSocketLocked("network_switch:$reason")
+      setLinkStateLocked("connecting", "Смена сети")
       reconnectDelayMs = INITIAL_BACKOFF_MS
       scheduleConnectLocked(delayMs = 250L, reason = "network_switch:$reason")
     }
@@ -494,7 +483,21 @@ object SakuraNativeTransport {
     heartbeatFuture = null
   }
 
+  private fun invalidateDevicesLocked() {
+    val wasOnline = isRegistered || devicesCache.isNotEmpty()
+    isRegistered = false
+    devicesCache.clear()
+    wakeTimeout?.cancel(false)
+    wakeTimeout = null
+    desktopWake.reset()?.let {
+      SakuraLinkServer.sendError(it.watchId, "Связь прервалась, нет подтверждения ПК")
+      SakuraClanService.releaseProcessingWakeLock("gesture_disconnect")
+    }
+    if (wasOnline) publishWatchTelemetryLocked(vpsOnline = false)
+  }
+
   private fun closeSocketLocked(reason: String) {
+    invalidateDevicesLocked()
     connGen.incrementAndGet()
     val ch = activeChannel
     val ws = activeWs
@@ -502,7 +505,6 @@ object SakuraNativeTransport {
     activeHandshake = null
     activeWs = null
     isConnected = false
-    isRegistered = false
     heartbeatFuture?.cancel(false)
     heartbeatFuture = null
 
@@ -779,7 +781,27 @@ object SakuraNativeTransport {
   }
 
   private fun handleIncomingJson(gen: Int, msg: JSONObject) {
+    if (gen != connGen.get()) return
     val type = msg.optString("type")
+    if (type == "remote_command_ok" || type == "error") {
+      val request = synchronized(stateLock) {
+        if (gen != connGen.get()) return
+        desktopWake.take(msg.optString("request_id"))?.also {
+          wakeTimeout?.cancel(false)
+          wakeTimeout = null
+        }
+      }
+      if (request != null) {
+        if (DesktopWake.confirmed(msg, request.target)) {
+          SakuraLinkServer.sendAck(request.watchId, "listening")
+        } else {
+          val reason = msg.optString("message").ifBlank { "ПК не подтвердил включение микрофона" }
+          SakuraLinkServer.sendError(request.watchId, reason.take(96))
+        }
+        SakuraClanService.releaseProcessingWakeLock("gesture_result")
+        return
+      }
+    }
     when (type) {
       "registered" -> {
         val elapsed = (SystemClock.elapsedRealtime() - registerSentAtMs).coerceAtLeast(1L)
@@ -815,7 +837,8 @@ object SakuraNativeTransport {
         )
       }
 
-      "devices" -> {
+      "devices" -> synchronized(stateLock) {
+        if (gen != connGen.get() || !isRegistered) return
         val arr = msg.optJSONArray("devices")
         if (arr != null) {
           devicesCache.clear()
@@ -824,17 +847,18 @@ object SakuraNativeTransport {
             val id = dev.optString("id")
             if (id.isNotBlank()) devicesCache[id] = dev
           }
-          synchronized(stateLock) { publishWatchTelemetryLocked(vpsOnline = true) }
+          publishWatchTelemetryLocked(vpsOnline = true)
         }
       }
 
-      "device_update" -> {
+      "device_update" -> synchronized(stateLock) {
+        if (gen != connGen.get() || !isRegistered) return
         val dev = msg.optJSONObject("device")
         if (dev != null) {
           val id = dev.optString("id")
           if (id.isNotBlank()) {
             devicesCache[id] = dev
-            synchronized(stateLock) { publishWatchTelemetryLocked(vpsOnline = true) }
+            publishWatchTelemetryLocked(vpsOnline = true)
           }
         }
       }
@@ -996,10 +1020,9 @@ object SakuraNativeTransport {
       activeChannel = null
       activeHandshake = null
       isConnected = false
-      isRegistered = false
+      invalidateDevicesLocked()
       heartbeatFuture?.cancel(false)
       heartbeatFuture = null
-      publishWatchTelemetryLocked(vpsOnline = false)
 
       if (!shouldHoldConnectionLocked()) {
         setLinkStateLocked("disconnected", null)
@@ -1050,6 +1073,16 @@ object SakuraNativeTransport {
       val type = obj.optString("type")
       val reqId = obj.optString("req_id", "").ifBlank { "w_${reqSeq.incrementAndGet()}" }
 
+      // A gesture is time-sensitive: never queue microphone activation across reconnects.
+      if (type == "gesture_wake") {
+        val error = synchronized(stateLock) { startDesktopWakeLocked(obj, reqId) }
+        if (error != null) {
+          SakuraLinkServer.sendError(reqId, error)
+          SakuraClanService.releaseProcessingWakeLock("gesture_unavailable")
+        }
+        return@execute
+      }
+
       // Ensure config loaded and native WS is connected & registered
       val ready = ensureConnectedForCommand(appCtx, timeoutMs = 8_500L)
       if (!ready) {
@@ -1090,52 +1123,13 @@ object SakuraNativeTransport {
           }
         }
 
-        "gesture_wake" -> {
-          if (!config.watchGestureEnabled) {
-            SakuraLinkServer.sendState("idle")
-            SakuraClanService.releaseProcessingWakeLock("gesture_disabled")
-            return@execute
-          }
-          val targetMic = obj.optString("targetMic", config.micRoutingMode)
-          if (targetMic == "phone" || targetMic == "watch") {
-            // The native fallback can only wake a desktop. Do not silently use its mic.
-            SakuraLinkServer.sendError(reqId, "Микрофон недоступен. Выберите часы")
-            SakuraClanService.releaseProcessingWakeLock("mic_unavailable")
-            return@execute
-          }
-          val desktopTarget = when (targetMic) {
-            "mostech" -> "mostech"
-            "pc" -> "pc"
-            else -> pickOnlineDesktopId() ?: "pc"
-          }
-          val vpsReqId = "nat_rc_${reqSeq.incrementAndGet()}"
-          val payload = JSONObject()
-            .put("type", "remote_command")
-            .put("request_id", vpsReqId)
-            .put("device_id", config.deviceId)
-            .put("target", desktopTarget)
-            .put("action", "voice.listen_now")
-            .put("arg", "watch_gesture")
-            .put("confirmed", true)
-          if (!config.hasNoiseKeys && config.token.isNotBlank()) {
-            payload.put("token", config.token)
-          }
-          val sent = sendJsonCurrent(payload)
-          if (sent) {
-            SakuraLinkServer.sendState("listening")
-            Log.i(TAG, "Dispatched gesture_wake -> $desktopTarget natively over Kotlin WS")
-          } else {
-            SakuraLinkServer.sendError(reqId, "ПК/VPS недоступен")
-          }
-          SakuraClanService.releaseProcessingWakeLock("gesture_dispatched")
-        }
-
         else -> {
           val kind = obj.optString("kind")
           if (kind == "text" && obj.has("text")) {
             val vpsReqId = "nat_txt_${reqSeq.incrementAndGet()}"
             val payload = JSONObject()
               .put("type", "voice_command")
+              .put("request_id", vpsReqId)
               .put("device_id", config.deviceId)
               .put("text", obj.optString("text"))
               .put("channel", "text")
@@ -1178,9 +1172,8 @@ object SakuraNativeTransport {
     val waiterId = reqSeq.incrementAndGet()
     synchronized(stateLock) {
       loadConfigLocked(context)
-      if (!config.canConnect) return false
+      if (!config.canConnect || intentionalDisconnect) return false
       if (isRegistered && activeWs != null) return true
-      intentionalDisconnect = false
       latch = CountDownLatch(1)
       registerWaiters[waiterId] = latch
       if (!started) started = true
@@ -1224,12 +1217,15 @@ object SakuraNativeTransport {
     val copy = JSONObject(raw.toString())
     val env = copy.optJSONObject("environment") ?: JSONObject().also { copy.put("environment", it) }
     val battery = getPhoneBattery(context)
-    if (battery != null) env.put("phone_battery", battery)
+    env.put("phone_battery", battery ?: JSONObject.NULL)
     env.put("headphones_connected", SakuraLinkServer.isHeadphonesConnected(context))
     val pc = devicesCache["pc"]
-    if (pc != null) {
-      env.put("pc_online", pc.optBoolean("online", false))
-      val stats = pc.optJSONObject("stats")
+    val online = pc?.optBoolean("online") == true
+    env.put("pc_online", online).put("pc_presence", "AWAY")
+      .put("pc_idle_seconds", JSONObject.NULL).put("pc_active_window", JSONObject.NULL)
+      .put("pc_media_playing", false)
+    if (online) {
+      val stats = pc?.optJSONObject("stats")
       if (stats != null) {
         if (stats.has("presence")) env.put("pc_presence", stats.optString("presence"))
         if (stats.has("idle_seconds")) env.put("pc_idle_seconds", stats.opt("idle_seconds"))
@@ -1240,16 +1236,33 @@ object SakuraNativeTransport {
     return copy
   }
 
-  private fun pickOnlineDesktopId(): String? {
-    for (id in listOf("pc", "mostech", "laptop")) {
-      if (devicesCache[id]?.optBoolean("online", false) == true) return id
+  private fun startDesktopWakeLocked(obj: JSONObject, watchId: String): String? {
+    if (!config.watchGestureEnabled) return "Жест отключён на телефоне"
+    if (!isRegistered || intentionalDisconnect) return "Нет связи с VPS"
+    val target = DesktopWake.target(obj, config.micRoutingMode, devicesCache)
+      ?: return "Микрофон недоступен. Выберите часы"
+    val id = "nat_rc_${reqSeq.incrementAndGet()}"
+    if (!desktopWake.begin(DesktopWake.Request(id, watchId, target))) return "Уже ожидаю ответ ПК"
+    val payload = JSONObject()
+      .put("type", "remote_command").put("request_id", id).put("device_id", config.deviceId)
+      .put("target", target).put("action", "voice.listen_now").put("arg", "watch_gesture")
+      .put("confirmed", true).put("await_result", true)
+    if (!config.hasNoiseKeys && config.token.isNotBlank()) payload.put("token", config.token)
+    if (!sendJsonCurrent(payload)) {
+      desktopWake.take(id)
+      return "ПК/VPS недоступен"
     }
-    return devicesCache.values.firstOrNull {
-      it.optString("kind") == "pc" && it.optBoolean("online", false)
-    }?.optString("id")
+    wakeTimeout = scheduler.schedule({
+      if (synchronized(stateLock) { desktopWake.take(id) } != null) {
+        SakuraLinkServer.sendError(watchId, "Нет подтверждения от ПК")
+        SakuraClanService.releaseProcessingWakeLock("gesture_timeout")
+      }
+    }, 6_000L, TimeUnit.MILLISECONDS)
+    return null
   }
 
   private fun getPhoneBattery(context: Context): Int? {
+    if (!config.telemetryEnabled) return null
     return try {
       val bm = context.getSystemService(BatteryManager::class.java)
       val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
@@ -1262,7 +1275,7 @@ object SakuraNativeTransport {
   private fun buildPhoneSystemInfo(): JSONObject {
     val ctx = appContext
     val obj = JSONObject().put("os", "android ${Build.VERSION.SDK_INT}")
-    if (ctx != null) {
+    if (ctx != null && config.telemetryEnabled) {
       getPhoneBattery(ctx)?.let { obj.put("battery", it) }
       try {
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
@@ -1283,11 +1296,11 @@ object SakuraNativeTransport {
     val ctx = appContext ?: return
     val pc = devicesCache["pc"]
     val mt = devicesCache["mostech"]
-    val pcStats = pc?.optJSONObject("stats")
+    val pcStats = pc?.takeIf { it.optBoolean("online") }?.optJSONObject("stats")
     val mtStats = mt?.optJSONObject("stats")
     val pcOnline = pc?.optBoolean("online", false) == true
     val pcPresence = pcStats?.optString("presence", "")?.ifBlank { null }
-      ?: if (pcOnline) "AT_DESK" else "AWAY"
+      ?: "AWAY"
 
     val snap = JSONObject()
       .put("a34", "ON")

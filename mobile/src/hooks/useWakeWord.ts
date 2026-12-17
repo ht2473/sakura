@@ -16,7 +16,6 @@ import {
 import { useChatStore } from '../stores/useChatStore';
 import { useConnectionStore } from '../stores/useConnectionStore';
 import { usePhoneSettingsStore } from '../stores/usePhoneSettingsStore';
-import { resetWatchGestureListening } from '../services/watchBridge';
 import { useVoiceRecorder } from './useVoiceRecorder';
 import { useWakeControlStore } from './useWakeControlStore';
 
@@ -27,39 +26,13 @@ export function useWakeWordRunner() {
   const hapticsEnabled = usePhoneSettingsStore((s) => s.hapticsEnabled);
   const linkState = useConnectionStore((s) => s.linkState);
   const sakuraState = useChatStore((s) => s.sakuraState);
-  const { micBusy, gestureWakeSeq, setWakeStatus } = useWakeControlStore();
+  const { micBusy, setWakeStatus } = useWakeControlStore();
   const { recordWithAutoSilence } = useVoiceRecorder();
 
   const recordFnRef = useRef(recordWithAutoSilence);
-  const handledGestureSeqRef = useRef(gestureWakeSeq);
   useEffect(() => {
     recordFnRef.current = recordWithAutoSilence;
   }, [recordWithAutoSilence]);
-
-  useEffect(() => {
-    if (gestureWakeSeq <= handledGestureSeqRef.current) return;
-    handledGestureSeqRef.current = gestureWakeSeq;
-    if (linkState !== 'connected' || micBusy) {
-      if (!micBusy) {
-        resetWatchGestureListening();
-      }
-      return;
-    }
-    if (hapticsEnabled) {
-      try {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      } catch {}
-    }
-    void stopWakeWord().finally(async () => {
-      try {
-        await recordFnRef.current();
-      } finally {
-        if (!useWakeControlStore.getState().micBusy) {
-          resetWatchGestureListening();
-        }
-      }
-    });
-  }, [gestureWakeSeq, hapticsEnabled, linkState, micBusy]);
 
   useEffect(() => {
     const stateSub = addWakeStateListener((ev) => {

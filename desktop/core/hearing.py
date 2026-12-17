@@ -709,6 +709,7 @@ class Hearing(threading.Thread):
         self.ok            = bool(sd and np and torch and VoskModel
                                   and load_silero_vad)
         self._follow_until = 0.0
+        self.stream_ready = False
         self._dialog       = False
         self._mute_until   = 0.0
         # Микрофон выключен пользователем (локальный API mic_toggle / трей):
@@ -772,6 +773,7 @@ class Hearing(threading.Thread):
         try:
             self._run()
         finally:
+            self.stream_ready = False
             log.error("[hearing] поток слуха остановлен")
             try:
                 self.agent.bus.emit("hearing_stopped")
@@ -846,6 +848,7 @@ class Hearing(threading.Thread):
                                    dtype="int16", blocksize=config.WAKE_BLOCK) as stream:
                 while True:
                     data = bytes(stream.read(config.WAKE_BLOCK)[0])
+                    self.stream_ready = True
 
                     if self.tts_muted():
                         wake = _fresh_wake()

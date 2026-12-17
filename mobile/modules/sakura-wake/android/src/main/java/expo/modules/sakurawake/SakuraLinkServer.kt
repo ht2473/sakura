@@ -134,7 +134,9 @@ object SakuraLinkServer {
       } catch (_: Exception) {}
       clientWriter = null
       clientSocket = null
+      val notify = isWatchConnected
       isWatchConnected = false
+      if (notify) SakuraWatchBridge.emitTelemetry("""{"type":"watch_link"}""")
     }
   }
 
@@ -204,6 +206,7 @@ object SakuraLinkServer {
       lastRxElapsedMs = SystemClock.elapsedRealtime()
       isWatchConnected = true
     }
+    SakuraWatchBridge.emitTelemetry("""{"type":"watch_link"}""")
     Log.i(TAG, "Watch connected via SakuraLink RFCOMM: ${sock.remoteDevice?.name} (${sock.remoteDevice?.address})")
 
     val reader = Thread({
@@ -215,9 +218,9 @@ object SakuraLinkServer {
     clientReaderThread = reader
 
     // Immediately push cached clan telemetry snapshot on connect
-    val cached = SakuraWatchBridge.getCachedTelemetry(context)
+    val cached = SakuraWatchBridge.getCachedTelemetry()
     if (!cached.isNullOrBlank()) {
-      sendTelemetryJson(cached)
+      sendTelemetryJson(context, cached)
     }
   }
 
@@ -250,6 +253,7 @@ object SakuraLinkServer {
       val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8), RFCOMM_BUFFER_BYTES)
       while (running && clientSocket === sock) {
         val line = readLineBounded(reader, MAX_LINE_CHARS) ?: break
+        if (clientSocket !== sock) break
         lastRxElapsedMs = SystemClock.elapsedRealtime()
         if (line.isBlank()) continue
         handleIncomingFromWatch(context, line)
@@ -281,9 +285,9 @@ object SakuraLinkServer {
         }
         "watch_health" -> SakuraWatchBridge.emitTelemetry(line)
         "sync" -> {
-          val cached = SakuraWatchBridge.getCachedTelemetry(context)
+          val cached = SakuraWatchBridge.getCachedTelemetry()
           if (!cached.isNullOrBlank()) {
-            sendTelemetryJson(cached)
+            sendTelemetryJson(context, cached)
           }
           SakuraWatchBridge.handleIncomingRequest(context, line, isCommand = false)
         }
@@ -323,9 +327,9 @@ object SakuraLinkServer {
         continue
       }
 
-      val cached = SakuraWatchBridge.getCachedTelemetry(context)
+      val cached = SakuraWatchBridge.getCachedTelemetry()
       if (!cached.isNullOrBlank()) {
-        sendTelemetryJson(cached)
+        sendTelemetryJson(context, cached)
       }
       sendJson(JSONObject().put("type", "ping").put("ts", System.currentTimeMillis()).toString())
     }
@@ -349,12 +353,15 @@ object SakuraLinkServer {
     return sendJson(payload.toString())
   }
 
-  fun sendTelemetryJson(telemetryJson: String): Boolean {
+  fun sendTelemetryJson(context: Context, telemetryJson: String): Boolean {
     return try {
+      val snapshot = JSONObject(telemetryJson)
+      val ready = SakuraWatchBridge.jsMicReady && snapshot.optString("vps") == "ON" &&
+        SakuraWatchBridge.jsForegroundActive && SakuraWatchBridge.requestListener != null &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
       val envelope = JSONObject()
         .put("type", "telemetry")
-        .put("payload", JSONObject(telemetryJson).put("phoneMicReady",
-          SakuraWatchBridge.jsForegroundActive && SakuraWatchBridge.requestListener != null))
+        .put("payload", snapshot.put("phoneMicReady", ready))
         .put("ts", System.currentTimeMillis())
         .toString()
       sendJson(envelope)
@@ -398,6 +405,7 @@ object SakuraLinkServer {
         clientWriter = null
         clientSocket = null
         isWatchConnected = false
+        SakuraWatchBridge.emitTelemetry("""{"type":"watch_link"}""")
         false
       }
     }

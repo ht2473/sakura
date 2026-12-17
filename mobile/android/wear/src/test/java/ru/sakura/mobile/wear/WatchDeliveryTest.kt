@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WatchDeliveryTest {
+  @Test fun manualWatchModeOverridesPhoneAndAutoHonorsIt() {
+    val desk = ClanTelemetry(btConnected = true, pcOnline = true, pcPresence = "AT_DESK",
+      phoneRoute = MicRouteMode.PHONE, phoneOnline = true, phoneMicReady = true)
+    assertEquals("phone", desk.resolveEffectiveMic(MicRouteMode.AUTO, 1000))
+    assertEquals("pc", desk.resolveEffectiveMic(MicRouteMode.PC, 1000))
+    assertEquals("watch", desk.copy(phoneMicReady = false).resolveEffectiveMic(MicRouteMode.AUTO, 1000))
+    assertEquals("watch", desk.copy(phoneRoute = MicRouteMode.WATCH).resolveEffectiveMic(MicRouteMode.AUTO, 1000))
+  }
+
+  @Test fun listeningAlsoProvesReceiptIfFirstAckWasLost() {
+    val ack = WatchAck()
+    ack.complete("listening")
+    assertEquals(true, ack.await(0))
+  }
+
   @Test fun errorDoesNotBecomeSuccessOrCauseSecondAttempt() {
     val ack = WatchAck()
     assertNull(ack.await(0))

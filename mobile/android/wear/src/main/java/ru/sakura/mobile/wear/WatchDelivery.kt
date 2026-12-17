@@ -10,7 +10,7 @@ internal class WatchAck {
 
   @Synchronized fun complete(status: String) {
     if (result != null) return
-    result = status == "accepted"
+    result = status == "accepted" || status == "listening"
     latch.countDown()
   }
 

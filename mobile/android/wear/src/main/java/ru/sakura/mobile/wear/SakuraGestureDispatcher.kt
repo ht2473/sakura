@@ -97,7 +97,7 @@ object SakuraGestureDispatcher {
       if (mic == "pc" || mic == "phone") {
         val env = buildUserContextEnvelope(t, "pinch_gesture", preferredReplyDevice = mic)
         Thread({
-          if (!SakuraLinkClient.sendPinchWakeWithAck("watch_pinch_bg", mic, env)) {
+          if (!SakuraLinkClient.sendPinchWakeWithAck("watch_pinch_bg", mic, routeMode, env)) {
             // A missing receipt is ambiguous. Never open a second microphone.
             vibrateError(appCtx)
           }

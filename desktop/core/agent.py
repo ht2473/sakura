@@ -969,6 +969,9 @@ class Agent:
             if hearing is None or not getattr(hearing, "mic_enabled", True):
                 await _send_ack(R.failed("микрофон ПК выключен"))
                 return
+            if not getattr(hearing, "stream_ready", True):
+                await _send_ack(R.failed("аудиовход ПК ещё не готов"))
+                return
             try:
                 self.interrupt_speech()
             except Exception:

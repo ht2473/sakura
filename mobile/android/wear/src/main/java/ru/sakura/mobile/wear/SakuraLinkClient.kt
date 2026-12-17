@@ -390,7 +390,7 @@ object SakuraLinkClient {
 
       val gestureWasEnabled = latestTelemetry.watchGestureEnabled
       val next = latestTelemetry.copy(
-        pcOnline = pcOnline,
+        pcOnline = pcOnline && vpsOnline,
         pcCpu = optInt(pc, "cpu") ?: optInt(root, "pcCpu"),
         pcTemp = optDouble(pc, "temp") ?: optDouble(root, "pcTemp"),
         pcGpu = optInt(pc, "gpu"),
@@ -401,10 +401,11 @@ object SakuraLinkClient {
           .ifBlank { root.optString("pcActiveWindow", "") },
         pcMediaPlaying = pc?.optBoolean("mediaPlaying", false) == true ||
           root.optBoolean("pcMediaPlaying", false),
-        mostechOnline = mostechOnline,
+        mostechOnline = mostechOnline && vpsOnline,
         mostechCpu = optInt(mostech, "cpu") ?: optInt(root, "mostechCpu"),
         phoneOnline = phoneOnline,
-        phoneMicReady = root.optBoolean("phoneMicReady", true),
+        phoneMicReady = vpsOnline && root.optBoolean("phoneMicReady", false),
+        phoneRoute = MicRouteMode.fromPref(root.optString("micRoutingMode")),
         phoneBattery = optInt(phone, "battery") ?: optInt(root, "a34Battery"),
         headphonesConnected = phone?.optBoolean("headphonesConnected", false) == true ||
           root.optBoolean("headphonesConnected", false),
@@ -556,6 +557,7 @@ object SakuraLinkClient {
   fun sendPinchWakeWithAck(
     source: String,
     targetMic: String,
+    routeMode: MicRouteMode,
     envelope: JSONObject,
     reqId: String = nextRequestId("pinch"),
     ackTimeoutMs: Long = 3_500L
@@ -564,6 +566,7 @@ object SakuraLinkClient {
       .put("type", "gesture_wake")
       .put("source", source)
       .put("targetMic", targetMic)
+      .put("routeMode", routeMode.prefValue)
       .put("context_envelope", envelope)
       .put("timestamp", System.currentTimeMillis())
     return sendJsonWithAck(payload, reqId, ackTimeoutMs)

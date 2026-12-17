@@ -17,6 +17,7 @@ import uuid
 import modules.state as st
 from sakura_core import proto_devices, proto_v2, voice_turns
 from sakura_core.proto_v2 import V2Error
+from sakura_core.tasks import spawn
 
 log = logging.getLogger("sakura.mobile_v2")
 
@@ -65,7 +66,45 @@ def _normalize_remote_wire(action: str, arg: str) -> tuple[str, str]:
     return a, v
 
 
-async def _remote_command(websocket, data: dict, ctx: dict) -> dict:
+_MIC_TIMEOUT = 3.0
+_mic_waiters: dict[str, tuple[str, object, asyncio.Future]] = {}
+
+
+def accept_mic_result(websocket, data: dict) -> bool:
+    """Consume only our IDs, including late replies. Never trust a claimed device_id alone."""
+    cid = data.get("id")
+    if not isinstance(cid, str) or not cid.startswith("watch_mic_"):
+        return False
+    entry = _mic_waiters.get(cid)
+    if entry:
+        target, peer, result = entry
+        if (websocket is peer and st.connected_devices.get(target) is peer
+                and data.get("device_id") == target and not result.done()):
+            result.set_result(data)
+    return True
+
+
+async def _finish_mic_request(websocket, rid, cid, target, result):
+    """Leave the phone's receive loop free for other messages during desktop wake."""
+    try:
+        try:
+            ack = await asyncio.wait_for(result, timeout=_MIC_TIMEOUT)
+        except asyncio.TimeoutError:
+            ack = {}
+        if ack.get("status") == "done" and ack.get("ok") is not False:
+            reply = {"type": "remote_command_ok", "id": cid, "target": target,
+                     "action": "voice.listen_now", "ok": True, "status": "done"}
+        else:
+            rejected = ack.get("status") in ("noop", "failed", "unsupported")
+            detail = str(ack.get("detail") or "ПК отклонил запрос")[:96]
+            reply = {"type": "error", "code": "mic_rejected" if rejected else "mic_unconfirmed",
+                     "message": detail if rejected else "ПК не подтвердил включение микрофона"}
+        await websocket.send(json.dumps({**reply, "request_id": rid}, ensure_ascii=False))
+    finally:
+        _mic_waiters.pop(cid, None)
+
+
+async def _remote_command(websocket, data: dict, ctx: dict) -> dict | None:
     """Мгновенное выполнение команды с мобильного пульта на онлайн-ПК без подтверждения."""
     action = str(data.get("action") or "").strip()
     if not action:
@@ -75,7 +114,18 @@ async def _remote_command(websocket, data: dict, ctx: dict) -> dict:
     target_id, target_ws = _pick_target_pc(str(target_req).strip() if target_req else None)
 
     wire_action, wire_arg = _normalize_remote_wire(action, arg)
-    cmd_id = uuid.uuid4().hex[:10]
+    wait_mic = (wire_action == "voice.listen_now" and wire_arg == "watch_gesture"
+                and data.get("await_result") is True)
+    if wait_mic:
+        if target_ws is websocket or target_id not in ("pc", "mostech", "laptop"):
+            raise V2Error("bad_request", "Нужен подключённый компьютер")
+        if any(peer is target_ws for _, peer, _ in _mic_waiters.values()):
+            raise V2Error("busy", "Уже ожидаю ответ ПК")
+        cmd_id = "watch_mic_" + uuid.uuid4().hex
+        result = asyncio.get_running_loop().create_future()
+        _mic_waiters[cmd_id] = (target_id, target_ws, result)
+    else:
+        cmd_id = uuid.uuid4().hex[:10]
     if st.device_proto.get(target_id) == 2 or wire_action not in _LEGACY_SYSTEM:
         msg: dict[str, object] = {
             "type": "command",
@@ -89,18 +139,29 @@ async def _remote_command(websocket, data: dict, ctx: dict) -> dict:
         msg = {"type": "command", "action": _LEGACY_SYSTEM[wire_action]}
 
     reg = ctx.get("_register_command") if isinstance(ctx, dict) else None
-    if callable(reg):
+    if callable(reg) and not wait_mic:
         try:
             reg(wire_action, target_id)
         except Exception:
             pass
     try:
-        await target_ws.send(json.dumps(msg))
+        if wait_mic:
+            await asyncio.wait_for(target_ws.send(json.dumps(msg)), timeout=1.5)
+        else:
+            await target_ws.send(json.dumps(msg))
+    except asyncio.CancelledError:
+        _mic_waiters.pop(cmd_id, None)
+        raise
     except Exception as e:
+        _mic_waiters.pop(cmd_id, None)
         raise V2Error("offline", f"Не удалось отправить на {target_id}: {e}") from e
 
     st._last_command_ts = time.monotonic()
     log.info(f"[mobile] remote_command {data.get('device_id')} → {target_id}: {wire_action} {wire_arg!r}")
+    if wait_mic:
+        spawn(_finish_mic_request(websocket, data.get("request_id"), cmd_id, target_id, result),
+              name="watch-mic-result")
+        return None
     return {
         "type": "remote_command_ok",
         "target": target_id,

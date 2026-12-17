@@ -8,6 +8,7 @@
 import {
   AudioModule,
   type AudioRecorder,
+  type NativeAudioModule,
   getRecordingPermissionsAsync,
   RecordingPresets,
   requestRecordingPermissionsAsync,
@@ -42,9 +43,9 @@ interface VoiceRecorderStore {
   isRecording: boolean;
   micError: string | null;
   micAudioLevel: number;
-  startRecording: () => Promise<boolean>;
+  startRecording: (canStart?: () => boolean) => Promise<boolean>;
   stopAndSend: () => Promise<void>;
-  recordWithAutoSilence: (maxMs?: number, silenceMs?: number) => Promise<void>;
+  recordWithAutoSilence: (maxMs?: number, silenceMs?: number, canStart?: () => boolean) => Promise<void>;
 }
 
 let sharedRecorder: AudioRecorder | null = null;
@@ -53,7 +54,8 @@ let vadTimer: ReturnType<typeof setInterval> | null = null;
 
 function getSharedRecorder(): AudioRecorder {
   if (!sharedRecorder) {
-    sharedRecorder = new AudioModule.AudioRecorder({
+    const audio: NativeAudioModule = AudioModule;
+    sharedRecorder = new audio.AudioRecorder({
       ...RecordingPresets.HIGH_QUALITY,
       isMeteringEnabled: true,
     });
@@ -73,27 +75,29 @@ export const useVoiceRecorderStore = create<VoiceRecorderStore>((set, get) => ({
   micError: null,
   micAudioLevel: 0,
 
-  startRecording: async (): Promise<boolean> => {
+  startRecording: async (canStart): Promise<boolean> => {
     set({ micError: null });
     if (Platform.OS === 'web') {
       set({ micError: 'Голосовой ввод доступен в приложении на телефоне' });
       return false;
     }
-    if (activeFlag) return true;
+    if (activeFlag || useWakeControlStore.getState().micBusy) return false;
+    // Reserve before any await, including the Android permission dialog.
+    useWakeControlStore.getState().setMicBusy(true);
 
     try {
       const perm = await getRecordingPermissionsAsync();
       let granted = perm.granted;
-      if (!granted) {
+      if (!granted && !canStart) {
         const req = await requestRecordingPermissionsAsync();
         granted = req.granted;
       }
       if (!granted) {
+        useWakeControlStore.getState().setMicBusy(false);
         set({ micError: 'Нет доступа к микрофону' });
         return false;
       }
 
-      useWakeControlStore.getState().setMicBusy(true);
       await stopWakeWord();
       await useMusicStore.getState().duckVolume(true);
 
@@ -105,13 +109,22 @@ export const useVoiceRecorderStore = create<VoiceRecorderStore>((set, get) => ({
       });
       const rec = getSharedRecorder();
       await rec.prepareToRecordAsync();
+      if (canStart && !canStart()) {
+        await rec.stop().catch(() => {});
+        throw new Error('Запуск записи отменён');
+      }
       rec.record();
+      if (Platform.OS === 'android' && !rec.isRecording) {
+        await rec.stop().catch(() => {});
+        throw new Error('Android не подтвердил начало записи');
+      }
       activeFlag = true;
       set({ isRecording: true, micAudioLevel: 0 });
       useChatStore.getState().setSakuraState('listening');
       return true;
     } catch (e: any) {
       activeFlag = false;
+      await setAudioModeAsync({ allowsRecording: false, interruptionMode: 'duckOthers' }).catch(() => {});
       set({
         isRecording: false,
         micAudioLevel: 0,
@@ -119,7 +132,7 @@ export const useVoiceRecorderStore = create<VoiceRecorderStore>((set, get) => ({
       });
       useChatStore.getState().setSakuraState('idle');
       useWakeControlStore.getState().setMicBusy(false);
-      await useMusicStore.getState().duckVolume(false);
+      await useMusicStore.getState().duckVolume(false).catch(() => {});
       return false;
     }
   },
@@ -177,8 +190,8 @@ export const useVoiceRecorderStore = create<VoiceRecorderStore>((set, get) => ({
     }
   },
 
-  recordWithAutoSilence: async (maxMs = 8500, silenceMs = 1250) => {
-    const startedOk = await get().startRecording();
+  recordWithAutoSilence: async (maxMs = 8500, silenceMs = 1250, canStart) => {
+    const startedOk = await get().startRecording(canStart);
     if (!startedOk) return;
 
     clearVadTimer();
