@@ -42,11 +42,11 @@ object SakuraWatchBridge {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .getString(KEY_LAST_TELEMETRY, null)
 
-  fun ackFromJs(reqId: String) {
-    val cancelled = pendingJsAcks.remove(reqId)?.cancel(false) ?: false
-    if (cancelled) {
-      Log.d(TAG, "JS ACKed watch request $reqId within deadline")
-    }
+  fun ackFromJs(reqId: String): Boolean {
+    // Removing the entry transfers ownership. A late JS callback must yield to native.
+    val pending = pendingJsAcks.remove(reqId) ?: return false
+    pending.cancel(false)
+    return true
   }
 
   fun handleIncomingRequest(
@@ -104,8 +104,7 @@ object SakuraWatchBridge {
       listener.invoke(jsonForJs)
     } catch (e: Exception) {
       Log.w(TAG, "JS listener threw for $ackId (${e.message}) — immediate native fallback")
-      pendingJsAcks.remove(ackId)?.cancel(false)
-      SakuraNativeTransport.handleWatchCommandNatively(appCtx, json)
+      if (ackFromJs(ackId)) SakuraNativeTransport.handleWatchCommandNatively(appCtx, json)
     }
   }
 

@@ -82,11 +82,11 @@ object SakuraGestureDispatcher {
   }
 
   fun dispatchImuDoublePinch(context: Context) {
-    vibrateShort(context, 35L)
-    val broadcast = Intent(SakuraLinkClient.ACTION_DOUBLE_PINCH).setPackage(context.packageName)
-    context.sendBroadcast(broadcast)
-
-    if (!SakuraHomeActivity.isForegroundActive) {
+    if (SakuraPinchSensorService.configuring || !SakuraLinkClient.latestTelemetry.watchGestureEnabled) return
+    if (SakuraHomeActivity.isForegroundActive) {
+      context.sendBroadcast(Intent(SakuraLinkClient.ACTION_DOUBLE_PINCH).setPackage(context.packageName))
+    } else {
+      vibrateShort(context, 35L)
       val appCtx = context.applicationContext
       val t = SakuraLinkClient.latestTelemetry
       val routeMode = MicRouteMode.fromPref(
@@ -97,18 +97,9 @@ object SakuraGestureDispatcher {
       if (mic == "pc" || mic == "phone") {
         val env = buildUserContextEnvelope(t, "pinch_gesture", preferredReplyDevice = mic)
         Thread({
-          if (SakuraLinkClient.sendPinchWake("watch_pinch_bg", mic, env)) {
-            Log.i("SakuraWatch", "Background IMU pinch routed directly to $mic via SakuraLink")
-          } else {
-            val wake = Intent(appCtx, SakuraHomeActivity::class.java).apply {
-              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-              putExtra(SakuraHomeActivity.EXTRA_PINCH_WAKE, true)
-            }
-            try {
-              appCtx.startActivity(wake)
-            } catch (e: Exception) {
-              Log.w("SakuraWatch", "Failed to launch home activity fallback: ${e.message}")
-            }
+          if (!SakuraLinkClient.sendPinchWakeWithAck("watch_pinch_bg", mic, env)) {
+            // A missing receipt is ambiguous. Never open a second microphone.
+            vibrateError(appCtx)
           }
         }, "SakuraBgPinchDispatch").apply {
           isDaemon = true

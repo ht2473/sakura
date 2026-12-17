@@ -23,8 +23,6 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -65,7 +63,8 @@ object SakuraLinkClient {
   private val listeners = CopyOnWriteArraySet<Listener>()
   private val writeLock = Any()
   private val reqSeq = AtomicInteger(0)
-  private val ackLatches = ConcurrentHashMap<String, CountDownLatch>()
+  private val pending = ConcurrentHashMap<String, WatchAck>()
+  internal val cards = WatchCards()
 
   @Volatile
   private var appContext: Context? = null
@@ -116,6 +115,7 @@ object SakuraLinkClient {
 
   fun hydrateFromPrefs(context: Context) {
     appContext = context.applicationContext
+    if (isConnected) return // cached state must not override live device availability
     val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .getString(KEY_LAST_TELEMETRY, null)
     if (!raw.isNullOrBlank()) {
@@ -276,6 +276,10 @@ object SakuraLinkClient {
     latestTelemetry = latestTelemetry.copy(
       btConnected = connected,
       phoneOnline = connected,
+      phoneMicReady = false,
+      pcOnline = false,
+      mostechOnline = false,
+      headphonesConnected = false,
       vpsOnline = if (connected) latestTelemetry.vpsOnline else false
     )
     if (changed) {
@@ -297,17 +301,13 @@ object SakuraLinkClient {
         "ack" -> {
           val reqId = obj.optString("req_id", "").ifBlank { null }
           val status = obj.optString("status", "accepted")
-          if (reqId != null) {
-            ackLatches.remove(reqId)?.countDown()
-          }
+          if (reqId != null) pending[reqId]?.complete(status)
           listeners.forEach { it.onAckReceived(reqId, status) }
         }
         "error" -> {
           val reqId = obj.optString("req_id", "").ifBlank { null }
           val msg = obj.optString("message", "Ошибка связи").ifBlank { "Ошибка связи" }
-          if (reqId != null) {
-            ackLatches.remove(reqId)?.countDown()
-          }
+          if (reqId != null) pending[reqId]?.complete("rejected")
           listeners.forEach { it.onErrorReceived(reqId, msg) }
         }
         "telemetry" -> {
@@ -317,7 +317,8 @@ object SakuraLinkClient {
         "reply" -> {
           val text = obj.optString("text", "")
           val state = obj.optString("state", "speaking").takeIf { it.isNotBlank() }
-          lastRemoteState = state
+          if (state == "alert") cards.offer(text, SystemClock.elapsedRealtime())
+          else lastRemoteState = state
           listeners.forEach { it.onReplyReceived(text, state) }
           context.sendBroadcast(
             Intent(ACTION_REPLY)
@@ -373,8 +374,8 @@ object SakuraLinkClient {
       fun optDouble(obj: JSONObject?, key: String): Double? =
         obj?.opt(key)?.takeIf { it != JSONObject.NULL }?.toString()?.toDoubleOrNull()
 
-      val pcOnline = root.optString("pc", "").equals("ON", ignoreCase = true) ||
-        pc?.optBoolean("online", false) == true
+      val pcOnline = isConnected && (root.optString("pc", "").equals("ON", ignoreCase = true) ||
+        pc?.optBoolean("online", false) == true)
       val mostechOnline = root.optBoolean("mostechOnline", false) ||
         mostech?.optBoolean("online", false) == true
       val vpsOnline = isConnected && (
@@ -387,6 +388,7 @@ object SakuraLinkClient {
         ?.takeIf { it.isNotBlank() }
         ?: root.optString("pcPresence", "AWAY").ifBlank { "AWAY" }
 
+      val gestureWasEnabled = latestTelemetry.watchGestureEnabled
       val next = latestTelemetry.copy(
         pcOnline = pcOnline,
         pcCpu = optInt(pc, "cpu") ?: optInt(root, "pcCpu"),
@@ -402,6 +404,7 @@ object SakuraLinkClient {
         mostechOnline = mostechOnline,
         mostechCpu = optInt(mostech, "cpu") ?: optInt(root, "mostechCpu"),
         phoneOnline = phoneOnline,
+        phoneMicReady = root.optBoolean("phoneMicReady", true),
         phoneBattery = optInt(phone, "battery") ?: optInt(root, "a34Battery"),
         headphonesConnected = phone?.optBoolean("headphonesConnected", false) == true ||
           root.optBoolean("headphonesConnected", false),
@@ -421,6 +424,7 @@ object SakuraLinkClient {
           .putString(KEY_LAST_TELEMETRY, json)
           .apply()
 
+        if (next.watchGestureEnabled != gestureWasEnabled) SakuraPinchSensorService.sync(context)
         listeners.forEach { it.onTelemetryUpdated(next, remoteState) }
         context.sendBroadcast(
           Intent(ACTION_TELEMETRY).setPackage(context.packageName).putExtra("telemetry", json)
@@ -471,39 +475,30 @@ object SakuraLinkClient {
     payloadObj.put("req_id", reqId)
     val serialized = payloadObj.toString()
 
-    for (attempt in 0..1) {
-      if (attempt == 1) {
-        Log.i(TAG, "Retrying watch command $reqId after RFCOMM wakeup...")
-        triggerReconnect()
-        val waitUntil = SystemClock.elapsedRealtime() + 2_200L
-        while (!isConnected && SystemClock.elapsedRealtime() < waitUntil) {
-          try {
-            Thread.sleep(150L)
-          } catch (_: InterruptedException) {
-            return false
+    val ack = WatchAck()
+    if (pending.putIfAbsent(reqId, ack) != null) return false
+    try {
+      repeat(2) { attempt ->
+        if (attempt > 0) {
+          triggerReconnect()
+          val until = SystemClock.elapsedRealtime() + 2_200L
+          while (!isConnected && SystemClock.elapsedRealtime() < until) {
+            ack.await(150L)?.let { return it }
           }
         }
+        ack.await(0)?.let { return it }
+        if (sendJson(serialized)) {
+          ack.await(ackTimeoutMs)?.let { return it }
+          forceDropSocket()
+        }
       }
-
-      val latch = CountDownLatch(1)
-      ackLatches[reqId] = latch
-      val written = sendJson(serialized)
-      if (!written) {
-        ackLatches.remove(reqId)
-        continue
-      }
-      val acked = try {
-        latch.await(ackTimeoutMs, TimeUnit.MILLISECONDS)
-      } catch (_: InterruptedException) {
-        false
-      } finally {
-        ackLatches.remove(reqId)
-      }
-      if (acked) return true
-      // Socket might be half-open if write succeeded locally but phone never ACKed
-      forceDropSocket()
+      return false
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      return false
+    } finally {
+      pending.remove(reqId, ack)
     }
-    return false
   }
 
   fun sendHealthPing(): Boolean {
@@ -557,23 +552,6 @@ object SakuraLinkClient {
 
   fun sendTtsStop(): Boolean =
     sendJson(JSONObject().put("type", "tts_stop").put("ts", System.currentTimeMillis()).toString())
-
-  fun sendPinchWake(
-    source: String,
-    targetMic: String,
-    envelope: JSONObject,
-    reqId: String = nextRequestId("pinch")
-  ): Boolean {
-    val payload = JSONObject()
-      .put("type", "gesture_wake")
-      .put("req_id", reqId)
-      .put("source", source)
-      .put("targetMic", targetMic)
-      .put("context_envelope", envelope)
-      .put("timestamp", System.currentTimeMillis())
-      .toString()
-    return sendJson(payload)
-  }
 
   fun sendPinchWakeWithAck(
     source: String,

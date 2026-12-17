@@ -163,13 +163,16 @@ class SakuraWakeModule : Module() {
       SakuraWatchBridge.sendReply(text)
     }
 
+    AsyncFunction("sendWatchAlert") { text: String ->
+      SakuraWatchBridge.sendReply(text, "alert")
+    }
+
     AsyncFunction("sendWatchError") { reqId: String?, message: String ->
       SakuraWatchBridge.sendError(reqId, message)
     }
 
     Function("ackWatchRequest") { reqId: String ->
       SakuraWatchBridge.ackFromJs(reqId)
-      true
     }
 
     Function("syncTransportConfig") { config: Map<String, Any?> ->
