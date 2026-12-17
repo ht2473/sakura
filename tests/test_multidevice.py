@@ -253,3 +253,34 @@ def test_phone_never_becomes_active(clock):
     assert ps.get_active_device() == "pc"
     ps.note_input("phone")                  # голос/текст с телефона активным ПК не делает
     assert ps.get_active_device() == "pc"
+
+@pytest.mark.parametrize("text,expected", [
+    ("Папка на телефоне", "phone"), ("Уточни, где папка", None),
+    ("на ПК", "pc"), ("на ноутбуке", "laptop"), ("на смартфоне", "phone"),
+])
+def test_device_names_have_boundaries(text, expected):
+    assert device_manager.parse_device_from_text(text) == expected
+
+
+def test_mobile_presence_does_not_claim_computer_actions(monkeypatch, tmp_path):
+    from modules.capabilities import get_capabilities_block
+    monkeypatch.setattr(device_manager, "DEVICES_FILE", str(tmp_path / "d.json"))
+    for name in ("phone", "watch", "watch-02"):
+        device_manager.update_device(name)
+        assert not ps.is_pc(name)
+        assert "Руки ПК недоступны" in get_capabilities_block()
+    device_manager.update_device("pc")
+    assert "(pc) online" in get_capabilities_block()
+
+
+def test_device_reconnect_and_concurrent_snapshot(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setattr(device_manager, "DEVICES_FILE", str(tmp_path / "d.json"))
+    device_manager.update_device("pc", "старое окно", "контекст", {"cpu": 22})
+    device_manager.set_device_offline("pc", "sleep")
+    names = ("pc", "laptop", "phone", "watch")
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(device_manager.update_device, names))
+    assert set(names) <= set(device_manager.get_online_devices())
+    info = device_manager.load_devices()["devices"]["pc"]
+    assert not any(info.get(k) for k in ("active_window", "context", "offline_reason", "system_info"))

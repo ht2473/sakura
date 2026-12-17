@@ -1,11 +1,27 @@
 import json
 import os
+import re
+import threading
+from functools import wraps
 from datetime import datetime
 
 import config
 from modules.jsonio import save_json
 
 DEVICES_FILE = "memory/devices.json"
+
+# Атомарная замена файла сама по себе не защищает чтение с последующей
+# записью из разных потоков сервера.
+_devices_lock = threading.RLock()
+
+
+def _serialized(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        with _devices_lock:
+            return fn(*args, **kwargs)
+    return wrapped
+
 
 # Описания известных id; для остальных из DEVICES имя — сам id.
 _DEVICE_INFO = {
@@ -15,6 +31,7 @@ _DEVICE_INFO = {
                 "acc": "ноутбук", "short": "ноутбук"},
     "mostech": {"name": "МосТех",          "type": "laptop",
                 "acc": "рабочий ноутбук", "short": "рабочий"},
+    "watch":   {"name": "Часы", "type": "watch"},
     "phone":   {"name": "Телефон",         "type": "phone", "always_notify": True},
 }
 
@@ -22,7 +39,7 @@ _DEVICE_INFO = {
 def build_known_devices(ids=None) -> dict:
     """KNOWN_DEVICES из DEVICES конфига (по умолчанию pc, laptop, mostech, phone)."""
     if ids is None:
-        ids = getattr(config, "DEVICES", None) or list(_DEVICE_INFO)
+        ids = getattr(config, "DEVICES", None) or ["pc", "laptop", "mostech", "phone"]
     known = {}
     for i, did in enumerate(ids, 1):
         info = dict(_DEVICE_INFO.get(did) or {"name": did, "type": "pc"})
@@ -58,6 +75,7 @@ def _blank() -> dict:
     return {"online": False, "last_seen": None, "active_window": None, "context": None}
 
 
+@_serialized
 def load_devices() -> dict:
     if not os.path.exists(DEVICES_FILE):
         default = {"active_device": None,
@@ -75,6 +93,7 @@ def save_devices(data: dict):
     save_json(DEVICES_FILE, data)
 
 
+@_serialized
 def update_device(device_id: str, active_window: str = None,
                   context: str = None, system_info: dict = None):
     if not device_id:
@@ -82,7 +101,11 @@ def update_device(device_id: str, active_window: str = None,
     data = load_devices()
     # Неизвестный id (не в DEVICES) тоже заводим: показываем под своим id.
     dev = data["devices"].setdefault(device_id, _blank())
-    dev["online"]    = True
+    if not dev.get("online"):
+        # До первого отчёта новой сессии окно и датчики неизвестны.
+        dev.update(active_window=None, context=None)
+        dev.pop("system_info", None)
+    dev["online"] = True
     dev.pop("offline_reason", None)
     dev["last_seen"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -158,6 +181,7 @@ def get_device_context() -> str:
     return result
 
 
+@_serialized
 def set_device_offline(device_id: str, reason: str | None = None):
     data = load_devices()
     if device_id in data["devices"]:
@@ -167,17 +191,18 @@ def set_device_offline(device_id: str, reason: str | None = None):
         save_devices(data)
 
 
-def get_online_devices() -> list[str]:
-    data = load_devices()
+def get_online_devices(data=None) -> list[str]:
+    if data is None:
+        data = load_devices()
     return [did for did, info in data["devices"].items() if info["online"]]
 
 
 def parse_device_from_text(text: str) -> str | None:
     text = text.lower()
-    if any(w in text for w in ["пк", "компьютер", "системник", "десктоп"]):
+    if re.search(r"\b(?:пк\b|компьютер|системник|десктоп)", text):
         return "pc"
-    if any(w in text for w in ["ноут", "ноутбук", "лаптоп"]):
+    if re.search(r"\b(?:ноут|лаптоп)", text):
         return "laptop"
-    if any(w in text for w in ["телефон", "смартфон", "мобильник"]):
+    if re.search(r"\b(?:телефон|смартфон|мобильник)", text):
         return "phone"
     return None

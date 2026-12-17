@@ -8,8 +8,9 @@ from modules.device_manager import get_online_devices, load_devices, KNOWN_DEVIC
 _STALE_SECONDS = 90
 
 
-def _is_device_fresh(device_id: str) -> bool:
-    data = load_devices()
+def _is_device_fresh(device_id: str, data=None) -> bool:
+    if data is None:
+        data = load_devices()
     dev = data["devices"].get(device_id)
     if not dev or not dev.get("online"):
         return False
@@ -18,19 +19,23 @@ def _is_device_fresh(device_id: str) -> bool:
         return False
     try:
         ts = datetime.strptime(last_seen, "%Y-%m-%d %H:%M:%S")
-        return (datetime.now() - ts).total_seconds() < _STALE_SECONDS
+        return 0 <= (datetime.now() - ts).total_seconds() < _STALE_SECONDS
     except Exception:
         return False
 
 
 def get_capabilities_block() -> str:
     try:
-        online = [did for did in get_online_devices() if _is_device_fresh(did)]
-
-        if online:
-            from modules.presence_sync import get_active_device
+        from modules.presence_sync import get_active_device, is_pc
+        snapshot = load_devices()
+        online = [did for did in get_online_devices(snapshot) if _is_device_fresh(did, snapshot)]
+        computers = [did for did in online if is_pc(did)]
+        if online and not computers:
+            return ("ЧТО ТЫ УМЕЕШЬ СЕЙЧАС\nМобильная связь доступна. "
+                    "Руки ПК недоступны. Не обещай действий на компьютере.")
+        if computers:
             active = get_active_device()
-            device_id = active if active in online else online[0]
+            device_id = active if active in computers else computers[0]
             device_name = KNOWN_DEVICES.get(device_id, {}).get("name", device_id)
             return (
                 "ЧТО ТЫ УМЕЕШЬ СЕЙЧАС\n"
