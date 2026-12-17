@@ -149,8 +149,11 @@ def test_control_app_restart_action():
     assert reg.execute("app.restart", "блокнот", ctx=ctx, limiter=lim)["status"] == "unsupported"
 
 
-def test_agent_open_app_launches_with_params_when_not_running():
-    from desktop.core import agent as agent_mod
+def test_agent_open_app_launches_with_params_when_not_running(monkeypatch):
+    from desktop.core import agent as agent_mod, yamusic_app
+    # The fake launcher alone does not intercept Windows URI activation.
+    opened = []
+    monkeypatch.setattr(yamusic_app.os, "startfile", opened.append, raising=False)
     w = World()
     sent = []
 
@@ -161,6 +164,7 @@ def test_agent_open_app_launches_with_params_when_not_running():
     a._ws, a.bus, a.media, a.server_link = WS(), None, None, None
     a.app_launcher = launcher(w)
     asyncio.run(a._run_command("open.app", "c1", "яндекс музыка"))
+    assert opened == ["yandexmusic://radio/user/onyourwave"]
     assert w.spawned == [[EXE, A.A11Y_FLAG]]
     assert sent[-1]["id"] == "c1" and sent[-1]["ok"] is True
 
