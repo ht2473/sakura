@@ -101,6 +101,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "BROWSER_MAX_SECONDS", 1800)
     monkeypatch.setattr(config, "BROWSER_MAX_TOKENS", 0)
     monkeypatch.setattr(config, "BROWSER_FRAMES_IN_CONTEXT", 3)
+    monkeypatch.setattr(config, "QUIZ_VERIFY", False)
     monkeypatch.setattr(rl, "_limiter", rl.RateLimiter(path=None))
     import modules.ws_auth as wa
     monkeypatch.setattr(wa, "is_master_device", lambda d: True)
@@ -405,7 +406,7 @@ def test_solver_short_prompt_when_timer_low(monkeypatch):
     short, full = f.calls[0], f.calls[1]
     assert qs.STYLE_SHORT in short[0][-1].text and short[1]["max_tokens"] == 768
     assert short[1]["thinking_level"] == "minimal"
-    assert qs.STYLE_FULL in full[0][-1].text and full[1]["max_tokens"] == config.QUIZ_MAX_TOKENS == 1536
+    assert qs.STYLE_FULL in full[0][-1].text and full[1]["max_tokens"] == config.QUIZ_MAX_TOKENS == 3072
     assert full[1]["thinking_level"] == "high"
 
 

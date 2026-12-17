@@ -255,9 +255,9 @@ BROWSER_NAV_THINKING = os.getenv("BROWSER_NAV_THINKING", "minimal").strip().lowe
 QUIZ_CROP = os.getenv("QUIZ_CROP", "media").strip().lower()
 # Температура первой попытки решателя; пусто — по умолчанию модели (Gemma 1.0).
 QUIZ_TEMPERATURE = (lambda v: float(v) if v else None)(os.getenv("QUIZ_TEMPERATURE", "").strip())
-# Потолок токенов первой попытки решателя: 1536, чтобы подробное reasoning
-# не обрывало JSON до поля answer.
-QUIZ_MAX_TOKENS = max(256, int(os.getenv("QUIZ_MAX_TOKENS", "1536")))
+# Потолок токенов первой попытки решателя: 3072, чтобы thinking_level=high
+# и подробное reasoning не обрывали JSON до поля answer.
+QUIZ_MAX_TOKENS = max(256, int(os.getenv("QUIZ_MAX_TOKENS", "3072")))
 # Сколько вопросов теста решать одновременно (каждый вызов — через лимитер квот).
 QUIZ_PARALLEL = max(1, int(os.getenv("QUIZ_PARALLEL", "3")))
 # Целевой балл (%) для автоматического прохождения и пересдачи тестов ЛК.

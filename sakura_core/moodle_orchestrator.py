@@ -400,11 +400,13 @@ def _attempt_fast_action(task: bt.BrowserTask, obs: dict, cur_url: str,
     if next_any and next_any.get("enabled") is not False and next_any.get("ref"):
         return {"tool": "page_act", "args": {"ref": next_any["ref"], "action": "click"},
                 "note": "Перехожу на следующую страницу"}
-    # 2. Кнопка «Закончить попытку» (в кампании жмём автоматически, 0 LLM)
+    # 2. Кнопка «Закончить попытку» (в кампании жмём автоматически, 0 LLM; вне кампании — отдаём навигатору без Ctrl+F5)
     if next_any is None:
-        if auto_finish and ai.get("finish_ref"):
-            return {"tool": "page_act", "args": {"ref": ai["finish_ref"], "action": "click"},
-                    "note": "Завершаю попытку теста"}
+        if ai.get("finish_ref"):
+            if auto_finish:
+                return {"tool": "page_act", "args": {"ref": ai["finish_ref"], "action": "click"},
+                        "note": "Завершаю попытку теста"}
+            return None
         finish_el = next((e for e in els
                           if e.get("role") == "button"
                           and e.get("enabled") is not False and e.get("ref")
