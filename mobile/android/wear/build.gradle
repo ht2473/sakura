@@ -17,7 +17,8 @@ android {
 
   signingConfigs {
     debug {
-      storeFile file('../app/debug.keystore')
+      // A clean checkout has no project key. Keep Android's generated debug key in that case.
+      if (file('../app/debug.keystore').isFile()) storeFile file('../app/debug.keystore')
       storePassword 'android'
       keyAlias 'androiddebugkey'
       keyPassword 'android'
@@ -29,7 +30,7 @@ android {
       signingConfig signingConfigs.debug
     }
     release {
-      signingConfig signingConfigs.debug
+      if (file('../app/debug.keystore').isFile()) signingConfig signingConfigs.debug
       minifyEnabled true
       shrinkResources true
       proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'

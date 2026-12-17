@@ -2,6 +2,7 @@ package ru.sakura.mobile.wear
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
@@ -24,6 +25,16 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
   private val sensors by lazy { getSystemService(SensorManager::class.java) }
   private val prefs by lazy { getSharedPreferences(SakuraLinkClient.PREFS_NAME, Context.MODE_PRIVATE) }
   private val handler = Handler(Looper.getMainLooper())
+  private var trial: PinchTrial? = null
+  private var generation = 0
+  private val report = Runnable {
+    val result = trial ?: return@Runnable
+    menu(when {
+      !result.adequate() -> "Недостаточно данных датчиков. Повторите проверку"
+      result.hits > 0 -> "Срабатываний: ${result.hits}. Повторите калибровку или выберите «Только в Сакуре»"
+      else -> "За 15 секунд срабатываний не обнаружено"
+    })
+  }
   private var training: PinchCalibration? = null
   private lateinit var panel: LinearLayout
   private lateinit var instruction: TextView
@@ -36,6 +47,11 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
     menu()
   }
 
+  override fun onRestart() {
+    super.onRestart()
+    menu()
+  }
+
   override fun onStart() {
     super.onStart()
     SakuraPinchSensorService.configuring = true
@@ -43,13 +59,15 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
   }
 
   override fun onStop() {
-    if (training != null) menu("Калибровка отменена")
+    if (training != null || trial != null) menu("Проверка отменена")
+    generation++
     SakuraPinchSensorService.configuring = false
     SakuraPinchSensorService.sync(this)
     super.onStop()
   }
 
   private fun page() {
+    generation++
     val inset = (resources.displayMetrics.widthPixels * 0.13f).toInt()
     panel = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -90,6 +108,8 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
   private fun menu(note: String = "") {
     sensors?.unregisterListener(this)
     handler.removeCallbacks(timeout)
+    handler.removeCallbacks(report)
+    trial = null
     training = null
     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     page()
@@ -98,6 +118,14 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
     label(note.ifBlank { if (profile == null) "Базовый профиль" else "Личный профиль" }, 12f)
     if (!SakuraLinkClient.latestTelemetry.watchGestureEnabled) label("Жест выключен на телефоне", 12f)
     button("Калибровка", true) { prepare() }
+    button("Проверка движений") { testMovement(profile ?: PinchProfile()) }
+    button("Телефон") { phone() }
+    button("Приложения") { apps() }
+    val local = prefs.getBoolean(SakuraGestureDispatcher.ONLY_IN_APP, false)
+    button(if (local) "Только в Сакуре" else "И в других приложениях") {
+      prefs.edit().putBoolean(SakuraGestureDispatcher.ONLY_IN_APP, !local).apply()
+      menu()
+    }
     val mode = SakuraPinchSensorService.getMode(this)
     val modeText = when (mode) {
       PinchWakeMode.SCREEN -> "При активном экране"
@@ -116,20 +144,99 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
     button("Готово") { finish() }
   }
 
+  private fun apps() {
+    page()
+    label("Приложения", 15f)
+    val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    @Suppress("DEPRECATION")
+    val choices = packageManager.queryIntentActivities(query, 0)
+      .filter { it.activityInfo.exported && it.activityInfo.enabled && it.activityInfo.packageName != packageName }
+      .distinctBy { it.activityInfo.packageName to it.activityInfo.name }
+      .map { it.loadLabel(packageManager).toString() to it.activityInfo }
+      .sortedBy { it.first.lowercase() }
+    if (choices.isEmpty()) label("Нет доступных приложений", 13f)
+    for ((name, app) in choices) {
+      button(name) {
+        try {
+          startActivity(Intent(query).setClassName(app.packageName, app.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+        } catch (_: RuntimeException) {
+          menu("Не удалось открыть приложение")
+        }
+      }
+    }
+    button("Назад") { menu() }
+  }
+
+  private fun phone(note: String = "") {
+    page()
+    label("Агент телефона", 15f)
+    label(note.ifBlank { "Звук нативного агента до его перезапуска" }, 12f)
+    button("Микрофон телефона") { control("mic") }
+    button("Остановить речь") { control("stop") }
+    button("Без озвучки") { control("mute") }
+    button("Снять приглушение") { control("unmute") }
+    button("Назад") { menu() }
+  }
+
+  private fun control(action: String) {
+    if (!SakuraLinkClient.isConnected) return phone("Нет связи с телефоном")
+    val t = SakuraLinkClient.latestTelemetry
+    val mic = action == "mic"
+    if (mic && t.resolveEffectiveMic(MicRouteMode.PHONE) != "phone") {
+      return phone("Откройте Сакуру на телефоне и проверьте микрофон")
+    }
+    page()
+    val current = generation
+    label("Жду ответа телефона…", 14f)
+    Thread({
+      val ok = runCatching {
+        if (mic) {
+          val env = SakuraGestureDispatcher.buildUserContextEnvelope(t, "pinch_gesture", "phone")
+          SakuraLinkClient.sendPinchWakeWithAck("watch_menu", "phone", MicRouteMode.PHONE, env)
+        } else SakuraLinkClient.sendPhoneControl(action)
+      }.getOrDefault(false)
+      runOnUiThread {
+        if (current == generation && !isFinishing && !isDestroyed) {
+          phone(when {
+            !ok -> "Нет подтверждения. Проверьте связь и версию агента"
+            mic -> "Запрос доставлен. Проверьте микрофон на телефоне"
+            else -> "Телефон подтвердил действие"
+          })
+        }
+      }
+    }, "SakuraPhoneControl").start()
+  }
+
+  private fun startSensors(): Boolean {
+    val mgr = sensors
+    val acc = mgr?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+    val gyro = mgr?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    if (mgr == null || acc == null || gyro == null ||
+        !mgr.registerListener(this, gyro, 10_000) || !mgr.registerListener(this, acc, 10_000)) {
+      menu("Датчики недоступны")
+      return false
+    }
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    return true
+  }
+
+  private fun testMovement(profile: PinchProfile) {
+    if (!startSensors()) return
+    page()
+    trial = PinchTrial(profile)
+    label("15 секунд двигайте рукой как обычно, без щепотки. Микрофон не включится.", 13f)
+    counter = label("0", 22f)
+    button("Отмена") { menu() }
+    handler.postDelayed(report, 15_000L)
+  }
+
   private fun prepare() {
     page()
     label("Как выполнить жест", 15f)
     label("Дважды соедините большой и указательный пальцы. Между парами делайте паузу 2 секунды. Следите за счётчиком.", 13f)
     button("Начать", true) {
-      val mgr = sensors
-      val acc = mgr?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-      val gyro = mgr?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-      if (mgr == null || acc == null || gyro == null ||
-          !mgr.registerListener(this, gyro, 10_000) || !mgr.registerListener(this, acc, 10_000)) {
-        menu("Датчики недоступны")
-        return@button
-      }
-      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      if (!startSensors()) return@button
       training = PinchCalibration()
       page()
       instruction = label("Держите руку спокойно", 15f)
@@ -141,9 +248,19 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
   }
 
   override fun onSensorChanged(event: SensorEvent) {
-    val session = training ?: return
     val t = event.timestamp / 1_000_000L
+    if (android.os.SystemClock.elapsedRealtime() - t > 500L) return
     val v = event.values
+    trial?.let { test ->
+      val before = test.hits
+      when (event.sensor.type) {
+        Sensor.TYPE_GYROSCOPE -> test.gyro(v[0], v[1], v[2], t)
+        Sensor.TYPE_LINEAR_ACCELERATION -> test.accel(v[0], v[1], v[2], t)
+      }
+      if (before != test.hits) counter.text = test.hits.toString()
+      return
+    }
+    val session = training ?: return
     val before = session.stage
     val n = session.progress
     when (event.sensor.type) {

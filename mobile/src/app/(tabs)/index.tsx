@@ -431,12 +431,12 @@ export default function CoreHubScreen() {
             <Animated.View style={pttWrapStyle}>
               <Pressable
                 onPressIn={() => {
-                  pttScale.value = withSpring(0.965, { damping: 16, stiffness: 320 });
+                  pttScale.set(withSpring(0.965, { damping: 16, stiffness: 320 }));
                   haptic(true);
                   void startRecording();
                 }}
                 onPressOut={() => {
-                  pttScale.value = withSpring(1, { damping: 15, stiffness: 260 });
+                  pttScale.set(withSpring(1, { damping: 15, stiffness: 260 }));
                   void stopAndSend();
                 }}
                 disabled={!isConnected || isSending}
