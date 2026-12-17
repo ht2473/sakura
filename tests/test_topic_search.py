@@ -112,6 +112,7 @@ def test_real_local_encoder():
     if not search:
         pytest.skip("Optional model absent. Run python tools/install_dialog_model.py")
     router = seeded(search)
+    asyncio.run(router.warmup_topics())
     turn = DialogTurn()
     result = ask(router, "Есть уже оценки за экзамены?", turn=turn)
     assert result.topic == "t2" and not result.actions
@@ -221,3 +222,57 @@ def test_two_views_must_support_same_topic_regardless_of_order():
     ]:
         assert _rank(query, {"a": a, "b": b}) == expected
         assert _rank(query, {"b": b, "a": a}) == expected
+
+async def _delayed_parse(router, source, topic):
+    router.session.dialog.chat(source, "Новое ограничение бюджета", topic, DialogTurn())
+    return IntentParse(topic="t3")
+
+
+@pytest.mark.parametrize("source", ["pc", "phone"])
+def test_concurrent_update_of_same_topic_is_detected_only_on_its_source(source):
+    router = seeded(None)
+    async def parse(*args):
+        return await _delayed_parse(router, source, "t3")
+    router._parse = parse
+    result = ask(router, "Какие варианты остались?", turn=DialogTurn())
+    assert not result.actions
+    assert bool(result.reply) == (source == "pc")
+    if source == "pc":
+        assert router.session.dialog.current("pc").last == "Новое ограничение бюджета"
+
+
+def test_original_question_can_rescue_a_borderline_score():
+    np = pytest.importorskip("numpy")
+    from sakura_core.topic_search import _rank
+
+    query = np.array([[1., 0.], [1., 0.]])
+    def row(full, terms):
+        values = np.array([full, terms])
+        return np.column_stack((values, np.sqrt(1 - values ** 2)))
+    assert _rank(query, {"a": row(.82, .77), "b": row(.78, .78)}) is None
+    assert _rank(query, {"a": row(.82, .77), "b": row(.78, .75)}) == "a"
+
+def test_warmup_does_not_block_voice_or_repeat_load(monkeypatch):
+    import threading
+    search = TopicSearch()
+    started, release = threading.Event(), threading.Event()
+
+    def load():
+        started.set()
+        release.wait(5)
+        search._model = object()
+
+    loader = Mock(side_effect=load)
+    monkeypatch.setattr(search, "_load", loader)
+    async def scenario():
+        task = asyncio.create_task(search.warmup())
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            topics = [{"id": "a", "topic": "спорт"}, {"id": "b", "topic": "музыка"}]
+            assert await asyncio.wait_for(search.suggest("Как тренироваться?", topics), 1) is None
+        finally:
+            release.set()
+            await task
+        await search.warmup()
+    asyncio.run(scenario())
+    loader.assert_called_once()

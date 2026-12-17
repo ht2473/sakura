@@ -173,7 +173,45 @@ BLIND = [
 ]
 
 
-async def evaluate(cases, pipeline=False, repeat=1):
+# New topics for testing transfer after revising cross-view agreement.
+TRANSFER = [
+    ([
+        ("Хочу открыть пекарню", "Сначала найди помещение."),
+        ("Собираюсь в круиз", "Каюта забронирована на двоих."),
+        ("Занимаюсь боксом", "Тренировки проходят в клубе."),
+    ], [
+        ("Какую печь брать для булочек?", 0),
+        ("Как справиться с морской болезнью на корабле?", 1),
+        ("Какие перчатки выбрать для спарринга?", 2),
+        ("А он удобный?", "ask"),
+        ("Сколько планет в Солнечной системе?", "new"),
+    ]),
+    ([
+        ("Делаю сайт для музея", "Начни со страницы экспозиции."),
+        ("Собираюсь на рыбалку", "Выбрал озеро недалеко от дома."),
+        ("Изучаю французский", "Пока учишь базовые выражения."),
+    ], [
+        ("Как адаптировать вёрстку под смартфон?", 0),
+        ("На какую наживку клюёт карась?", 1),
+        ("Как запомнить спряжения глаголов?", 2),
+        ("Он сложный?", "ask"),
+        ("Откуда берётся северное сияние?", "new"),
+    ]),
+    ([
+        ("Делаю перестановку мебели", "Диван встанет у стены."),
+        ("Хочу научиться кататься на лыжах", "Запишись к инструктору."),
+        ("Собираю коллекцию монет", "Нужен альбом для хранения."),
+    ], [
+        ("А куда лучше поставить кресло?", 0),
+        ("Как безопасно тормозить на склоне?", 1),
+        ("Как отличить поддельный рубль?", 2),
+        ("А что с ним?", "ask"),
+        ("Что такое дифференциальное уравнение?", "new"),
+    ]),
+]
+
+
+async def evaluate(cases, pipeline=False, repeat=1, warmup=False):
     from sakura_core.dialog_context import DialogTurn
     from sakura_core.router import Router
     from sakura_core.topic_search import TopicSearch
@@ -195,6 +233,12 @@ async def evaluate(cases, pipeline=False, repeat=1):
         raise SystemExit("Run python tools/install_dialog_model.py first")
     for engine in (None, model):
         counts = {"correct": 0, "ask_instead": 0, "missed": 0, "wrong_link": 0}
+        if engine and warmup:
+            started = time.perf_counter_ns()
+            await engine.warmup()
+            if engine._disabled:
+                raise RuntimeError("The encoder was unavailable during warmup")
+            print(f"warmup ms={(time.perf_counter_ns() - started) / 1e6:.2f}")
         print("E5" if engine else "Local baseline")
         durations = []
         for topics, probes in cases * repeat:
@@ -234,18 +278,22 @@ if __name__ == "__main__":
                       WS_SECRET="offline-test-only")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pipeline", action="store_true")
+    parser.add_argument("--warmup", action="store_true")
     parser.add_argument("--repeat", type=int, default=1)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--check", action="store_true")
     group.add_argument("--holdout", action="store_true")
     group.add_argument("--blind", action="store_true")
+    group.add_argument("--transfer", action="store_true")
     group.add_argument("--all", action="store_true")
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     cases = CHECK if args.check else HOLDOUT if args.holdout else CASES
-    if args.blind:
+    if args.transfer:
+        cases = TRANSFER
+    elif args.blind:
         cases = BLIND
     elif args.all:
-        cases = CASES + CHECK + HOLDOUT + BLIND
-    asyncio.run(evaluate(cases, args.pipeline, args.repeat))
+        cases = CASES + CHECK + HOLDOUT + BLIND + TRANSFER
+    asyncio.run(evaluate(cases, args.pipeline, args.repeat, args.warmup))

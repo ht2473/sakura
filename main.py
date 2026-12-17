@@ -378,6 +378,7 @@ async def main(*, lifecycle=None, stop_event=None):
     apply_all_patches()
 
     tts_server.start()
+    spawn(get_router().warmup_topics(), name="warmup-topics")
     spawn(warmup_cache(), name="warmup-tts-cache")
 
     set_reminder_callback(await make_reminder_cb(_get_active_ws, stream_tts_to_device, send_to_master, get_current_emotion))

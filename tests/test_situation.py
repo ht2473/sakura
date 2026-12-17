@@ -226,6 +226,7 @@ def test_real_local_topic_search_despite_background_game(monkeypatch):
     if not model:
         pytest.skip("Optional E5 not installed")
     router = Router([], topic_search=model, llm_parse=AsyncMock(side_effect=LlmUnavailable("offline")))
+    asyncio.run(router.warmup_topics())
     monkeypatch.setattr(bridge, "_router", router)
     for question, reply in [
         ("Какой грузовик выбрать для болота?", "Попробуй Azov 64131."),
