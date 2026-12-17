@@ -264,10 +264,14 @@ QUIZ_PARALLEL = max(1, int(os.getenv("QUIZ_PARALLEL", "3")))
 QUIZ_TARGET_SCORE = max(0.0, min(100.0, float(os.getenv("QUIZ_TARGET_SCORE", "85"))))
 # Максимум попыток на один тест за одну кампанию (защита от бесконечных пересдач).
 QUIZ_MAX_RETRIES = max(1, int(os.getenv("QUIZ_MAX_RETRIES", "5")))
-# Двухмодельная верификация решателя (строго Gemma: 31b ↔ 26b + арбитр 31b).
+# Верификация решателя (строго Gemma: 31b независимая перепроверка + арбитр 31b;
+# 26b только в резерве — по боевым логам 26b на high-thinking давала 69% сбоев и 42с/вызов).
 QUIZ_VERIFY = os.getenv("QUIZ_VERIFY", "1").strip().lower() not in ("0", "false", "no", "")
 QUIZ_VERIFY_CHAIN = _gemma_only("QUIZ_VERIFY_CHAIN", _parse_model_chain(
-    "QUIZ_VERIFY_CHAIN", ("gemma-4-26b-a4b-it", "gemma-4-31b-it")))
+    "QUIZ_VERIFY_CHAIN", ("gemma-4-31b-it", "gemma-4-26b-a4b-it")))
+# Автопоиск в интернете (SearXNG/Parallel) для точных формулировок text/match/order и спорных вопросов.
+QUIZ_WEB_SEARCH = os.getenv("QUIZ_WEB_SEARCH", "1").strip().lower() not in ("0", "false", "no", "")
+QUIZ_SEARCH_TIMEOUT = float(os.getenv("QUIZ_SEARCH_TIMEOUT", "6.0"))
 # Лимит шагов для кампании обхода всего ЛК (0 — без лимита).
 BROWSER_CAMPAIGN_MAX_STEPS = int(os.getenv("BROWSER_CAMPAIGN_MAX_STEPS", "3000"))
 # Лимиты задачи; 0 — без лимита. Время считается без пауз (капча, квота);

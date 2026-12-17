@@ -136,8 +136,8 @@ def sync_attempt(task: bt.BrowserTask, cur_url: str) -> bool:
     task.reasoning.clear()
     task.quiz = {"attempt_key": key, "labels": {}}
     for k in ("finish_checked", "finish_action", "final_check",
-              "scrolled_bottom", "waited_next", "reloaded_url",
-              "stale_reloads", "stale_url"):
+              "scrolled_bottom", "waited_next", "waited_next_cnt", "waited_next_url",
+              "reloaded_url", "reloaded_cnt", "stale_reloads", "stale_url"):
         task.pending.pop(k, None)
     log.info("[moodle] %s: новая попытка %s (архивирована %s)", task.task_id, key, prev)
     return True
@@ -219,8 +219,11 @@ def build_retry_hint(task: bt.BrowserTask, question: dict) -> dict | None:
         return None
     conf = int(last.get("confidence", 80) or 80)
     agreed = bool(last.get("agreed", True))
-    # Уверенный консенсус обеих Gemma не трогаем (не ломаем верные ответы на пересдаче)
-    if agreed and conf >= 90:
+    kind = str(question.get("kind") or "").lower()
+    # На слепой пересдаче (при score < target) бережём только железный консенсус;
+    # спорные и точные текстовые/сопоставления с conf < 95 перепроверяем с глубоким веб-поиском.
+    safe_conf = 95 if kind in ("text", "blanks", "match", "order") else 92
+    if agreed and conf >= safe_conf:
         return None
     return {
         "prev_score": score,
@@ -422,16 +425,22 @@ def _attempt_fast_action(task: bt.BrowserTask, obs: dict, cur_url: str,
                     "note": "Прокручиваю страницу вниз в поисках кнопки перехода"}
     page_idxs = set(task.quiz.get("page_idxs") or ())
     has_failed = any(a.get("status") == "failed" for a in task.answers if a.get("index") in page_idxs)
-    if not has_failed and next_any is not None and task.pending.get("waited_next") != cur_url:
-        task.pending["waited_next"] = cur_url
-        return {"tool": "page_observe", "args": {},
-                "note": "Жду разблокировки кнопки перехода"}
+    if not has_failed and next_any is not None:
+        w_cnt = int(task.pending.get("waited_next_cnt", 0)) if task.pending.get("waited_next_url") == cur_url else 0
+        if w_cnt < 4:
+            task.pending["waited_next_url"] = cur_url
+            task.pending["waited_next_cnt"] = w_cnt + 1
+            if w_cnt in (0, 2):
+                return {"_wait": 2 if w_cnt == 0 else 3}
+            return {"tool": "page_observe", "args": {},
+                    "note": "Проверяю разблокировку кнопки перехода после паузы"}
     if not has_failed:
         prev_url = task.pending.get("reloaded_url")
         cnt = int(task.pending.get("reloaded_cnt", 0)) if prev_url == cur_url else 0
         if cnt < 2:
             task.pending["reloaded_url"] = cur_url
             task.pending["reloaded_cnt"] = cnt + 1
+            task.pending.pop("waited_next_cnt", None)
             if page_idxs:
                 task.answers = [a for a in task.answers if a.get("index") not in page_idxs]
             task.quiz.pop("url", None)
