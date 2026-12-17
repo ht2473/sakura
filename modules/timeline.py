@@ -34,13 +34,9 @@ def _atomic_write(data):
 
 
 def load_timeline() -> list:
-    if not os.path.exists(TIMELINE_FILE):
-        return []
-    try:
-        with open(TIMELINE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return []
+    from modules.mem_cache import read_collection
+    data = read_collection(TIMELINE_FILE, list)
+    return data if data is not None else []
 
 
 def save_timeline(events: list):

@@ -11,8 +11,6 @@ modules/rules.py — Постоянные правила общения.
   "когда говорю про работу — не лезь с советами" → поведение
 """
 
-import json
-import os
 from datetime import datetime
 
 from modules.fuzzy import find_trigger
@@ -53,13 +51,9 @@ _CANCEL_TRIGGERS = [
 
 
 def load_rules() -> dict:
-    if not os.path.exists(RULES_FILE):
-        return _default()
-    try:
-        with open(RULES_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return _default()
+    from modules.mem_cache import read_collection
+    data = read_collection(RULES_FILE, dict)
+    return data if data is not None else _default()
 
 
 def _default() -> dict:
