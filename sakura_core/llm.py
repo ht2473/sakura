@@ -11,6 +11,7 @@ generate() / stream_tokens().
 from __future__ import annotations
 
 import asyncio
+from sakura_core import spending
 import inspect
 import json
 import logging
@@ -196,12 +197,14 @@ def _models_to_try(model: Optional[str], chain=None, contents=None) -> tuple[str
 
 
 def _chain_path(chain, contents) -> str:
-    if _has_image(contents):
-        return "vision"
-    if chain is config.VOICE_MODEL_CHAIN:
-        return "voice"
     if chain is config.BACKGROUND_MODEL_CHAIN:
         return "background"
+    if _has_image(contents):
+        return "vision"
+    if chain is config.INTENT_MODEL_CHAIN:
+        return "intent"
+    if chain is config.VOICE_MODEL_CHAIN:
+        return "voice"
     return "chat"
 
 
@@ -234,7 +237,7 @@ async def transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/mp4") -> 
         timeout=15.0,
         safety=False,
         thinking=False,
-        chain=chain,
+        chain=chain, _route="audio",
     )
     return (raw or "").strip().strip('"\'«»')
 
@@ -428,6 +431,9 @@ def get_client(api_key: str, *, api_version: Optional[str] = None):
     if client is None:
         from google import genai
         kwargs = {"http_options": {"api_version": api_version}} if api_version else {}
+        if spending.ledger is not None:
+            # All retries must go through the metered outer loop.
+            kwargs.setdefault("http_options", {})["retry_options"] = {"attempts": 1}
         client = genai.Client(api_key=api_key, **kwargs)
         _clients[cache_key] = client
         _created += 1
@@ -605,13 +611,14 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                    response_mime_type: Optional[str] = None,
                    response_schema=None,
                    chain=None, audience: str = "master",
+                   _route: str = "",
                    _raw_out: Optional[list] = None,
                    _meta_out: Optional[dict] = None) -> str:
     """Generate with bounded retries, native client.aio transport and a single time budget."""
     eff_max_tokens = getattr(config, "CHAT_MAX_TOKENS", 2048) if max_tokens is None else max_tokens
     eff_temperature = getattr(config, "CHAT_TEMPERATURE", 0.65) if temperature is None else temperature
     models = _models_to_try(model, chain, contents)
-    chain_path = _chain_path(chain, contents)
+    chain_path = _route or _chain_path(chain, contents)
     started = time.monotonic()
     first_key = _initial_key(api_key)
     if not first_key:
@@ -649,22 +656,28 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                     response_mime_type=response_mime_type,
                     response_schema=response_schema, audience=audience,
                 )
-                aio_models = getattr(getattr(client, "aio", None), "models", None)
-                if aio_models is not None:
-                    response = await asyncio.wait_for(
-                        aio_models.generate_content(
-                            model=model_name, contents=contents, config=cfg,
-                        ),
-                        timeout=remaining,
-                    )
-                else:
-                    response = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            client.models.generate_content,
-                            model=model_name, contents=contents, config=cfg,
-                        ),
-                        timeout=remaining,
-                    )
+                async with spending.meter(model_name, chain_path, (contents, system, tools, response_schema),
+                                          eff_max_tokens) as charge:
+                    if not charge:
+                        _finish_gemma(limiter, model_name, reserved, ok=False)
+                        break
+                    aio_models = getattr(getattr(client, "aio", None), "models", None)
+                    if aio_models is not None:
+                        response = await asyncio.wait_for(
+                            aio_models.generate_content(
+                                model=model_name, contents=contents, config=cfg,
+                            ),
+                            timeout=remaining,
+                        )
+                    else:
+                        response = await asyncio.wait_for(
+                            asyncio.to_thread(
+                                client.models.generate_content,
+                                model=model_name, contents=contents, config=cfg,
+                            ),
+                            timeout=remaining,
+                        )
+                    charge.observe(response)
                 usage = getattr(response, "usage_metadata", None)
                 tokens = int(getattr(usage, "total_token_count", 0) or 0)
                 reason = _finish_reason_name(response)
@@ -852,24 +865,29 @@ async def stream_tokens(contents, *, system: str = "", model: Optional[str] = No
                 remaining = timeout - (time.monotonic() - started)
                 if remaining <= 0:
                     raise asyncio.TimeoutError()
-                async for chunk in _one_stream(client, model_name, deadline):
-                    usage = getattr(chunk, "usage_metadata", None)
-                    total = int(getattr(usage, "total_token_count", 0) or 0) if usage else 0
-                    if total > 0:
-                        stream_tokens_used = total
-                    chunk_reason = _finish_reason_name(chunk)
-                    text = getattr(chunk, "text", None)
-                    if not text:
-                        if not emitted and chunk_reason in _BLOCKED_FINISH_REASONS:
-                            raise _BlockedResponseError(f"blocked finish_reason={chunk_reason}")
-                        continue
-                    emitted = True
-                    if not key_marked:
-                        key_marked = True
-                        _mark_key_used_safe(current_key)
-                    if first_token_elapsed is None:
-                        first_token_elapsed = time.monotonic() - started
-                    yield text
+                async with spending.meter(model_name, chain_path, (contents, system), max_tokens) as charge:
+                    if not charge:
+                        _finish_gemma(limiter, model_name, reserved, ok=False)
+                        break
+                    async for chunk in _one_stream(client, model_name, deadline):
+                        charge.observe(chunk)
+                        usage = getattr(chunk, "usage_metadata", None)
+                        total = int(getattr(usage, "total_token_count", 0) or 0) if usage else 0
+                        if total > 0:
+                            stream_tokens_used = total
+                        chunk_reason = _finish_reason_name(chunk)
+                        text = getattr(chunk, "text", None)
+                        if not text:
+                            if not emitted and chunk_reason in _BLOCKED_FINISH_REASONS:
+                                raise _BlockedResponseError(f"blocked finish_reason={chunk_reason}")
+                            continue
+                        emitted = True
+                        if not key_marked:
+                            key_marked = True
+                            _mark_key_used_safe(current_key)
+                        if first_token_elapsed is None:
+                            first_token_elapsed = time.monotonic() - started
+                        yield text
                 if not emitted:
                     raise RuntimeError("empty stream")
                 _finish_gemma(limiter, model_name, reserved, ok=True, tokens=stream_tokens_used)
@@ -1059,10 +1077,15 @@ async def generate_raw(model: str, contents, *, api_key: str | None = None,
     # to_thread + wait_for оставлял поток висеть на сети — зависшие вызовы
     # (кадры Gemma) занимали пул, и очередь за ними тоже упиралась в 120 с
     # (замер решателя 02.11: p50 вызова = 120,0 с).
-    return await asyncio.wait_for(
-        client.aio.models.generate_content(
-            model=model, contents=contents, config=_t.GenerateContentConfig(**cfg)),
-        timeout=timeout)
+    async with spending.meter(model, "agent", (contents, cfg), cfg.get("max_output_tokens") or 65536) as charge:
+        if not charge:
+            raise RuntimeError("API budget unavailable")
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model=model, contents=contents, config=_t.GenerateContentConfig(**cfg)),
+            timeout=timeout)
+        charge.observe(response)
+        return response
 
 
 # ── Вызовы browser agent: квоты Gemma и 429 (S2/S3) ──────────────────────
@@ -2115,6 +2138,8 @@ async def ask_gemini(
     _t_prep = _t_ctx
     _t_llm = None
     if not key:
+        if chain is config.BACKGROUND_MODEL_CHAIN:
+            return ""
         return "Мастер, все API ключи исчерпаны на сегодня."
     turn_extra = "\n\n".join(p.strip() for p in turn_extra_parts if p and p.strip())
     contents = await asyncio.to_thread(
@@ -2210,6 +2235,10 @@ async def ask_gemini(
     )
 
     if not reply or not _strip_tone(reply).strip():
+        if chain is config.BACKGROUND_MODEL_CHAIN:
+            return ""
+        if not await spending.room("chat", 500):
+            return "Платные запросы приостановлены. Проверь бюджет API командой /budget в личном чате."
         reply = "Мастер, что-то мешает мне ответить. Попробуй ещё раз."
 
     if save_history:

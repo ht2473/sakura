@@ -77,7 +77,7 @@ def add_reminder(text: str, delay_seconds: int, reminder_type: str = "reminder")
     """Добавляет напоминание или таймер."""
     reminders = _load()
     entry = {
-        "id": int(time.time() * 1000),
+        "id": max(int(time.time() * 1000), max((r["id"] for r in reminders), default=0) + 1),
         "type": reminder_type,
         "text": text,
         "trigger_at": time.time() + delay_seconds,
@@ -172,24 +172,39 @@ def set_callback(cb):
     _reminder_callback = cb
 
 
+async def check_due():
+    """Reload after every await: a new timer may have been added during delivery."""
+    if not _reminder_callback:
+        return
+    for item in _load():
+        if item.get("fired") or max(item["trigger_at"], item.get("retry_at", 0)) > time.time():
+            continue
+        label = "Таймер" if item["type"] == "timer" else "Напоминание"
+        try:
+            result = await _reminder_callback(f"{label}: {item['text']}")
+            delivered = bool(result)
+        except Exception as exc:
+            log.warning("Reminder %s delivery failed (%s)", item["id"], type(exc).__name__)
+            delivered = False
+        latest = _load()
+        for row in latest:
+            if row["id"] != item["id"] or row.get("fired"):
+                continue
+            if delivered:
+                row["fired"] = True
+                row.pop("retry_at", None)
+                row.pop("attempts", None)
+            else:
+                row["attempts"] = row.get("attempts", 0) + 1
+                row["retry_at"] = time.time() + min(900, 10 * 2 ** min(7, row["attempts"] - 1))
+            _save(latest)
+            break
+
+
 async def check_loop(interval: int = 5):
-    """Фоновый цикл проверки напоминаний."""
     while True:
         await asyncio.sleep(interval)
-        now = time.time()
-        reminders = _load()
-        fired_any = False
-        for r in reminders:
-            if not r.get("fired") and r["trigger_at"] <= now:
-                r["fired"] = True
-                fired_any = True
-                label = "Таймер" if r["type"] == "timer" else "Напоминание"
-                msg = f"{label}: {r['text']}"
-                log.info(f"[reminders] сработало: {msg}")
-                if _reminder_callback:
-                    try:
-                        await _reminder_callback(msg)
-                    except Exception as e:
-                        log.error(f"[reminders] callback error: {e}")
-        if fired_any:
-            _save(reminders)
+        try:
+            await check_due()
+        except Exception:
+            log.exception("Reminder check failed")

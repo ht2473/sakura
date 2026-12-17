@@ -327,6 +327,10 @@ def _embed_remote(text: str, task: str) -> Optional[list[float]]:
         client = get_client(key)
         # Embedding 2 uses instructions in the input, unlike embedding-001.
         prefix = "task: search result | query: " if task == "RETRIEVAL_QUERY" else "title: none | text: "
+        from sakura_core.spending import reserve
+        charge = reserve("gemini-embedding-2", "embedding", prefix + text)
+        if not charge:
+            return None
         r = client.models.embed_content(
             model="gemini-embedding-2",
             contents=prefix + text,
@@ -335,6 +339,8 @@ def _embed_remote(text: str, task: str) -> Optional[list[float]]:
                 http_options=types.HttpOptions(timeout=2500, retry_options=types.HttpRetryOptions(attempts=1)),
             ),
         )
+        charge.observe(r)
+        charge.settle()
         mark_key_used(key)
         vec = recall.unit(r.embeddings[0].values, EMBED_DIMS)
         return vec.tolist() if vec is not None else None

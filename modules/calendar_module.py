@@ -77,6 +77,8 @@ def get_upcoming_events(hours_ahead: int = 24) -> list:
 
             result.append({
                 "summary": summary,
+                "start": start,
+                "event_id": event.get("id"),
                 "time": time_str,
                 "date": date_str,
                 "description": description[:100] if description else ""
@@ -103,24 +105,24 @@ def get_calendar_context() -> str:
     return "\n".join(lines)
 
 
-def get_urgent_event() -> dict | None:
-    events = get_upcoming_events(hours_ahead=2)
-    if not events:
-        return None
+def get_urgent_events():
+    from datetime import timezone
+    from math import ceil
 
-    now = datetime.now()
-    for e in events:
-        if e['time'] != "весь день":
-            try:
-                import pytz
-                moscow = pytz.timezone('Europe/Moscow')
-                event_time = datetime.strptime(f"{e['date']}.{now.year} {e['time']}", "%d.%m.%Y %H:%M")
-                event_time = moscow.localize(event_time)
-                now_moscow = datetime.now(moscow)
-                diff = (event_time - now_moscow).total_seconds() / 60
-                if 0 < diff <= 60:
-                    e['minutes_left'] = int(diff)
-                    return e
-            except Exception:
-                pass
-    return None
+    events = get_upcoming_events(hours_ahead=2)
+    now = datetime.now(timezone.utc)
+    for event in events:
+        start = event.get("start", "")
+        if "T" not in start:
+            continue
+        try:
+            when = datetime.fromisoformat(start.replace("Z", "+00:00"))
+            minutes = (when - now).total_seconds() / 60
+        except (ValueError, TypeError):
+            continue
+        if 0 < minutes <= 60:
+            yield dict(event, minutes_left=ceil(minutes))
+
+
+def get_urgent_event() -> dict | None:
+    return next(get_urgent_events(), None)

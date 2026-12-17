@@ -336,7 +336,6 @@ async def main(*, lifecycle=None, stop_event=None):
     from modules.vps_monitor import start_monitor
     from modules.mem_cache import apply_all_patches
     from modules.tts_server import stream_tts_to_device, warmup_cache
-    from modules.relationship import check_milestone
     from modules.intimacy_mode import reset_reflection_flag
     from modules.reminders import set_callback as set_reminder_callback, check_loop as reminder_check_loop
     from modules.discord_bot import bot as discord_bot, start_bot as discord_start_bot
@@ -368,6 +367,8 @@ async def main(*, lifecycle=None, stop_event=None):
     from sakura_core.bridge import get_router
     get_router()  # Load handlers and validate reachability before starting services.
     validate_secret_on_startup()
+    from sakura_core import spending
+    await asyncio.to_thread(spending.configure)
     await asyncio.to_thread(ensure_ready)
     spawn(ensure_narrative(), name="ensure-narrative")
     spawn(init_japanese_vocab(), name="init-japanese-vocab")
@@ -375,15 +376,6 @@ async def main(*, lifecycle=None, stop_event=None):
     spawn(load_library(), name="load-steam-library")
     await start_monitor()
     apply_all_patches()
-
-    milestone = await asyncio.to_thread(check_milestone)
-    if milestone:
-        async def _send_milestone():
-            await asyncio.sleep(30)
-            reply = await ask_gemini(milestone["prompt"], save_history=False)
-            if reply:
-                await send_to_master(reply)
-        spawn(_send_milestone(), name="send-milestone")
 
     tts_server.start()
     spawn(warmup_cache(), name="warmup-tts-cache")

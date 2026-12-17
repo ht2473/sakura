@@ -139,7 +139,7 @@ def load_state() -> dict:
     if not os.path.exists(PROACTIVE_FILE):
         return _default_state()
     try:
-        with open(PROACTIVE_FILE, "r") as f:
+        with open(PROACTIVE_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return _default_state()
@@ -253,7 +253,6 @@ def _topic_on_cooldown(state: dict, topic: str) -> bool:
 def can_send_message(is_critical: bool = False, topic: str = "") -> bool:
     state = load_state()
     state = _reset_if_new_day(state)
-    save_state(state)
 
     now    = datetime.now()
     hour   = now.hour
@@ -300,8 +299,14 @@ def can_send_message(is_critical: bool = False, topic: str = "") -> bool:
     return True
 
 
-def mark_sent(topic: str = "", text: str = ""):
-    state = load_state()
+def mark_sent(topic: str = "", text: str = "", *, receipt="", monitor=None):
+    state = _reset_if_new_day(load_state())
+    if receipt:
+        receipts = state.setdefault("receipts", {})
+        receipts[receipt] = datetime.now().timestamp()
+        state["receipts"] = dict(list(receipts.items())[-256:])
+    if monitor is not None:
+        state["monitor_state"] = monitor
     now   = datetime.now()
 
     state["last_message"]   = str(now)
@@ -335,7 +340,7 @@ def mark_work_event(event: str):
     save_state(state)
 
 
-def get_fact_trigger(devices: dict) -> tuple:
+def get_fact_trigger(devices: dict, *, pending=None) -> tuple:
     """Закрытый список фактических поводов проактива. → (topic, is_critical, текст).
 
     Никакой генерации и поиска — только готовый факт из таблицы поводов.
@@ -345,6 +350,14 @@ def get_fact_trigger(devices: dict) -> tuple:
     now   = datetime.now()
     state = load_state()
     ms    = state.setdefault("monitor_state", {})
+
+    def stage():
+        # Legacy callers consume immediately. The delivery loop commits only on ACK.
+        if pending is None:
+            save_state(state)
+        else:
+            pending.update(ms)
+
 
     # ── Сервер: диск / память / нагрузка (vps_monitor) ──
     try:
@@ -357,7 +370,7 @@ def get_fact_trigger(devices: dict) -> tuple:
     if disk > 90:
         if ms.get("disk_sent") != round(disk):
             ms["disk_sent"] = round(disk)
-            save_state(state)
+            stage()
             return "monitor_disk", True, f"Диск сервера заполнен на {disk:.0f}%."
     elif ms.pop("disk_sent", None) is not None:
         save_state(state)
@@ -371,7 +384,7 @@ def get_fact_trigger(devices: dict) -> tuple:
         elif now - datetime.fromisoformat(since) >= timedelta(minutes=10):
             if ms.get("mem_sent") != round(ram):
                 ms["mem_sent"] = round(ram)
-                save_state(state)
+                stage()
                 return "monitor_mem", True, f"Память сервера: {ram:.0f}%."
     else:
         had = ms.pop("mem_high_since", None) is not None
@@ -389,7 +402,7 @@ def get_fact_trigger(devices: dict) -> tuple:
         elif now - datetime.fromisoformat(since) >= timedelta(minutes=10):
             if ms.get("load_sent") != round(load1, 1):
                 ms["load_sent"] = round(load1, 1)
-                save_state(state)
+                stage()
                 return "monitor_load", True, f"Нагрузка на сервер высокая: {load1:.1f}."
     else:
         had = ms.pop("load_high_since", None) is not None
@@ -420,7 +433,7 @@ def get_fact_trigger(devices: dict) -> tuple:
                 continue
             notified[dev_id] = True
             dev_dirty = True
-            save_state(state)
+            stage()
             return "monitor_device", True, f"Устройство {dev_id} недоступно с {hhmm}."
         elif notified.pop(dev_id, None) is not None:
             dev_dirty = True
@@ -436,9 +449,10 @@ def get_fact_trigger(devices: dict) -> tuple:
     if sess and sess.get("minutes", 0) >= 180:
         if ms.get("long_session_game") != sess.get("name"):
             ms["long_session_game"] = sess.get("name")
-            save_state(state)
             if random.random() < 0.5:
+                stage()
                 return "long_session", False, f"В игре {sess['name']} три часа."
+            save_state(state)
     elif sess is None and ms.pop("long_session_game", None) is not None:
         save_state(state)
 

@@ -22,7 +22,7 @@ def save_tasks(tasks: list):
 def add_task(text: str, due_date: str = None, due_time: str = None):
     tasks = load_tasks()
     task = {
-        "id": int(datetime.now().timestamp()),
+        "id": max(int(datetime.now().timestamp()), max((int(t["id"]) for t in tasks), default=0) + 1),
         "text": text,
         "due_date": due_date,
         "due_time": due_time,

@@ -12,6 +12,7 @@ modules/tts_server.py — TTS с быстрым первым звуком.
 """
 
 import asyncio
+from sakura_core import spending
 import base64
 import contextlib
 import json
@@ -604,7 +605,7 @@ async def preconnect(ttl: float = PRECONNECT_TTL) -> bool:
     global _preconnect_task, _preconnect_ready, _preconnect_release
     if voice_turns.is_silent():
         return False        # speak:false — Live-сессия не нужна
-    if not _get_tts_key():
+    if not _get_tts_key() or not await spending.room("tts", 4500):
         return False
     if _standby_ready is not None and not _standby_ready.claimed.is_set():
         return True
@@ -652,7 +653,7 @@ async def _warm_standby_loop(ttl: float = WARM_STANDBY_TTL_S) -> None:
     """
     global _standby_ready
     while not _standby_stop:
-        if voice_turns.is_silent():
+        if voice_turns.is_silent() or not await spending.room("tts", 4500):
             await asyncio.sleep(5.0)
             continue
         keys = _tts_keys_to_try()
@@ -862,18 +863,22 @@ async def _synthesize(text: str, emotion: str = "спокойная", voice: str
             for m_idx, model in enumerate(models):
                 packets: list[bytes] = []
                 try:
-                    async with _open_session(client, voice, tone, model_override=model) as (session, used_model):
-                        await session.send_client_content(
-                            turns=types.Content(role="user", parts=[types.Part(text=_user_text(clean_text, used_model, tone))]),
-                            turn_complete=True,
-                        )
-                        async with asyncio.timeout(SESSION_TIMEOUT):
-                            async for response in session.receive():
-                                if response.data:
-                                    packets.append(response.data)
-                                if (response.server_content
-                                        and response.server_content.turn_complete):
-                                    break
+                    async with _voice_charge(model, clean_text, tone) as charge:
+                        if not charge:
+                            return []
+                        async with _open_session(client, voice, tone, model_override=model) as (session, used_model):
+                            await session.send_client_content(
+                                turns=types.Content(role="user", parts=[types.Part(text=_user_text(clean_text, used_model, tone))]),
+                                turn_complete=True,
+                            )
+                            async with asyncio.timeout(SESSION_TIMEOUT):
+                                async for response in session.receive():
+                                    charge.observe(response)
+                                    if response.data:
+                                        packets.append(response.data)
+                                    if (response.server_content
+                                            and response.server_content.turn_complete):
+                                        break
                     if packets:
                         _mark_tts_key_used(key)
                         log.info(f"[TTS] синтез (буфер, {model}) за {time.monotonic()-t0:.1f}с | {len(packets)} пакетов")
@@ -923,36 +928,40 @@ async def _synthesize_stream(text: str, websocket, device_id: str, t0: float, em
                 sent = 0
                 first = True
                 try:
-                    async with _open_session(client, tone=tone, model_override=model) as (session, used_model):
-                        await session.send_client_content(
-                            turns=types.Content(
-                                role="user",
-                                parts=[types.Part(text=_user_text(clean_text, used_model, tone))]
-                            ),
-                            turn_complete=True,
-                        )
-                        async with asyncio.timeout(SESSION_TIMEOUT):
-                            async for response in session.receive():
-                                if response.data:
-                                    if first:
-                                        log.info(f"[TTS] первый звук за {time.monotonic()-t0:.1f}с")
-                                        first = False
-                                    if voice_turns.is_cancelled():
-                                        return sent > 0
-                                    try:
-                                        await websocket.send(json.dumps(voice_turns.tag({
-                                            "type":        "tts_chunk",
-                                            "device_id":   device_id,
-                                            "audio":       base64.b64encode(response.data).decode(),
-                                            "sample_rate": TTS_SAMPLE_RATE,
-                                        })))
-                                        sent += 1
-                                    except Exception as e:
-                                        log.error(f"[TTS] Отправка: {e}")
-                                        return sent > 0
-                                if (response.server_content
-                                        and response.server_content.turn_complete):
-                                    break
+                    async with _voice_charge(model, clean_text, tone) as charge:
+                        if not charge:
+                            return False
+                        async with _open_session(client, tone=tone, model_override=model) as (session, used_model):
+                            await session.send_client_content(
+                                turns=types.Content(
+                                    role="user",
+                                    parts=[types.Part(text=_user_text(clean_text, used_model, tone))]
+                                ),
+                                turn_complete=True,
+                            )
+                            async with asyncio.timeout(SESSION_TIMEOUT):
+                                async for response in session.receive():
+                                    charge.observe(response)
+                                    if response.data:
+                                        if first:
+                                            log.info(f"[TTS] первый звук за {time.monotonic()-t0:.1f}с")
+                                            first = False
+                                        if voice_turns.is_cancelled():
+                                            return sent > 0
+                                        try:
+                                            await websocket.send(json.dumps(voice_turns.tag({
+                                                "type":        "tts_chunk",
+                                                "device_id":   device_id,
+                                                "audio":       base64.b64encode(response.data).decode(),
+                                                "sample_rate": TTS_SAMPLE_RATE,
+                                            })))
+                                            sent += 1
+                                        except Exception as e:
+                                            log.error(f"[TTS] Отправка: {e}")
+                                            return sent > 0
+                                    if (response.server_content
+                                            and response.server_content.turn_complete):
+                                        break
                     if sent > 0:
                         _mark_tts_key_used(key)
                         log.info(f"[TTS] синтез+отправка ({model}) за {time.monotonic()-s0:.1f}с | {sent} пакетов")
@@ -1029,28 +1038,43 @@ async def _claim_preconnected(grace: float = PRECONNECT_GRACE):
     return p
 
 
+class _VoiceBudgetHold(Exception):
+    """A local spending limit is not a model outage."""
+
+
+def _voice_charge(model, text, tone, mode="speech", route="tts"):
+    return spending.meter(model, route, (text, _system_instruction(model, tone, performance_mode=mode)),
+                          25 * max(15, 5 + len(text) // 6))
+
+
 async def _pump_session(session, text: str, emotion: str, on_packet,
                         model: str | None = None, tone: str | None = None,
-                        performance_mode: str = "speech") -> int:
+                        performance_mode: str = "speech", charge=None) -> int:
     """Отправить текст в Live-сессию и выкачать аудио-пакеты.
 
     Реплика одна, turn_complete=True один раз: повторная отправка в той же
     сессии прерывает генерацию (3.8 Live)."""
     sent = 0
-    await session.send_client_content(
-        turns=types.Content(
-            role="user",
-            parts=[types.Part(text=_user_text(text, model, tone, performance_mode=performance_mode))]
-        ),
-        turn_complete=True,
-    )
-    async for response in session.receive():
-        if response.data:
-            await on_packet(response.data)
-            sent += 1
-        if (response.server_content
-                and response.server_content.turn_complete):
-            break
+    billing = (contextlib.nullcontext(charge) if charge is not None
+               else _voice_charge(model or TTS_MODEL, text, tone, performance_mode))
+    async with billing as charge:
+        if not charge:
+            raise _VoiceBudgetHold()
+        await session.send_client_content(
+            turns=types.Content(
+                role="user",
+                parts=[types.Part(text=_user_text(text, model, tone, performance_mode=performance_mode))]
+            ),
+            turn_complete=True,
+        )
+        async for response in session.receive():
+            charge.observe(response)
+            if response.data:
+                await on_packet(response.data)
+                sent += 1
+            if (response.server_content
+                    and response.server_content.turn_complete):
+                break
     return sent
 
 
@@ -1091,12 +1115,16 @@ async def _live_synthesize(text: str, emotion: str, on_packet,
                     sent += 1
 
                 try:
-                    async with asyncio.timeout(timeout):
-                        async with _open_session(client, tone=tone, performance_mode=mode,
-                                                 model_override=model) as (session, used_model):
-                            log.info(f"{tag}коннект ({used_model}) за {time.monotonic()-s0:.1f}с | таймаут: {timeout}с | mode={mode} tone={tone}")
-                            await _pump_session(session, clean_text, emotion, _counted,
-                                                model=used_model, tone=tone, performance_mode=mode)
+                    route = "background_tts" if label == "кэш" else "tts"
+                    async with _voice_charge(model, clean_text, tone, mode, route) as charge:
+                        if not charge:
+                            return 0
+                        async with asyncio.timeout(timeout):
+                            async with _open_session(client, tone=tone, performance_mode=mode,
+                                                     model_override=model) as (session, used_model):
+                                log.info(f"{tag}коннект ({used_model}) за {time.monotonic()-s0:.1f}с | таймаут: {timeout}с | mode={mode} tone={tone}")
+                                await _pump_session(session, clean_text, emotion, _counted,
+                                                    model=used_model, tone=tone, performance_mode=mode, charge=charge)
                     if sent > 0:
                         _mark_tts_key_used(key)
                         log.info(f"{tag}синтез ({model}) за {time.monotonic()-s0:.1f}с | {sent} пакетов")
@@ -1105,6 +1133,8 @@ async def _live_synthesize(text: str, emotion: str, on_packet,
                     if m_idx + 1 < len(models):
                         log.warning(f"{tag}модель {model} вернула 0 аудио-пакетов — откат на {models[m_idx + 1]}")
                         continue
+                except _VoiceBudgetHold:
+                    return 0
                 except Exception as e:
                     last_err = e
                     if sent > 0:
@@ -1185,6 +1215,8 @@ async def _live_synthesize_preferred(text: str, emotion: str, on_packet,
                 _mark_tts_key_used(p.key)
             log.info(f"{tag}синтез за {time.monotonic()-s0:.1f}с | {sent} пакетов "
                      f"(без коннекта)")
+    except _VoiceBudgetHold:
+        return 0
     except Exception as e:
         _drop_client(p.key)
         if sent == 0:

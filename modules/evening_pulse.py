@@ -191,9 +191,6 @@ def check_pc_health(system_info: dict) -> Optional[dict]:
         except Exception:
             pass
 
-    state["last_health_alert"] = str(datetime.now())
-    _save(state)
-
     issues_text = ", ".join(issues)
     tone = "озабоченно, но коротко" if severity == "warn" else "настойчиво"
 
@@ -205,3 +202,9 @@ def check_pc_health(system_info: dict) -> Optional[dict]:
     )
 
     return {"severity": severity, "issues": issues, "prompt": prompt}
+
+
+def mark_health_alert():
+    state = _load()
+    state["last_health_alert"] = str(datetime.now())
+    _save(state)

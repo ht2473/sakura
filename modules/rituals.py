@@ -67,14 +67,14 @@ def should_greet_device(device_id: str) -> bool:
     today = str(date.today())
     last  = state.get("first_connect_today")
 
-    if last == today:
-        return False  # уже поприветствовали сегодня
+    return last != today
 
-    # Запоминаем
-    state["first_connect_today"]  = today
+
+def mark_greeted():
+    state = _load()
+    state["first_connect_today"]  = str(date.today())
     state["last_device_connect"]  = str(datetime.now())
     _save(state)
-    return True
 
 
 def get_greeting_prompt() -> str:

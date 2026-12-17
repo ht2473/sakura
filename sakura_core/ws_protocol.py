@@ -16,7 +16,9 @@ import re
 import time as _time
 
 import modules.state as st
-from config import MASTER_ID, VOICE_MODEL_CHAIN
+from config import MASTER_ID, VOICE_MODEL_CHAIN, BACKGROUND_MODEL_CHAIN
+from sakura_core.proactive import optional_allowed, available, one_at_a_time
+from modules.proactive import mark_sent
 from sakura_core import voice_turns
 from sakura_core.tasks import spawn
 from modules.tts_server import stream_tts_to_device
@@ -28,12 +30,12 @@ from modules.integrations import (
     should_comment_music, get_current_music_from_window,
     make_music_comment_prompt, mark_music_commented,
 )
-from modules.evening_pulse import check_pc_health
+from modules.evening_pulse import check_pc_health, mark_health_alert
 from modules.presence_sync import update as ps_update, check_device_transfer, broadcast_transfer
 from modules.notification_tracker import add_notification
 from modules.music_memory import track_play, like_artist, dislike_artist, generate_taste_comment
 from modules.game_detector import detect_game_event, make_event_prompt
-from modules.rituals import should_greet_device, get_greeting_prompt
+from modules.rituals import should_greet_device, get_greeting_prompt, mark_greeted
 from modules.briefing import should_brief, run_briefing
 from modules.ws_auth import is_master_device
 from memory.db import get_memory_context as db_get_memory_context
@@ -111,14 +113,6 @@ async def handle_register(websocket, data, ctx) -> None:
         except Exception:
             pass
 
-    if is_master_device(device_id) and should_greet_device(device_id):
-        greeting = await ask_gemini(
-            get_greeting_prompt(), save_history=False, chain=VOICE_MODEL_CHAIN,
-            search=False,
-        )
-        if greeting:
-            await bot.send_message(MASTER_ID, greeting)
-
     try:
         if is_master_device(device_id) and await asyncio.to_thread(should_brief):
             from functools import partial
@@ -127,6 +121,9 @@ async def handle_register(websocket, data, ctx) -> None:
                 partial(stream_tts_to_device, reply_kind="proactive"),
                 telegram_bot=bot, master_id=MASTER_ID,
             ), name="device-briefing")
+        elif is_master_device(device_id) and should_greet_device(device_id):
+            spawn(_optional_message(ctx, "greeting", get_greeting_prompt, mark_greeted),
+                  name="device-greeting")
     except Exception as e:
         log.debug(f"briefing: {e}")
 
@@ -168,9 +165,7 @@ async def handle_bye(websocket, data, ctx) -> None:
 # ── ping ───────────────────────────────────────────────────────────
 
 async def handle_ping(websocket, data, ctx) -> None:
-    ask_gemini = ctx["ask_gemini"]
     bot = ctx["bot"]
-
     device_id = data.get("device_id")
     bind_device_socket(device_id, websocket)
     from sakura_core import proto_devices
@@ -222,15 +217,10 @@ async def handle_ping(websocket, data, ctx) -> None:
        _t_music.monotonic() - st._last_command_ts > 30:
         track = get_current_music_from_window(active_win)
         if track:
-            mem = await asyncio.to_thread(db_get_memory_context)
-            prompt = make_music_comment_prompt(track, mem[:200])
-            reply = await ask_gemini(
-                prompt, save_history=False, chain=VOICE_MODEL_CHAIN,
-                search=False,
-            )
-            if reply:
-                await bot.send_message(MASTER_ID, reply)
-                mark_music_commented()
+            def music_prompt():
+                return make_music_comment_prompt(track, db_get_memory_context()[:200])
+            spawn(_optional_message(ctx, "music", music_prompt, mark_music_commented),
+                  name="music-comment")
 
     await asyncio.to_thread(ps_update, device_id, data)
     await announce_presence_transfer()
@@ -238,13 +228,23 @@ async def handle_ping(websocket, data, ctx) -> None:
     sys_info = data.get("system_info", {})
     if sys_info:
         alert = await asyncio.to_thread(check_pc_health, sys_info)
-        if alert:
-            reply_pc = await ask_gemini(
-                alert["prompt"], save_history=False, chain=VOICE_MODEL_CHAIN,
-                search=False,
-            )
-            if reply_pc:
-                await bot.send_message(MASTER_ID, reply_pc)
+        if alert and await available():
+            text = f"{device_id}: " + ", ".join(alert["issues"]) + "."
+            if await bot.send_message(MASTER_ID, text):
+                await asyncio.to_thread(mark_health_alert)
+
+
+@one_at_a_time
+async def _optional_message(ctx, topic, make_prompt, finish):
+    # Never stall a heartbeat or a device handshake on remote generation.
+    if not await optional_allowed(topic):
+        return
+    prompt = await asyncio.to_thread(make_prompt)
+    reply = await ctx["ask_gemini"](prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
+                                    search=False)
+    if reply and await optional_allowed(topic) and await ctx["bot"].send_message(MASTER_ID, reply):
+        await asyncio.to_thread(mark_sent, topic, text=reply)
+        await asyncio.to_thread(finish)
 
 
 # ── apps_list ──────────────────────────────────────────────────────────
@@ -327,12 +327,11 @@ async def handle_notification(websocket, data, ctx) -> None:
 # ── игры с ПК (desktop/core/game_director.py) ─────────────────────────
 
 async def _say_game(prompt: str, dev: str, ctx) -> None:
-    from config import BACKGROUND_MODEL_CHAIN
     ws_dev = st.connected_devices.get(dev)
     if ws_dev is None:
         return
     try:
-        reply = await ctx["ask_gemini"](prompt, save_history=False, chain=VOICE_MODEL_CHAIN or BACKGROUND_MODEL_CHAIN,
+        reply = await ctx["ask_gemini"](prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
                                         search=False)
     except Exception as e:
         log.debug(f"[game] реплика: {type(e).__name__}: {e}")
@@ -739,7 +738,7 @@ async def _handle_command_result(websocket, data, ctx) -> None:
                 if event:
                     ev_reply = await ask_gemini(
                         make_event_prompt(event), save_history=False,
-                        chain=VOICE_MODEL_CHAIN, search=False,
+                        chain=BACKGROUND_MODEL_CHAIN, search=False,
                     )
                     if ev_reply:
                         ws_ev = st.connected_devices.get(dev_name)

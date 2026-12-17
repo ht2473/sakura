@@ -11,12 +11,19 @@ async def make_reminder_cb(_get_active_ws, stream_tts_to_device, send_to_master,
                             get_current_emotion):
     """Reminder callback factory."""
     async def _reminder_cb(msg):
-        ws, dev = _get_active_ws()
-        if ws:
-            await stream_tts_to_device(msg, ws, dev or "laptop",
-                                       literal=True, emotion=get_current_emotion(),
-                                       reply_kind="proactive")
-        await send_to_master(msg)
+        # Telegram is the durable destination. Optional voice cannot veto its receipt.
+        receipt = await send_to_master(msg)
+        if not receipt:
+            return False
+        try:
+            ws, dev = _get_active_ws()
+            if ws:
+                await stream_tts_to_device(msg, ws, dev or "laptop",
+                                           literal=True, emotion=get_current_emotion(),
+                                           reply_kind="proactive")
+        except Exception as exc:
+            log.warning("Reminder audio unavailable (%s)", type(exc).__name__)
+        return True
     return _reminder_cb
 
 
@@ -48,8 +55,9 @@ async def make_achievement_cb(MASTER_ID, send_telegram_text, mark_sent):
     async def _achievement_cb(game_name, ach):
         ach_name = ach.get("name") or ach.get("apiname") or "достижение"
         text = f"Выбито достижение: {ach_name} ({game_name})."
-        await send_telegram_text(MASTER_ID, text)
+        if not await send_telegram_text(MASTER_ID, text):
+            return
+        mark_sent(topic="achievement", text=text)
         from sakura_core.voice_turns import broadcast_reply
         await broadcast_reply(text, "proactive")
-        mark_sent(topic="achievement", text=text)
     return _achievement_cb
