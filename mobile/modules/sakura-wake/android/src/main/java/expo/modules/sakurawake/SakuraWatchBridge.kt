@@ -20,8 +20,7 @@ import java.util.concurrent.TimeUnit
  */
 object SakuraWatchBridge {
   private const val TAG = "SakuraWatch"
-  private const val PREFS_NAME = "sakura_watch_bridge"
-  private const val KEY_LAST_TELEMETRY = "last_telemetry_json"
+  @Volatile private var lastTelemetry: String? = null
   private const val JS_ACK_DEADLINE_MS = 500L
 
   private val fallbackScheduler = Executors.newSingleThreadScheduledExecutor { r ->
@@ -31,6 +30,14 @@ object SakuraWatchBridge {
 
   @Volatile
   var jsForegroundActive: Boolean = false
+    set(value) {
+      field = value
+      if (!value) jsMicReady = false
+    }
+
+  @Volatile
+  var jsMicReady: Boolean = false
+    private set
 
   @Volatile
   var requestListener: ((String) -> Unit)? = null
@@ -38,9 +45,8 @@ object SakuraWatchBridge {
   @Volatile
   var telemetryListener: ((String) -> Unit)? = null
 
-  fun getCachedTelemetry(context: Context): String? =
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .getString(KEY_LAST_TELEMETRY, null)
+  // Session-specific presence and active window must never survive a process restart.
+  fun getCachedTelemetry(): String? = lastTelemetry
 
   fun ackFromJs(reqId: String): Boolean {
     // Removing the entry transfers ownership. A late JS callback must yield to native.
@@ -67,7 +73,7 @@ object SakuraWatchBridge {
         try {
           val obj = JSONObject(json)
           if (obj.optString("type") == "sync" || obj.optString("kind") == "sync") {
-            val cached = getCachedTelemetry(appCtx)
+            val cached = getCachedTelemetry()
             if (!cached.isNullOrBlank()) sendTelemetry(appCtx, cached)
           }
         } catch (_: Exception) {}
@@ -112,15 +118,16 @@ object SakuraWatchBridge {
     telemetryListener?.invoke(json)
   }
 
-  fun sendTelemetry(context: Context, json: String): Boolean {
-    val payload = JSONObject(json)
-    val serialized = payload.toString()
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .edit()
-      .putString(KEY_LAST_TELEMETRY, serialized)
-      .apply()
+  fun sendJsTelemetry(context: Context, json: String): Boolean {
+    jsMicReady = jsForegroundActive && JSONObject(json).optBoolean("phoneMicReady", false)
+    // In the background the native socket owns the current device list.
+    if (!jsForegroundActive && SakuraNativeTransport.isRegistered) return false
+    return sendTelemetry(context, json)
+  }
 
-    val sent = SakuraLinkServer.sendTelemetryJson(serialized)
+  fun sendTelemetry(context: Context, json: String): Boolean {
+    lastTelemetry = json
+    val sent = SakuraLinkServer.sendTelemetryJson(context, json)
     if (sent) {
       Log.d("SakuraLink", "Sent clan telemetry snapshot over Bluetooth RFCOMM")
     }

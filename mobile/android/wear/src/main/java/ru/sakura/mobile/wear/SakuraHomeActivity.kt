@@ -55,6 +55,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   private var coreState: CoreState = CoreState.IDLE
   private var micRouteMode: MicRouteMode = MicRouteMode.AUTO
+  private var remoteWakeId: String? = null
   private var activeMicTarget: String? = null
   private var replyText: String = ""
   private var isSystemAmbient = false
@@ -325,7 +326,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       return
     }
 
-    // 4. Idle / Waiting / Alert -> 0ms transition to LISTENING & route mic by Smart Presence
+    // Remote capture has two phases: the phone receives the request, then the selected device confirms.
     SakuraGestureDispatcher.vibrateShort(this, 35L)
     val myTurn = ++turnSeq
     val telemetry = SakuraLinkClient.latestTelemetry
@@ -339,8 +340,9 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     listeningTimeoutJob?.cancel()
     replyDismissJob?.cancel()
     replyText = ""
+    val routeMode = micRouteMode
     activeMicTarget = effectiveMic
-    setCoreState(CoreState.LISTENING)
+    setCoreState(if (effectiveMic == "watch") CoreState.LISTENING else CoreState.THINKING)
 
     when (effectiveMic) {
       "pc", "phone" -> {
@@ -350,15 +352,16 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
           preferredReplyDevice = effectiveMic
         )
         val reqId = SakuraLinkClient.nextRequestId("pinch")
+        remoteWakeId = reqId
         lifecycleScope.launch {
           val acked = withContext(Dispatchers.IO) {
-            SakuraLinkClient.sendPinchWakeWithAck("watch_pinch", effectiveMic, env, reqId, 3_500L)
+            SakuraLinkClient.sendPinchWakeWithAck("watch_pinch", effectiveMic, routeMode, env, reqId, 3_500L)
           }
           if (turnSeq != myTurn) return@launch
           if (!acked) {
-            if (coreState == CoreState.LISTENING) showErrorFeedback("Нет подтверждения от телефона")
-          } else if (coreState == CoreState.LISTENING) {
-            scheduleListeningSafetyTimeout(14_000L, "VPS не ответил")
+            if (remoteWakeId == reqId && coreState == CoreState.THINKING) showErrorFeedback("Нет подтверждения от телефона")
+          } else if (remoteWakeId == reqId && coreState == CoreState.THINKING) {
+            scheduleListeningSafetyTimeout(8_000L, "Нет подтверждения микрофона")
           }
         }
       }
@@ -487,7 +490,8 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   private fun setCoreState(next: CoreState) {
     coreState = next
-    if (next != CoreState.LISTENING) {
+    if (next != CoreState.LISTENING && next != CoreState.THINKING) {
+      remoteWakeId = null
       activeMicTarget = null
     }
     if (next != CoreState.IDLE && next != CoreState.WAITING) {
@@ -615,6 +619,8 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       listeningTimeoutJob?.cancel()
       wakeFromSoftAod()
       replyText = text
+      remoteWakeId = null
+      activeMicTarget = null
       coreState = CoreState.SPEAKING
       renderState()
       scheduleReplyDismiss(10_000L)
@@ -627,8 +633,18 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     }
   }
 
+  override fun onAckReceived(reqId: String?, status: String) {
+    if (status != "listening" || reqId == null) return
+    runOnUiThread {
+      if (remoteWakeId != reqId || coreState != CoreState.THINKING) return@runOnUiThread
+      setCoreState(CoreState.LISTENING)
+      scheduleListeningSafetyTimeout(14_000L, "VPS не ответил")
+    }
+  }
+
   override fun onErrorReceived(reqId: String?, message: String) {
     runOnUiThread {
+      if (reqId?.startsWith("pinch_") == true && reqId != remoteWakeId) return@runOnUiThread
       showErrorFeedback(message)
     }
   }

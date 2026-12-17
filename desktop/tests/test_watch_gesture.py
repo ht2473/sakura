@@ -70,6 +70,16 @@ def test_watch_gesture_ignored_when_disabled():
     assert agent._ws.sent[-1]["status"] == "noop"
 
 
+def test_watch_gesture_never_claims_an_unavailable_microphone():
+    for enabled, ready in [(True, False), (False, True)]:
+        agent = _make_agent(mic_enabled=enabled)
+        agent.hearing.stream_ready = ready
+        asyncio.run(agent._run_command("voice.listen_now", "watch_mic_1", "watch_gesture", confirmed=True))
+        assert agent._ws.sent[-1]["status"] == "failed"
+        assert agent._ws.sent[-1]["id"] == "watch_mic_1"
+        assert not agent.states and not agent.hearing.followup_calls and not agent.player.interrupted
+
+
 def test_service_settings_include_independent_wake_and_gesture_toggles():
     assert "wake_word_enabled" in DEFAULT_SETTINGS
     assert "watch_gesture_enabled" in DEFAULT_SETTINGS

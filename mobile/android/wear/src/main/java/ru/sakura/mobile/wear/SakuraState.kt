@@ -45,6 +45,7 @@ data class ClanTelemetry(
   val mostechCpu: Int? = null,
   val phoneOnline: Boolean = false,
   val phoneMicReady: Boolean = true,
+  val phoneRoute: MicRouteMode = MicRouteMode.AUTO,
   val phoneBattery: Int? = null,
   val headphonesConnected: Boolean = false,
   val watchBattery: Int? = null,
@@ -69,7 +70,7 @@ data class ClanTelemetry(
   fun resolveEffectiveMic(
     mode: MicRouteMode,
     nowElapsedMs: Long = SystemClock.elapsedRealtime()
-  ): String = when (mode) {
+  ): String = when (if (mode == MicRouteMode.AUTO) phoneRoute else mode) {
     MicRouteMode.WATCH -> "watch"
     MicRouteMode.PC -> if (btConnected && pcOnline) "pc" else "watch"
     MicRouteMode.PHONE -> if (btConnected && phoneOnline && phoneMicReady) "phone" else "watch"
