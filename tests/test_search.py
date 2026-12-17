@@ -324,3 +324,43 @@ def test_searxng_queries_in_parallel_and_merged(monkeypatch):
     out = run(providers.searxng(["a", "b"], base_url="http://127.0.0.1:8888/"))
     assert asked == [("http://127.0.0.1:8888/search", "a", "json"), ("http://127.0.0.1:8888/search", "b", "json")]
     assert [o["url"] for o in out] == ["https://site/a", "https://site/b", "https://site/common"]
+
+@pytest.mark.parametrize("change", [
+    {"hint": "другое уточнение"}, {"dialogue": "новая тема"}, {"screen": "изменился экран"},
+    {"fast": True}, {"channel": "background"}, {"channel": "tg"},
+])
+def test_cached_followup_is_scoped_to_planner_inputs(monkeypatch, change):
+    calls = wire(monkeypatch, results=[SCRAP], plan_answer='{"entity":"Scrap Mechanic","queries":["q"]}',
+                 judge_answer="[1]")
+    request = dict(subject="Scrap Mechanic", channel="voice")
+    assert run(pipeline.run("Как найти?", **request)).ok
+    calls["queries"] = None
+    run(pipeline.run("Как найти?", **{**request, **change}))
+    assert calls["queries"] is not None
+
+
+def test_cache_is_bounded_and_cannot_be_modified_by_consumer(monkeypatch):
+    monkeypatch.setattr(pipeline, "CACHE_LIMIT", 2)
+    wire(monkeypatch, results=[SCRAP], plan_answer="", judge_answer="")
+    def get(q):
+        return run(pipeline.run(q, subject="Scrap Mechanic", fast=True, channel="voice"))
+    get("хлопок").items.clear()
+    assert get("хлопок").sources == [SCRAP["url"]]
+    get("пшеница")
+    get("лён")
+    assert len(pipeline._cache) == 2
+
+
+def test_search_enforces_total_deadline_even_if_planner_stalls(monkeypatch):
+    async def stalled(*args, **kwargs):
+        await asyncio.Event().wait()
+    monkeypatch.setitem(pipeline.BUDGETS, "voice", pipeline.Budget(.02, 5, 5, False, 80))
+    monkeypatch.setattr(plan, "make", stalled)
+    result = run(asyncio.wait_for(pipeline.run("где найти?", subject="", channel="voice"), 1))
+    assert not result.ok and not result.sources and not pipeline._cache
+
+
+def test_short_names_and_model_numbers_are_not_substrings():
+    pages = [{"title": "Art 2"}, {"title": "Cart 2"}, {"title": "Art 21"}, {"title": "Go"}]
+    assert rank.by_words(pages, "Art 2") == [pages[0]]
+    assert rank.by_words(pages, "Go") == [pages[3]]
