@@ -17,6 +17,7 @@ modules/briefing.py — Утренний брифинг (бэклог №17).
 """
 
 import asyncio
+from sakura_core.proactive import one_at_a_time
 import json
 import logging
 import os
@@ -229,6 +230,7 @@ async def build_briefing_prompt() -> str:
     )
 
 
+@one_at_a_time
 async def run_briefing(
     device_id: str,
     websocket,
@@ -238,11 +240,15 @@ async def run_briefing(
     master_id=None,
 ):
     try:
+        from sakura_core.proactive import optional_allowed
+        from modules.proactive import mark_sent
+        if not await optional_allowed("briefing"):
+            return
         prompt = await build_briefing_prompt()
         reply  = await ask_gemini_fn(
-            prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
+            prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN, search=False,
         )
-        if not reply:
+        if not reply or not await optional_allowed("briefing"):
             return
 
         log.info(f"[briefing] Брифинг для {device_id}: {reply[:80]}…")
@@ -253,7 +259,12 @@ async def run_briefing(
             "text":      reply,
         }))
 
-        await stream_tts_fn(reply, websocket, device_id, literal=True)
+        await asyncio.to_thread(mark_briefed)
+        await asyncio.to_thread(mark_sent, "briefing", text=reply)
+        try:
+            await stream_tts_fn(reply, websocket, device_id, literal=True)
+        except Exception as exc:
+            log.warning("Briefing audio unavailable (%s)", type(exc).__name__)
 
         # Отправляем текст и в Telegram
         if telegram_bot and master_id:
@@ -262,7 +273,6 @@ async def run_briefing(
             except Exception as e:
                 log.warning(f"[briefing] Telegram send error: {e}")
 
-        mark_briefed()
         log.info("[briefing] Брифинг выполнен.")
 
     except Exception as e:
