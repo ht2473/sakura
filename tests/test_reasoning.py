@@ -246,3 +246,12 @@ def test_source_priority_and_irrelevant_conflict():
     assert not review("Какой цвет у A?", claims).conflict
     claims.append(Claim("A", "цена", "50", "user"))
     assert review("Какая цена у A?", claims).facts == (claims[-1],)
+
+@pytest.mark.parametrize("spoken,written", [
+    ("2 часа", "120 мин"), ("1,5 литра", "1500 мл"), ("3 километра", "3000 м"),
+    ("500 граммов", "0.5 кг"), ("2 метра", "200 сантиметров"),
+])
+def test_dictation_and_abbreviation_are_one_fact(spoken, written):
+    facts = [Claim("Nexo", "параметр", v, "user") for v in (spoken, written)]
+    result = review("Какой параметр у Nexo?", facts)
+    assert not result.conflict and len(result.facts) == 1

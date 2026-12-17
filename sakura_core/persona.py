@@ -85,7 +85,7 @@ def _read_cached(path: Path) -> str | None:
             return hit[2]
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         log.warning("[persona] не прочитала %s: %s", path.name, type(e).__name__)
         return None
     with _lock:

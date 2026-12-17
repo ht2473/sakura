@@ -375,3 +375,21 @@ def test_voice_context_does_not_enter_history_or_memory(monkeypatch, phrase):
     assert background in generate.await_args.args[0][-1].parts[0].text
     assert history.call_args_list[0].args == ("user", phrase)
     assert remember.await_args.args[0] == phrase
+
+@pytest.mark.parametrize("code,other", [("X1", "X2"), ("М3", "М4"), ("RX-21", "TX-21"), ("БК-22", "БК-23")])
+def test_local_match_distinguishes_short_identifiers(code, other):
+    insert(f"Станция {code} находится в гараже")
+    insert(f"Станция {other} находится в мастерской")
+    assert [r["text"] for r in db.local_matches(code.lower())] == [f"Станция {code} находится в гараже"]
+
+def test_persona_uses_recent_live_preferences_without_reversing_negation():
+    from personality import get_adaptation_context
+    insert("Мастер любит юмор", cat="preferences")
+    insert("Мастер больше не любит подколы", cat="preferences")
+    insert("Мастер любит сарказм", cat="preferences", expires_at="2000-01-01")
+    insert("Вчера смотрел фильм Ночь в музее", cat="patterns")
+    context = get_adaptation_context()
+    assert "Не навязывай" in context and "Допускает" not in context
+    assert "усталости" not in context
+    insert("Люблю уместный юмор", cat="preferences")
+    assert "Допускает" in get_adaptation_context()
