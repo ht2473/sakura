@@ -2,11 +2,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const ts = require('typescript');
 
 function load(file, imports) {
-  const name = path.resolve(__dirname, '..', file);
+  const name = require.resolve('../' + file);
   const compiled = ts.transpileModule(fs.readFileSync(name, 'utf8'), {
     fileName: name, reportDiagnostics: true,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
