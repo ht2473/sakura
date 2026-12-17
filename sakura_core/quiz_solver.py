@@ -195,7 +195,7 @@ def _schema(reasoning: bool = True):
          "calc": T.Schema(type="STRING")}
         if reasoning else {}
     )
-    req = (["reasoning", "confidence"] if reasoning else []) + ["answer"]
+    req = (["reasoning", "confidence", "calc"] if reasoning else []) + ["answer"]
     return T.Schema(type="OBJECT", required=req, properties={
         **props,
         "answer": T.Schema(type="OBJECT", properties={
