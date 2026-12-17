@@ -133,6 +133,7 @@ def test_conversation_trigger_cannot_steal_a_followup(text, expected):
 @pytest.mark.parametrize("text", [
     "А что с ним?", "А с ним что?", "Она дорогая?", "Он надёжный?",
     "А как насчёт неё?", "Что о нём?", "А что с ними?",
+    "А сколько это стоит?", "А с этим как?",
 ])
 def test_unresolved_pronoun_asks_without_running_encoder(text, monkeypatch):
     search = TopicSearch()

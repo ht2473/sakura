@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import logging
 import math
+import os
 import threading
 from pathlib import Path
 
@@ -50,7 +51,7 @@ def _document(item: dict) -> str:
     return " ".join(result)
 
 
-def _rank(query, documents: dict) -> str | None:
+def _rank(query, documents: dict, *, refine=None) -> str | None:
     """Проверяем выбор по исходным репликам и с добавлением ключевых слов."""
     import numpy as np
 
@@ -60,6 +61,15 @@ def _rank(query, documents: dict) -> str | None:
     pairs = vectors @ query.T
     scores = pairs.mean(axis=2)
     combined = dict(zip(documents, scores.mean(axis=1)))
+    if not all(math.isfinite(x) for x in combined.values()):
+        return None
+    winner = _decide(documents, pairs, scores, combined)
+    return refine(winner, combined) if refine else winner
+
+
+def _decide(documents, pairs, scores, combined):
+    import numpy as np
+
     winner = choose(combined)
     # При пограничной средней оценке полные фразы могут сохранить
     # смысл, потерянный при удалении служебных слов. Нужны три строго
@@ -67,6 +77,14 @@ def _rank(query, documents: dict) -> str | None:
     complete = dict(zip(documents, pairs[:, 0, 0]))
     strong = choose(complete)
     if winner is None:
+        # A uniformly supported match is different from one exceptionally
+        # high cosine masking a weak or contradictory view.
+        if len(documents) >= 2:
+            index = int(np.argmax(list(combined.values())))
+            best = pairs[index]
+            if (np.all(best >= MIN_SIMILARITY - MIN_GAP)
+                    and np.all(best > np.delete(pairs, index, axis=0).max(axis=0) + MIN_GAP / 2)):
+                return list(documents)[index]
         if strong is None or combined[strong] < MIN_SIMILARITY - MIN_GAP:
             return None
         rival = max(v for k, v in combined.items() if k != strong)
@@ -105,6 +123,10 @@ class TopicSearch:
         self._lock = threading.Lock()
         self._disabled = False
         self._previous = {}
+        self._nouns = None
+        self._noun_attempted = False
+        self._concepts = None
+        self._concept_cache = {}
 
     @classmethod
     def installed(cls) -> TopicSearch | None:
@@ -120,7 +142,7 @@ class TopicSearch:
         tokenizer.enable_truncation(max_length=128)
         tokenizer.enable_padding(pad_id=tokenizer.token_to_id("<pad>"), pad_token="<pad>")
         options = ort.SessionOptions()
-        options.intra_op_num_threads = 3
+        options.intra_op_num_threads = 4 if (os.cpu_count() or 1) >= 8 else 3
         self._tokenizer = tokenizer
         self._model = ort.InferenceSession(str(self.directory / "model_quantized.onnx"),
                                            sess_options=options, providers=["CPUExecutionProvider"])
@@ -129,6 +151,27 @@ class TopicSearch:
         with self._lock:
             if self._model is None and not self._disabled:
                 self._load()
+            if self._noun_attempted:
+                return
+            self._noun_attempted = True
+
+        # Outside the encoder lock: E5 stays available while the optional
+        # table is being loaded. No lazy disk access on a dialogue turn.
+        path = self.directory / "nouns-v1.npz"
+        try:
+            if path.is_file():
+                from sakura_core.topic_associations import NounIndex
+                self._nouns = NounIndex(path)
+        except Exception as exc:
+            log.warning("Словарь тем недоступен (%s)", type(exc).__name__)
+
+        path = self.directory / "concepts-v1.npz"
+        try:
+            if path.is_file():
+                from sakura_core.topic_concepts import ConceptIndex
+                self._concepts = ConceptIndex(path)
+        except Exception as exc:
+            log.warning("Связи понятий недоступны (%s)", type(exc).__name__)
 
     async def warmup(self):
         """Load optional weights off the event loop, without a user query."""
@@ -153,7 +196,7 @@ class TopicSearch:
         pooled = (output * mask[:, :, None]).sum(axis=1) / mask.sum(axis=1, keepdims=True)
         return pooled / np.maximum(np.linalg.norm(pooled, axis=1, keepdims=True), 1e-12)
 
-    def _score(self, text: str, docs: dict[str, str]) -> str | None:
+    def _score(self, text: str, docs: dict[str, str], titles=None) -> str | None:
         # Не копим очередь голосовых запросов при холодном старте.
         if not self._lock.acquire(blocking=False):
             return None
@@ -171,7 +214,40 @@ class TopicSearch:
                     vector = self._encode(doc)
                 current[digest] = vectors[key] = vector
             self._previous = current
-            return _rank(self._encode(text), vectors)
+            query = self._encode(text)
+            if (self._nouns is None and self._concepts is None) or not titles:
+                return _rank(query, vectors)
+
+            def rerank(winner, relevance):
+                if self._nouns is not None:
+                    try:
+                        from sakura_core.topic_associations import refine
+                        index = self._nouns
+                        winner = refine(winner, relevance, index.scores(text, titles),
+                                        lambda: index.scores(text, docs, require_support=False))
+                    except Exception as exc:
+                        self._nouns = None
+                        log.warning("Словарь тем отключён (%s)", type(exc).__name__)
+                if self._concepts is not None:
+                    try:
+                        current = {}
+                        records = {}
+                        for key, doc in docs.items():
+                            digest = hashlib.sha256((titles[key] + "\0" + doc).encode()).digest()
+                            if digest in self._concept_cache:
+                                record = self._concept_cache[digest]
+                            else:
+                                record = self._concepts.document(titles[key], doc)
+                            current[digest] = records[key] = record
+                        self._concept_cache = current
+                        return self._concepts.resolve(text, records, relevance, winner)
+                    except Exception as exc:
+                        self._concepts = None
+                        self._concept_cache = {}
+                        log.warning("Связи понятий отключены (%s)", type(exc).__name__)
+                return winner
+
+            return _rank(query, vectors, refine=rerank)
         finally:
             self._lock.release()
 
@@ -182,7 +258,8 @@ class TopicSearch:
         if len(docs) < 2:
             return None
         try:
-            return await asyncio.wait_for(asyncio.to_thread(self._score, text[:400], docs),
+            titles = {item["id"]: item["topic"] for item in topics if "waiting" not in item}
+            return await asyncio.wait_for(asyncio.to_thread(self._score, text[:400], docs, titles),
                                           timeout=2.0 if self._model is None else 0.35)
         except asyncio.TimeoutError:
             return None

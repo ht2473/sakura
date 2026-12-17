@@ -426,6 +426,12 @@ class UnitGuard:
         # следующий трек другу») — просьба о другом, не эта команда.
         domain = self.domain(decl.id)
         # При перестановке слов чужой глагол может быть и после объекта.
+        # _span already removed supported place and time slots. An
+        # unconsumed qualifier must not silently turn into the default
+        # location or target just because the classifier is offline.
+        if (domain in _DOMAIN_SLOTS and not self.takes_free_tail(decl.id)
+                and any(not self._allowed(w, domain) for w in words(after))):
+            return False
         outside = prefix if self.takes_free_tail(decl.id) else prefix + words(after)
         return not any(len(w) >= 4 and _IMPERATIVE_RE.search(w)
                        and not w.endswith("-нибудь") and not self._allowed(w, domain)
