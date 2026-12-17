@@ -45,6 +45,7 @@ _ORDINAL = re.compile(
 _ORDERS = ("перв", "втор", "трет", "четверт", "пят")
 _PRONOUN = re.compile(
     r"\b(?:он|она|оно|они|его|ему|ней|него|ним|них|е[её]|н[её]м|нему|ними|не[её]|им)\b", re.I)
+_DEMONSTRATIVE = re.compile(r"\b(?:это|этого|этому|этим|этом|этой|эту|эти|этих|этими)\b", re.I)
 
 
 def short_followup(text: str) -> bool:
@@ -57,9 +58,14 @@ def content_words(text: str) -> str:
 
 def vague_reference(text: str) -> bool:
     """Короткое местоименное уточнение без самостоятельного предмета."""
-    if not _PRONOUN.search(text):
+    pronoun = _PRONOUN if _PRONOUN.search(text) else _DEMONSTRATIVE
+    if not pronoun.search(text):
         return False
-    tokens = words(_PRONOUN.sub(" ", text))
+    tokens = words(pronoun.sub(" ", text))
+    if pronoun is _DEMONSTRATIVE and not any(
+        w in {"как", "сколько", "почему", "зачем", "когда", "где", "откуда"} for w in tokens
+    ):
+        return False
     return (len([w for w in tokens if len(w) > 1]) <= 2
             and len(content_words(" ".join(tokens)).split()) <= 1)
 
@@ -505,7 +511,7 @@ class DialogContext:
                 active = self._focus.get(source)
                 if active and not active.question:
                     topic = active
-            elif _PRONOUN.search(text):
+            elif _PRONOUN.search(text) or vague_reference(text):
                 alternatives = matches or [t for t in items if not t.question]
                 if len(alternatives) > 1:
                     return self.offer(source, alternatives, text)

@@ -256,6 +256,19 @@ def test_indirect_request_resolved_by_llm_with_context(make_router):
 
 # ── параметры времени и места ──────────────────────────────────────────
 
+@pytest.mark.parametrize("text, expected", [
+    ("Какая погода на Венере?", None),
+    ("Прогноз погоды на другой планете", None),
+    ("Какая погода завтра в Казани?", "weather.now"),
+    ("Какая погода на завтра?", "weather.now"),
+    ("Поставь чайник на кухне", "kettle.boil"),
+    ("Поставь чайник на витрину", None),
+])
+def test_offline_fallback_respects_domain_slots(make_router, text, expected):
+    router, _ = make_router(parse=lambda *_: LlmUnavailable("offline"))
+    assert route(router, text).action == expected
+
+
 def test_weather_keeps_city_and_day(make_router, monkeypatch):
     import modules.voice_info as vi
     import modules.weather as weather
