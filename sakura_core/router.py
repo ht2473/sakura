@@ -384,6 +384,10 @@ class Router:
             )
         return None
 
+    async def warmup_topics(self):
+        if self._topic_search is not None:
+            await self._topic_search.warmup()
+
     async def route(self, text: str, context=None, *, source: str | None = None,
                     on_llm: Optional[Callable[[], None]] = None,
                     dialog: Optional[dict] = None, turn: DialogTurn | None = None) -> Decision:
@@ -481,10 +485,16 @@ class Router:
                 elif active and (short_followup(cleaned) or active.mentions_goal(cleaned)
                                  or memory.continuations(source, cleaned)):
                     turn.hint = active.hint(query=cleaned)
+        # A concurrent turn can advance the very same Topic instance while
+        # the classifier is running. Object identity alone misses this race.
+        revision = active.revision if active and topics else None
         decision = await self._route(cleaned, ctx, on_llm=on_llm, dialog=dialog, turn=turn)
         if memory is not self.session.dialog:
             return Decision(None, "session", reply="Контекст сброшен. Повтори просьбу.")
-        if (decision.topic or decision.answer) and memory.current(source) is not active:
+        uses_context = decision.topic or decision.answer or (
+            topics and decision.kind == "conversation" and decision.reply is None)
+        if uses_context and (memory.current(source) is not active or
+                             revision is not None and active.revision != revision):
             return Decision(None, "session", reply="Тема уже изменилась. Уточни, о чём речь?")
         referent = ""
         if (decision.kind == "conversation" and decision.topic == "new" and not private

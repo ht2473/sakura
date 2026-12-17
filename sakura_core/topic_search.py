@@ -57,23 +57,42 @@ def _rank(query, documents: dict) -> str | None:
     # Оба варианта запроса сравниваются с обоими вариантами каждой темы.
     # Значения — средние косинусы, без повторной нормализации.
     vectors = np.stack(list(documents.values()))
-    scores = vectors @ query.mean(axis=0)
-    winner = choose(dict(zip(documents, scores.mean(axis=1))))
+    pairs = vectors @ query.T
+    scores = pairs.mean(axis=2)
+    combined = dict(zip(documents, scores.mean(axis=1)))
+    winner = choose(combined)
+    # При пограничной средней оценке полные фразы могут сохранить
+    # смысл, потерянный при удалении служебных слов. Нужны три строго
+    # согласованных сравнения и отрыв именно по полным фразам.
+    complete = dict(zip(documents, pairs[:, 0, 0]))
+    strong = choose(complete)
     if winner is None:
-        return None
-    # В полном контексте та же тема должна оставаться первой. При малом
-    # отрыве просим независимого подтверждения от ключевых слов вопроса.
-    original = dict(zip(documents, scores[:, 0]))
-    runner_up = max(value for key, value in original.items() if key != winner)
-    if original[winner] <= runner_up:
-        return None
-    if original[winner] <= runner_up + MIN_GAP:
-        terms = dict(zip(documents, vectors[:, 0] @ query[1]))
-        competitor = max(value for key, value in terms.items() if key != winner)
-        if terms[winner] <= competitor + MIN_GAP:
+        if strong is None or combined[strong] < MIN_SIMILARITY - MIN_GAP:
             return None
-    if documents[winner][0] @ query[0] < 0.78:
+        rival = max(v for k, v in combined.items() if k != strong)
+        if combined[strong] <= rival + MIN_GAP / 2:
+            return None
+        index = list(documents).index(strong)
+        rivals = np.delete(pairs, index, axis=0)
+        if np.count_nonzero(pairs[index] > rivals.max(axis=0)) < 3:
+            return None
+        winner = strong
+
+    # Оба варианта запроса должны сохранять преимущество выбранной
+    # темы в среднем по исходному тексту. При малом отрыве проверяем
+    # поддержку полным вопросом или его ключевыми словами отдельно.
+    original = dict(zip(documents, scores[:, 0]))
+    lead = original[winner] - max(v for k, v in original.items() if k != winner)
+    if lead <= 0 or complete[winner] < 0.78:
         return None
+    if lead <= MIN_GAP:
+        terms = dict(zip(documents, pairs[:, 0, 1]))
+        term_lead = terms[winner] - max(v for k, v in terms.items() if k != winner)
+        full_lead = complete[winner] - max(v for k, v in complete.items() if k != winner)
+        if term_lead <= MIN_GAP and not (
+            lead > MIN_GAP / 2 and min(term_lead, full_lead) > 0
+        ):
+            return None
     return winner
 
 
@@ -105,6 +124,19 @@ class TopicSearch:
         self._tokenizer = tokenizer
         self._model = ort.InferenceSession(str(self.directory / "model_quantized.onnx"),
                                            sess_options=options, providers=["CPUExecutionProvider"])
+
+    def _prepare(self):
+        with self._lock:
+            if self._model is None and not self._disabled:
+                self._load()
+
+    async def warmup(self):
+        """Load optional weights off the event loop, without a user query."""
+        try:
+            await asyncio.to_thread(self._prepare)
+        except Exception as exc:
+            self._disabled = True
+            log.warning("Локальная модель тем недоступна (%s)", type(exc).__name__)
 
     def _encode(self, text: str):
         import numpy as np
