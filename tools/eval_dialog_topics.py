@@ -1,7 +1,11 @@
 """Offline contrast set. Each probe starts with the same three known topics."""
+import argparse
 import asyncio
+import math
 import os
+import statistics
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,7 +86,94 @@ CHECK = [
 ]
 
 
-async def evaluate(cases, pipeline=False):
+# Independent scenarios fixed before comparing the retrieval strategies.
+HOLDOUT = [
+    ([
+        ("Собираюсь на концерт", "Билеты есть в партер и на балкон."),
+        ("Решил освоить фотографию", "Начни со съёмки портретов."),
+        ("Хочу сделать домашний сыр", "Понадобится свежее молоко."),
+    ], [
+        ("Можно ли пронести воду в зал?", 0),
+        ("Как размыть задний план на снимке?", 1),
+        ("Сколько нужно закваски на литр?", 2),
+        ("А он дорогой?", "ask"),
+        ("Зачем пчёлам полоски?", "new"),
+    ]),
+    ([
+        ("Выбираю велосипед", "Планируешь поездки по городу."),
+        ("Пишу диплом", "Пока есть только введение."),
+        ("Нашёл дачный участок", "Рядом лес и река."),
+    ], [
+        ("Какое давление держать в шинах?", 0),
+        ("Как оформить список литературы?", 1),
+        ("Сколько соток можно застроить?", 2),
+        ("А что с ним?", "ask"),
+        ("Из чего делают фарфор?", "new"),
+    ]),
+    ([
+        ("Хочу завести аквариум", "Для начала подойдут гуппи."),
+        ("Планирую отпуск в Японии", "В апреле можно увидеть цветение сакуры."),
+        ("Учусь играть в шахматы", "Начни с принципов дебюта."),
+    ], [
+        ("Как часто менять воду рыбкам?", 0),
+        ("Нужна ли туристическая виза?", 1),
+        ("Когда разрешено делать рокировку?", 2),
+        ("Он сложный?", "ask"),
+        ("Чем отличается комета от астероида?", "new"),
+    ]),
+    ([
+        ("Пеку пирог", "Тесто уже готово."),
+        ("Посадил помидоры", "Пока рассада стоит на подоконнике."),
+        ("Собираю домашний сервер", "Хочешь хранить резервные копии."),
+    ], [
+        ("Сколько минут выпекать начинку?", 0),
+        ("Когда пересаживать в теплицу?", 1),
+        ("Какой объём диска нужен под бэкапы?", 2),
+        ("А с ним что?", "ask"),
+        ("Почему волны у берега пенятся?", "new"),
+    ]),
+]
+
+
+# Final set kept separate from the development and regression probes.
+BLIND = [
+    ([
+        ("Хочу взять котёнка", "Можно обратиться в приют."),
+        ("Собираю рюкзак для сплава", "Спасательный жилет уже есть."),
+        ("Ищу курсы вождения", "Нашлась автошкола рядом с домом."),
+    ], [
+        ("Как приучить к лотку?", 0),
+        ("Во что упаковать вещи, чтобы не промокли в лодке?", 1),
+        ("Сколько попыток сдать экзамен в ГИБДД?", 2),
+        ("Он большой?", "ask"),
+        ("Сколько спутников у Марса?", "new"),
+    ]),
+    ([
+        ("Выбираю стиральную машину", "Есть модель на семь килограммов."),
+        ("Готовлюсь к марафону", "Начни с коротких пробежек."),
+        ("Планирую свадьбу", "Есть список гостей."),
+    ], [
+        ("На каких оборотах отжимать бельё?", 0),
+        ("За сколько реально пробежать дистанцию?", 1),
+        ("Когда разослать приглашения?", 2),
+        ("А что с ней?", "ask"),
+        ("Как делают бумагу?", "new"),
+    ]),
+    ([
+        ("Осваиваю скрипку", "Тебе понадобится смычок."),
+        ("Собираю мебель", "Сначала подготовь инструмент."),
+        ("Учусь плавать", "Начни с простых упражнений в бассейне."),
+    ], [
+        ("Чем настраивать струны?", 0),
+        ("Как прикрепить дверцы шкафа?", 1),
+        ("Как дышать при кроле?", 2),
+        ("Она тяжёлая?", "ask"),
+        ("Почему происходят затмения?", "new"),
+    ]),
+]
+
+
+async def evaluate(cases, pipeline=False, repeat=1):
     from sakura_core.dialog_context import DialogTurn
     from sakura_core.router import Router
     from sakura_core.topic_search import TopicSearch
@@ -105,7 +196,8 @@ async def evaluate(cases, pipeline=False):
     for engine in (None, model):
         counts = {"correct": 0, "ask_instead": 0, "missed": 0, "wrong_link": 0}
         print("E5" if engine else "Local baseline")
-        for topics, probes in cases:
+        durations = []
+        for topics, probes in cases * repeat:
             for text, expected in probes:
                 router = Router(**options, topic_search=engine)
                 memory = router.session.dialog
@@ -115,7 +207,9 @@ async def evaluate(cases, pipeline=False):
                     memory.chat("pc", q, "new", turn)
                     turn.remember(response)
                     ids[memory.current("pc").id] = i
+                started = time.perf_counter_ns()
                 result = await router.route(text, source="pc", turn=DialogTurn())
+                durations.append((time.perf_counter_ns() - started) / 1e6)
                 if result.actions or (result.reply and result.source != "session"):
                     raise AssertionError(f"Unexpected diversion: {text!r} -> {result.source}, {result.actions}")
                 current = memory.current("pc")
@@ -125,6 +219,10 @@ async def evaluate(cases, pipeline=False):
                 counts[outcome] += 1
                 print(f"{text}  expected={expected} actual={actual}")
         print(counts)
+        first, *warm = durations
+        p95 = sorted(warm)[math.ceil(len(warm) * 0.95) - 1]
+        print(f"route ms first={first:.2f} warm n={len(warm)} "
+              f"median={statistics.median(warm):.2f} p95={p95:.2f}")
     if model._model is None or model._disabled:
         raise RuntimeError("The encoder was unavailable")
 
@@ -134,4 +232,20 @@ if __name__ == "__main__":
     os.environ.update(PYTHON_DOTENV_DISABLED="1", MASTER_ID="123456789",
                       TELEGRAM_TOKEN="123456789:offline", GEMINI_KEY_1="offline",
                       WS_SECRET="offline-test-only")
-    asyncio.run(evaluate(CHECK if "--check" in sys.argv else CASES, "--pipeline" in sys.argv))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pipeline", action="store_true")
+    parser.add_argument("--repeat", type=int, default=1)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--check", action="store_true")
+    group.add_argument("--holdout", action="store_true")
+    group.add_argument("--blind", action="store_true")
+    group.add_argument("--all", action="store_true")
+    args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    cases = CHECK if args.check else HOLDOUT if args.holdout else CASES
+    if args.blind:
+        cases = BLIND
+    elif args.all:
+        cases = CASES + CHECK + HOLDOUT + BLIND
+    asyncio.run(evaluate(cases, args.pipeline, args.repeat))
