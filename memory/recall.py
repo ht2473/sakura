@@ -24,9 +24,11 @@ def key(text: str) -> str:
 
 
 def terms(text: str) -> set[str]:
-    words = re.findall(r"\w+", text.casefold().replace("ё", "е"))
+    # Keep short model numbers and compound IDs intact. A match for
+    # RX-21 should not retrieve an unrelated device just because it has 21.
+    words = re.findall(r"[a-zа-я]+-\d+[a-zа-я0-9]*(?!\w)|\w+", text.casefold().replace("ё", "е"))
     return {re.sub(r"(?<=[а-я]{4})(?:ами|ом|ах|ам|ов|ей|[аяуеыио])$", "", w)
-            for w in words if (len(w) >= 3 or w.isdecimal()) and w not in _STOP}
+            for w in words if (len(w) >= 3 or w[0].isdigit() or w[-1].isdigit()) and w not in _STOP}
 
 
 def unit(vec, dims):
