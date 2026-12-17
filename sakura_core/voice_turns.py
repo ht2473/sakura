@@ -301,9 +301,11 @@ async def _watched(turn: Turn, factory: Callable[[], Awaitable[None]]) -> None:
     # Сначала текст (ход ещё не вытеснен — reply уходит), потом снять задачу:
     # её finally закроет ход tts_end; не закрыл — закрываем сами.
     await send_reply(turn.ws, turn.device_id, TIMEOUT_REPLY, kind="error")
+    # finally обработчика может отправить запоздалый текст или звук ещё
+    # до завершения wait. Закрытие tts_end разрешено и после отмены.
+    turn.cancelled = True
     child.cancel()
     await asyncio.wait({child}, timeout=CANCEL_WAIT_S)
-    turn.cancelled = True           # запоздавшее аудио зависшего хода — не уходит
     if not turn.ended:
         await _send_end_for(turn)
 
