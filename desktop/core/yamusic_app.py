@@ -254,12 +254,24 @@ def _smtc_control(method: str) -> bool:
     try:
         # winsdk-методы возвращают awaitable (IAsyncOperation) —
         # дожидаемся через _resolve (await в живом loop / .get() в моках).
-        result = _resolve(getattr(s, method)())
+        # Python WinRT projects names in snake_case. Older adapters expose PascalCase.
+        import re
+        snake = re.sub(r"(?<!^)(?=[A-Z])", "_", method).lower()
+        operation = getattr(s, snake, None) or getattr(s, method)
+        result = _resolve(operation())
         # TrySkipNextAsync возвращает bool
         return bool(result) if not isinstance(result, bool) else result
     except Exception as e:
         log.debug(f"[yamusic] {method}: {e}")
         return False
+
+
+def play():
+    return _smtc_control("TryPlayAsync")
+
+
+def pause():
+    return _smtc_control("TryPauseAsync")
 
 
 def play_pause():

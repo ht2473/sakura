@@ -170,11 +170,12 @@ export function Chat({ onCollapse }: { onCollapse(): void }) {
     setNote(ok ? "Переписка сохранена в файл" : null);
   };
   const listRef = useRef<HTMLDivElement>(null);
+  const latestText = chat.data.at(-1)?.text;
 
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [chat.data.length, chat.data.at(-1)?.text]);
+  }, [chat.data.length, latestText]);
 
   const submit = (e?: FormEvent) => {
     e?.preventDefault();

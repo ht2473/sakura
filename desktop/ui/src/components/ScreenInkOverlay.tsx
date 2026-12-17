@@ -17,9 +17,11 @@ export function ScreenInkOverlay() {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const unreg = client.onEvent((ev: any) => {
+    const unreg = client.onEvent((ev) => {
       if (ev.type === "ink_render") {
-        setShapes(ev.shapes || []);
+        setShapes(Array.isArray(ev.shapes) ? ev.shapes.filter((shape): shape is InkShape =>
+          shape && typeof shape.kind === "string" && Array.isArray(shape.points) &&
+          shape.points.every(Number.isFinite)) : []);
         setVisible(true);
 
         if (timer) clearTimeout(timer);

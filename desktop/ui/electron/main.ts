@@ -770,14 +770,14 @@ if (!process.env.SAKURA_E2E && !process.env.SAKURA_SCREENSHOT_SPECS && !app.requ
   try {
     fs.mkdirSync(logDir, { recursive: true });
     fs.appendFileSync(path.join(logDir, "electron.log"), `[${new Date().toISOString()}] Single-instance lock rejected (another instance running)\n`);
-  } catch {}
+  } catch { /* Logging must not block startup or recovery. */ }
   app.quit();
 } else {
   // Повторный запуск показывает окно; с --quit — тот же «Выход», что в трее (остановка из скриптов).
   app.on("second-instance", (_e, argv) => {
     try {
       fs.appendFileSync(path.join(logDir, "electron.log"), `[${new Date().toISOString()}] second-instance event: showing window\n`);
-    } catch {}
+    } catch { /* Logging must not block startup or recovery. */ }
     if (argv.includes("--quit")) {
       quitAll();
     } else {
@@ -788,7 +788,7 @@ if (!process.env.SAKURA_E2E && !process.env.SAKURA_SCREENSHOT_SPECS && !app.requ
     try {
       fs.mkdirSync(logDir, { recursive: true });
       fs.appendFileSync(path.join(logDir, "electron.log"), `[${new Date().toISOString()}] app.whenReady started\n`);
-    } catch {}
+    } catch { /* Logging must not block startup or recovery. */ }
     const specs = process.env.SAKURA_SCREENSHOT_SPECS;
     if (specs) {
       await takeScreenshots(JSON.parse(specs) as ShotSpec[], process.env.SAKURA_SCREENSHOT_DIR ?? ".");
@@ -827,19 +827,19 @@ if (!process.env.SAKURA_E2E && !process.env.SAKURA_SCREENSHOT_SPECS && !app.requ
     win.webContents.on("did-fail-load", (_e, code, desc) => {
       try {
         fs.appendFileSync(path.join(logDir, "electron.log"), `[${new Date().toISOString()}] did-fail-load: ${code} ${desc}\n`);
-      } catch {}
+      } catch { /* Logging must not block startup or recovery. */ }
     });
     win.webContents.on("console-message", (_e, level, message) => {
       if (level >= 2) {
         try {
           fs.appendFileSync(path.join(logDir, "electron.log"), `[${new Date().toISOString()}] [console-${level}] ${message}\n`);
-        } catch {}
+        } catch { /* Logging must not block startup or recovery. */ }
       }
     });
     win.once("ready-to-show", () => {
       try {
         fs.appendFileSync(path.join(logDir, "electron.log"), `[${new Date().toISOString()}] win ready-to-show\n`);
-      } catch {}
+      } catch { /* Logging must not block startup or recovery. */ }
       win?.show();
     });
     // Страховка: если ready-to-show не вызвался за 2.5 сек, гарантированно показать окно
@@ -847,7 +847,7 @@ if (!process.env.SAKURA_E2E && !process.env.SAKURA_SCREENSHOT_SPECS && !app.requ
       if (win && !win.isVisible()) {
         try {
           fs.appendFileSync(path.join(logDir, "electron.log"), `[${new Date().toISOString()}] fallback timeout: showing window\n`);
-        } catch {}
+        } catch { /* Logging must not block startup or recovery. */ }
         win.show();
       }
     }, 2500);

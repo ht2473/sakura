@@ -512,51 +512,15 @@ class WindowsPlatform(make_stub("windows")):
             return True  # не удалось проверить — считаем полем пароля и не печатаем
 
     def activate_window_handle(self, hwnd: int) -> bool:
-        """Вывести окно вперёд с обходом блокировки переднего плана Windows."""
-        if not win32gui:
+        """Windows может отказать в смене фокуса. Проверяем фактическое окно."""
+        if not win32gui or not hwnd:
             return False
         try:
-            user32 = ctypes.windll.user32
-            SW_RESTORE = 9
-            VK_MENU = 0x12
-            try:
-                if win32gui.IsIconic(hwnd):
-                    win32gui.ShowWindow(hwnd, SW_RESTORE)
-            except Exception:
-                pass
-            try:
-                fg = user32.GetForegroundWindow()
-                fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
-                cur_tid = user32.GetCurrentThreadId()
-                attached = False
-                if fg and fg_tid and fg_tid != cur_tid:
-                    try:
-                        attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
-                    except Exception:
-                        attached = False
-                try:
-                    user32.keybd_event(VK_MENU, 0, 0, 0)
-                    user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
-                except Exception:
-                    pass
-                try:
-                    win32gui.BringWindowToTop(hwnd)
-                except Exception:
-                    pass
-                try:
-                    win32gui.SetForegroundWindow(hwnd)
-                finally:
-                    if attached:
-                        try:
-                            user32.AttachThreadInput(cur_tid, fg_tid, False)
-                        except Exception:
-                            pass
-            except Exception:
+            if win32gui.IsIconic(hwnd):
+                win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
+            if win32gui.GetForegroundWindow() != hwnd:
                 win32gui.SetForegroundWindow(hwnd)
-            try:
-                return user32.GetForegroundWindow() == hwnd
-            except Exception:
-                return True
+            return win32gui.GetForegroundWindow() == hwnd
         except Exception:
             return False
 

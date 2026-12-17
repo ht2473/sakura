@@ -96,4 +96,11 @@ MUSIC_COMMANDS["music.play_album"] = _play_handler("music.play_album", "альб
 MUSIC_COMMANDS["music.play_playlist"] = _play_handler("music.play_playlist", "плейлист ")
 MUSIC_COMMANDS["music.play_artist"] = _play_handler("music.play_artist", "исполнителя ")
 
+def _playback(ctx):
+    from sakura_core.playback_intent import playback_direction
+    direction = playback_direction(str((ctx.extra or {}).get("text") or ""))
+    return AgentCommand("music.play_pause", direction)
+
+
+MUSIC_COMMANDS["music.play_pause"] = _playback
 register_table(MUSIC_COMMANDS)

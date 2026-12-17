@@ -19,7 +19,7 @@ import type { WidgetProps } from "./SmallWidgets";
 import { useMediaClient } from "../../media/MediaContext";
 import { useApp } from "../../store";
 
-export function CompanionWidget({}: WidgetProps) {
+export function CompanionWidget(_props: WidgetProps) {
   const client = useMediaClient();
   const quick = useApp((s) => s.quickAction);
   const s = useApp((s) => s.settings);
@@ -47,9 +47,9 @@ export function CompanionWidget({}: WidgetProps) {
       .catch(() => {});
 
     // Listen to real-time events
-    const unreg = client.onEvent((ev: any) => {
+    const unreg = client.onEvent((ev) => {
       if (ev.type === "gamesense_event") {
-        setRecentGameEvent(ev.kind || "alert");
+        setRecentGameEvent(typeof ev.kind === "string" && ev.kind || "alert");
         setTimeout(() => setRecentGameEvent(null), 3500);
       }
     });

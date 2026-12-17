@@ -5,7 +5,6 @@
 (overlay.submit) отправляет командой send_text.
 """
 import json
-import os
 import sys
 
 # События локального API → (путь к методу оверлея, аргументы).
@@ -45,21 +44,8 @@ def read_token_file(path: str) -> tuple[int, str]:
 
 
 def _import_legacy_overlay():
-    """agent/ui/overlay.py ждёт модуль `config` и пакет `core` из agent/."""
-    from desktop.core import config as desktop_config
-
-    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    agent_dir = os.path.join(repo, "agent")
-    if agent_dir not in sys.path:
-        sys.path.insert(0, agent_dir)
-    prev_config = sys.modules.get("config")
-    if prev_config is None or not hasattr(prev_config, "OVERLAY_PANEL_ALPHA"):
-        sys.modules["config"] = desktop_config
-    try:
-        from ui.overlay import Overlay
-    finally:
-        if prev_config is not None and prev_config is not sys.modules.get("config") and "ui.overlay" not in sys.modules:
-            sys.modules["config"] = prev_config
+    """Import the optional UI without rebinding server config or modifying sys.path."""
+    from agent.ui.overlay import Overlay
     return Overlay
 
 

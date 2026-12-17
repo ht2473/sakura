@@ -34,7 +34,6 @@ from modules.evening_pulse import check_pc_health, mark_health_alert
 from modules.presence_sync import update as ps_update, check_device_transfer, broadcast_transfer
 from modules.notification_tracker import add_notification
 from modules.music_memory import track_play, like_artist, dislike_artist, generate_taste_comment
-from modules.game_detector import detect_game_event, make_event_prompt
 from modules.rituals import should_greet_device, get_greeting_prompt, mark_greeted
 from modules.briefing import should_brief, run_briefing
 from modules.ws_auth import is_master_device
@@ -711,15 +710,14 @@ async def _handle_command_result(websocket, data, ctx) -> None:
                                            reply_kind="llm")
             await bot.send_message(_tg_target, music_reply)
     elif screenshot:
-        # Три случая, строго один: описание по просьбе (screenshot.describe →
-        # vision.ask для старого клиента), игровой event-тик, явный
+        # Два случая, строго один: описание по просьбе (screenshot.describe →
+        # vision.ask для старого клиента) и явный
         # «сделай скриншот» (screenshot.run) — только он уходит фото в Telegram.
         _question = st._pending_describe.pop(dev_name, None)
         if not _question and data.get("describe"):
             from sakura_core.vision.ask import DEFAULT_QUESTION as _q_default
             _question = _q_default
         if _question:
-            st._pending_event_check.pop(dev_name, None)
             try:
                 from sakura_core.vision.ask import describe_legacy
                 from sakura_core.vision.capture import _mime as _shot_mime
@@ -735,23 +733,6 @@ async def _handle_command_result(websocket, data, ctx) -> None:
                         literal=True, reply_kind="llm" if _vtext else "error")
             except Exception as _ve:
                 log.error(f"[vision] describe {dev_name}: {type(_ve).__name__}")
-        elif st._pending_event_check.pop(dev_name, False):
-            try:
-                event = await detect_game_event(screenshot, dev_name)
-                if event:
-                    ev_reply = await ask_gemini(
-                        make_event_prompt(event), save_history=False,
-                        chain=BACKGROUND_MODEL_CHAIN, search=False,
-                    )
-                    if ev_reply:
-                        ws_ev = st.connected_devices.get(dev_name)
-                        if ws_ev:
-                            await stream_tts_to_device(
-                                ev_reply, ws_ev, dev_name, literal=True,
-                                reply_kind="proactive"
-                            )
-            except Exception as _ee:
-                log.debug(f"game_event_handle: {_ee}")
         else:
             img_data = base64.b64decode(screenshot)
             await bot.send_photo(MASTER_ID,

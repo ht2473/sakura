@@ -37,12 +37,13 @@ function FloatingOrbInner() {
   const [size, setSize] = useState<OrbSize>("M");
   const [side, setSide] = useState<"left" | "right">("left");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [hudVisible, setHudVisible] = useState(false);
+  const [hudVisible, setHudVisible] = useState(visual !== "idle" && visual !== "offline");
   const [hudFading, setHudFading] = useState(false);
   const [hudReply, setHudReply] = useState<string>("");
 
-  const mountTsRef = useRef(Date.now() / 1000);
-  const lastReplyIdRef = useRef<string | null>(null);
+  const [mountTs] = useState(() => Date.now() / 1000);
+  const [lastReply, setLastReply] = useState<{ id: string; text: string } | null>(null);
+  const [previousVisual, setPreviousVisual] = useState(visual);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -73,43 +74,33 @@ function FloatingOrbInner() {
     (m) => m.role === "assistant" && m.kind !== "command" && m.kind !== "voice_only" && Boolean(m.text.trim()),
   );
 
-  useEffect(() => {
-    if (!latestAssistant) return;
-    // Показываем только свежие реплики, пришедшие после запуска окна Орба.
-    if (latestAssistant.ts < mountTsRef.current - 2 && lastReplyIdRef.current === null) {
-      lastReplyIdRef.current = latestAssistant.id;
-      return;
-    }
-    if (latestAssistant.id !== lastReplyIdRef.current || latestAssistant.text !== hudReply) {
-      lastReplyIdRef.current = latestAssistant.id;
+  // Remember the observed message independently of the visible caption.
+  // Clearing the HUD must never replay a previous turn while listening.
+  if (latestAssistant && (latestAssistant.id !== lastReply?.id || latestAssistant.text !== lastReply.text)) {
+    setLastReply({ id: latestAssistant.id, text: latestAssistant.text });
+    if ((lastReply || latestAssistant.ts >= mountTs - 2) && visual !== "offline" && visual !== "listening") {
       setHudReply(latestAssistant.text);
-      setHudFading(false);
       setHudVisible(true);
+      setHudFading(false);
     }
-  }, [latestAssistant, hudReply]);
+  }
 
-  // Показ HUD в активных состояниях и плавное растворение через 4.5с после возврата в idle.
+  if (previousVisual !== visual) {
+    setPreviousVisual(visual);
+    if (visual === "offline" || visual === "listening") setHudReply("");
+    if (visual !== "idle") {
+      setHudVisible(visual !== "offline");
+      setHudFading(false);
+    }
+  }
+
   useEffect(() => {
-    if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
-    if (fadeTimerRef.current) clearTimeout(fadeTimerRef.current);
-
-    if (visual === "listening" || visual === "thinking" || visual === "speaking") {
-      if (visual === "listening") setHudReply("");
-      setHudFading(false);
-      setHudVisible(true);
-      return;
-    }
-
     if (visual === "idle" && hudVisible) {
       fadeTimerRef.current = setTimeout(() => setHudFading(true), HUD_IDLE_HIDE_MS - 450);
       hideTimerRef.current = setTimeout(() => {
         setHudVisible(false);
         setHudFading(false);
       }, HUD_IDLE_HIDE_MS);
-    }
-    if (visual === "offline") {
-      setHudVisible(false);
-      setHudFading(false);
     }
 
     return () => {

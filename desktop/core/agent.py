@@ -9,6 +9,9 @@ core/agent.py — нервная система тела (Фаза 6: высок
 
 import asyncio
 import base64
+import uuid
+from collections import OrderedDict
+from contextvars import ContextVar
 import json
 import os as _os
 
@@ -243,10 +246,16 @@ def _music_canonical(action: str):
 
 
 
+# Each inbound task keeps its own socket. Never forward a late response to a new session.
+_command_socket = ContextVar("command_socket", default=None)
+
+
 class Agent:
     def __init__(self, bus, server_link=None):
         # Запросы протокола v2 (desktop.core.server_link); None — как старый агент.
         self.server_link = server_link
+        from desktop.core.vision_capture import VisionCapture
+        self.vision = VisionCapture()
         # Явная проверка критичных пакетов (winsdk и пр.) при старте:
         # отсутствующее пишется в лог как WARNING, а не падает молча.
         try:
@@ -447,7 +456,10 @@ class Agent:
             self.bus.emit("sakura_text", text=OI.REPLY_NEED_SERVER, kind="error")
         else:
             action, arg = hit
-            cmd_id = f"offline:{action}"
+            if action == "music.play_pause":
+                from sakura_core.playback_intent import playback_direction
+                arg = playback_direction(text)
+            cmd_id = f"offline:{uuid.uuid4().hex}"
             fut = asyncio.get_running_loop().create_future()
             if not hasattr(self, "_local_results"):
                 self._local_results = {}
@@ -657,8 +669,23 @@ class Agent:
                 except Exception:
                     pass
 
+    async def _publish_apps(self, peer):
+        try:
+            apps = await asyncio.to_thread(scan_apps)
+            if apps and self._ws is peer:
+                await peer.send(json.dumps({
+                    "type": "apps_list", "device_id": config.DEVICE_ID,
+                    "token": config.WS_TOKEN, "apps": apps,
+                }))
+        except Exception as exc:
+            log.warning("App discovery failed: %s", type(exc).__name__)
+
     async def _recv_loop(self):
-        async for raw in self._ws:
+        peer = self._ws
+        recent = OrderedDict()
+        async for raw in peer:
+            if self._ws is not peer:
+                return
             try:
                 # ── Бинарный TTS-чанк (новый формат) ──────────────────────
                 if isinstance(raw, bytes):
@@ -685,7 +712,16 @@ class Agent:
 
                 if kind == "command":
                     _cmd_id = data.get("id")
+                    if _cmd_id:
+                        if type(_cmd_id) not in (str, int) or _cmd_id in recent:
+                            continue
+                        recent[_cmd_id] = None
+                        if len(recent) > 512:
+                            recent.popitem(last=False)
                     _action = data.get("action", "")
+                    if not isinstance(_action, str) or not _action.strip():
+                        await self._send_result(_cmd_id, R.failed("нет названия команды"))
+                        continue
                     if _action in BROWSER_TASK_KINDS:
                         await self._send_result(_cmd_id, self._browser_message(_action, data))
                         continue
@@ -703,13 +739,13 @@ class Agent:
                     self._abort_flag = False
                     _arg = data.get("arg", "")
                     # confirmed — сервер уже спросил подтверждение (действия с confirm в control).
-                    spawn(self._run_command(_action, _cmd_id, _arg, confirmed=data.get("confirmed") is True),
+                    spawn(self._receive_command(peer, _action, _cmd_id, _arg, data.get("confirmed") is True),
                           name="command-execution")
 
                 elif kind == "vision.capture":
                     # Кадр экрана по запросу сервера: проверка приватности и снятие —
                     # в потоке, цикл сокета читает дальше.
-                    spawn(self._vision_capture(data), name="vision-capture")
+                    spawn(self._vision_capture(data, peer), name="vision-capture")
 
                 elif kind == "tts_chunk":
                     turn_id = data.get("turn_id")
@@ -782,11 +818,14 @@ class Agent:
             except Exception as e:
                 log.error(f"recv: {e}")
 
-    async def _vision_capture(self, data: dict):
+    async def _vision_capture(self, data: dict, peer=None):
         """vision.capture → vision.frame (desktop/core/vision_capture.py).
 
         Без настроек интерфейса (vision не подключён сервисом) разрешён
         только явный вопрос (purpose=ask)."""
+        peer = self._ws if peer is None else peer
+        if self._ws is not peer:
+            return
         vision = getattr(self, "vision", None)
         if vision is None:
             from desktop.core.vision_capture import VisionCapture
@@ -800,7 +839,7 @@ class Agent:
         reply["device_id"] = config.DEVICE_ID
         reply["token"] = config.WS_TOKEN.strip()
         ws = self._ws
-        if ws is None:
+        if ws is None or ws is not peer:
             return
         try:
             await ws.send(json.dumps(reply))
@@ -869,7 +908,27 @@ class Agent:
             except Exception:
                 log.exception("[state] ошибка проверки состояния")
 
+    async def _receive_command(self, peer, action, cmd_id, arg, confirmed):
+        if self._ws is not peer:
+            return
+        token = _command_socket.set(peer)
+        try:
+            await self._run_command(action, cmd_id, arg, confirmed)
+        finally:
+            _command_socket.reset(token)
+
     async def _run_command(self, action: str, cmd_id: str | None = None,
+                           arg: str = "", confirmed: bool = False):
+        if not isinstance(action, str) or not isinstance(arg, (str, int, float, type(None))):
+            await self._send_result(cmd_id, R.failed("некорректная команда"))
+            return
+        try:
+            await self._execute_command(action.strip(), cmd_id, "" if arg is None else str(arg), confirmed)
+        except Exception as exc:
+            log.warning("Command handler failed (id=%s): %s", cmd_id, type(exc).__name__)
+            await self._send_result(cmd_id, R.failed("ошибка исполнителя: " + type(exc).__name__))
+
+    async def _execute_command(self, action: str, cmd_id: str | None = None,
                            arg: str = "", confirmed: bool = False):
         if not action:
             # Пустое действие — не «готово»: сервер должен узнать, что ничего не сделано.
@@ -878,12 +937,32 @@ class Agent:
             return
         # Канонические имена (browser.*, youtube.*, ext.*, open.app …) —
         # в дополнение к старым (этап 5), до всей диспетчеризации.
+        describe = action in ("screenshot.describe", "screenshot:describe")
         action = _legacy_action(action, arg)
-        log.info(f"command: {action} (id={cmd_id})")
+        if action in ("music.play_pause", "music_play_pause", "music:play_pause") and arg in ("pause", "play"):
+            action, arg = "music." + arg, ""
+        log.info("command: %s (id=%s)", action.partition(":")[0], cmd_id)
 
         async def _send_ack(res: dict, extra: dict | None = None):
             """command_result по контракту {ok, status, detail} (desktop.core.results)."""
             await self._send_result(cmd_id, res, extra)
+
+        if action.partition(":")[0] == "screenshot":
+            if getattr(self, "vision", None) is None:
+                await _send_ack(R.failed("модуль снимков недоступен"))
+                return
+            frame = await asyncio.wait_for(asyncio.to_thread(self.vision.capture, {
+                "purpose": "ask", "request_id": cmd_id,
+                "max_side": config.SCREENSHOT_MAX_SIDE, "quality": config.SCREENSHOT_QUALITY,
+            }), timeout=3.0)
+            if frame.get("status") != "ok":
+                await _send_ack(R.failed("снимок недоступен: " + frame.get("reason", "capture_failed")))
+            else:
+                extra = {"screenshot": frame["image"]}
+                if describe:
+                    extra["describe"] = True
+                await _send_ack(R.done("скриншот"), extra)
+            return
 
         # computer.do (выполнение задачи по шагам) — только вместе с серверным computer_step (решение владельца).
         if action == "computer.do":
@@ -923,21 +1002,18 @@ class Agent:
                 st = await asyncio.to_thread(lambda: launcher.state(key))
                 if not st.get("running"):
                     res = await asyncio.to_thread(launcher.launch, key)
-                    if key == "yandex_music":
+                    if key == "yandex_music" and res.get("ok") and action.startswith("open_app:"):
                         await asyncio.sleep(1.0)
                         from desktop.core import yamusic_app as _ym
                         await asyncio.to_thread(_ym.open_wave)
                     await _send_ack(res)
                     return
-                elif not st.get("with_flag"):
-                    await _send_ack(await asyncio.to_thread(launcher.restart, key))
-                    return
-                elif key == "yandex_music":
-                    from desktop.core import yamusic_app as _ym
-                    res_play = await asyncio.to_thread(_ym.play_pause)
-                    if not res_play:
-                        await asyncio.to_thread(_ym.open_wave)
-                    await _send_ack(R.done("включила Яндекс.Музыку"))
+                if key == "yandex_music":
+                    from desktop.core import yamusic_app as _ym, hands
+                    hwnd = await asyncio.to_thread(_ym._find_yamusic_hwnd)
+                    focused = bool(hwnd) and await asyncio.to_thread(hands._activate_hwnd, hwnd)
+                    await _send_ack(R.done("открыла Яндекс.Музыку") if focused
+                                    else R.failed("не удалось показать окно Яндекс.Музыки"))
                     return
 
         # Управление ПК (п. 2.3): окна, питание, процессы, буфер, экран и звук, сеть, клавиши, файлы.
@@ -1070,10 +1146,10 @@ class Agent:
                             res = await asyncio.to_thread(_ym_play_track, arg)
                             await _send_ack(R.from_legacy(res), extra={"music": res})
                             return
-                        ok = await asyncio.to_thread(_ym.play_pause)
+                        ok = await asyncio.to_thread(_ym.play)
                         detail = "играет" if ok else "SMTC сессия не найдена"
                     elif _mcanon == "music.pause":
-                        ok = await asyncio.to_thread(_ym.play_pause)
+                        ok = await asyncio.to_thread(_ym.pause)
                         detail = "пауза" if ok else "SMTC сессия не найдена"
                     else:
                         ok, detail = False, f"неизвестная команда: {_mcanon}"
@@ -1171,12 +1247,12 @@ class Agent:
         # ── Фолбэк: execute_command (hands.py) ──────────────────────
         try:
             # arg приходит отдельно («volume» + «70») — склеиваем в «volume:70»
-            if action.startswith("snowrunner:") and arg:
+            if action.startswith("snowrunner:") and arg and action.count(":") == 1:
                 full = f"{action}:{arg}"
             else:
                 full = f"{action}:{arg}" if arg and ":" not in action else action
             out = await asyncio.to_thread(execute_command, full)
-            if full in ("system:shutdown", "system:restart") and R.from_legacy(out.get("result"))["ok"]:
+            if full in ("system:shutdown", "system:restart") and R.from_legacy(out)["ok"]:
                 self.bus.emit("power_pending", action=full.split(":")[1], seconds=config.SHUTDOWN_DELAY_S)
             elif full == "system:shutdown_cancel":
                 self.bus.emit("power_cancelled")
@@ -1187,7 +1263,7 @@ class Agent:
                     await _send_ack(R.failed("скриншот не получился"))
             else:
                 log.info(f"→ {out.get('result')}")
-                await _send_ack(R.from_legacy(out.get("result")))
+                await _send_ack(R.from_legacy(out))
         except Exception as e:
             log.error(f"execute_command error: {e}")
             await _send_ack(R.failed(f"ошибка: {e}"))
@@ -1275,7 +1351,10 @@ class Agent:
         if not cmd_id:
             return
         # Локальный раннер живой проверки (desktop.tools.run_action): ответ — ему, не серверу.
-        local = getattr(self, "_local_results", {}).pop(cmd_id, None)
+        peer = _command_socket.get()
+        if peer is not None and peer is not self._ws:
+            return
+        local = getattr(self, "_local_results", {}).pop(cmd_id, None) if peer is None else None
         if local is not None:
             bus = getattr(self, "bus", None)
             if bus is not None:
@@ -1296,8 +1375,8 @@ class Agent:
             bus.emit("command_result", detail=res["detail"], status=res["status"])
         try:
             await self._ws.send(json.dumps(msg))
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("command_result delivery failed id=%s: %s", cmd_id, type(exc).__name__)
 
     async def _kettle_watch(self):
         """
@@ -1424,17 +1503,10 @@ class Agent:
                             await _ws.send(json.dumps(msg, ensure_ascii=False))
                         self.server_link.on_connected(_send_v2)
                     await self._outbox.flush(ws)
-                    apps = await asyncio.to_thread(scan_apps)
-                    if apps:
-                        await ws.send(json.dumps({
-                            "type":      "apps_list",
-                            "device_id": config.DEVICE_ID,
-                            "token":     config.WS_TOKEN,
-                            "apps":      apps,
-                        }))
+                    spawn(self._publish_apps(ws), name="apps-list")
                     self.bus.emit("connection", online=True)
                     _backoff = config.RECONNECT_SEC
-                    log.info("[agent] Подключено к VPS! Приложений: %s", len(apps) if apps else 0)
+                    log.info("[agent] Подключено к VPS!")
                     await self._recv_loop()
             except Exception as e:
                 log.exception("[agent] WS ошибка: %s", e)

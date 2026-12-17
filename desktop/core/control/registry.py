@@ -116,15 +116,35 @@ class _Fs:
 
 
 # ── обработчики ──────────────────────────────────────────────────────
+class AmbiguousWindow(Exception):
+    pass
+
+
 def _target_window(arg: str, ctx: Ctx) -> dict | None:
     """Окно по части заголовка или имени процесса; без аргумента — активное."""
     q = (arg or "").strip().lower()
     if not q:
         return ctx.platform.foreground_window()
+    ranked = []
     for w in ctx.platform.windows():
-        if q in w["title"].lower() or q in (w.get("process") or "").lower():
-            return w
-    return None
+        title = (w.get("title") or "").strip().lower()
+        process = (w.get("process") or "").lower()
+        if q == title:
+            score = 3
+        elif q in (process, process.removesuffix(".exe")):
+            score = 2
+        elif q in title or q in process:
+            score = 1
+        else:
+            continue
+        ranked.append((score, w))
+    if not ranked:
+        return None
+    best = max(score for score, _ in ranked)
+    matches = [w for score, w in ranked if score == best]
+    if len(matches) > 1:
+        raise AmbiguousWindow
+    return matches[0]
 
 
 def _window_state(state: str):
@@ -556,6 +576,8 @@ def execute(action: str, arg: str = "", confirmed: bool = False, ctx: Ctx | None
         else:
             try:
                 res = a.fn(arg, ctx)
+            except AmbiguousWindow:
+                res = R.failed("нашла несколько окон, уточни заголовок")
             except NotImplementedError:
                 res = R.unsupported("недоступно на этой системе")
             except PermissionError:

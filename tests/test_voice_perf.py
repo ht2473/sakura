@@ -126,7 +126,7 @@ def test_turn_line_has_all_stages(env, caplog):
     assert m["first_token"] <= m["llm_done"] <= m["first_audio"] <= m["tts_end"]
     assert m["verdict"] <= m["first_audio"]
     assert t.kind == "conversation"
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[turn] ")]
+    lines = [r.getMessage() for r in caplog.records if r.name == "sakura.turn" and r.getMessage().startswith("[turn] ")]
     assert len(lines) == 1 and t.turn_id in lines[0] and "kind=conversation" in lines[0]
     for k in turn_timing.STAGES:
         assert f" {k}=" in lines[0]

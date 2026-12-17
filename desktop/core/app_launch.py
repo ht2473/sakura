@@ -27,7 +27,7 @@ EXE_NAME = "Яндекс Музыка.exe"
 APPS = {
     "yandex_music": {
         "title": "Яндекс.Музыка",
-        "names": ("яндекс музыка", "яндекс.музыка", "yandex music", "yandex_music", "музыка"),
+        "names": ("яндекс музыка", "яндекс.музыка", "yandex music", "yandex_music", "музыка", "музыку", "яндекс музыку", "яндекс.музыку"),
         "exe": EXE_NAME,
         "allowed": (A11Y_FLAG,),
         "default": (A11Y_FLAG,),
@@ -43,7 +43,7 @@ START_TIMEOUT_S = 15.0
 def app_key(name: str) -> str | None:
     n = (name or "").strip().lower()
     for key, spec in APPS.items():
-        if n == key or any(a in n for a in spec["names"]):
+        if n == key or n in spec["names"]:
             return key
     return None
 

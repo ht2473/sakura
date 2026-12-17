@@ -78,6 +78,46 @@
       }
     },
     {
+      "name": "tabs_reload",
+      "description": "Жёстко обновить текущую вкладку (Ctrl+F5, без кэша) — если пропали кнопки или зависла страница.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "bypass_cache": {
+            "type": "boolean",
+            "description": "сбросить кэш (Ctrl+F5), по умолчанию true"
+          },
+          "note": {
+            "type": "string",
+            "description": "что делаю и зачем, до 200 символов"
+          }
+        },
+        "required": [
+          "note"
+        ]
+      }
+    },
+    {
+      "name": "tabs_navigate",
+      "description": "Перейти по адресу в текущей вкладке (не открывая новую).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string",
+            "description": "что делаю и зачем, до 200 символов"
+          }
+        },
+        "required": [
+          "url",
+          "note"
+        ]
+      }
+    },
+    {
       "name": "page_observe",
       "description": "Свежий снимок активной вкладки.",
       "parameters": {
