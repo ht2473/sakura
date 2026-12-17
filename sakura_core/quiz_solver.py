@@ -113,9 +113,10 @@ SHAPES = {
 STYLE_FULL = (
     "reasoning — разбор по шагам с исключением неверных вариантов "
     "(1–4 коротких предложения, без пересказа условия), confidence — целое 0–100. "
-    "Если задача требует вычислений (арифметика, проценты, статистика, регрессия, таблицы, формулы), "
-    "запиши точный расчёт на Python в поле calc (числа/списки/выражения, например: "
-    "x=[1,2,3]; y=[4,5,6]; sum(x)/len(x)) — сервер вычислит его точно."
+    "calc — ОБЯЗАТЕЛЬНО запиши короткий расчёт на Python для ЛЮБЫХ вычислений "
+    "(арифметика, проценты, статистика, таблицы, формулы, регрессия ols(x,y)), "
+    "например: \"x=[1,2,3]; y=[4,5,6]; ols(x,y)['b']\" — сервер вычислит его точно. "
+    "Если вопрос теоретический без вычислений — оставь calc пустым \"\"."
 )
 STYLE_SHORT = "Времени мало: reasoning — одно короткое предложение, confidence (0–100), сразу ответ."
 STYLE_ANSWER = "Без рассуждений: сразу ответ."
@@ -292,7 +293,7 @@ def build_prompt(question: dict, *, has_crop: bool, short: bool, answer_only: bo
         media="К вопросу приложен кадр-вырезка с ним." if has_crop else "",
         rule=rule, shape=shape,
         style=STYLE_ANSWER if answer_only else (STYLE_SHORT if short else STYLE_FULL),
-        head="{" if answer_only else '{"reasoning": "...", "confidence": 90, ')
+        head="{" if answer_only else '{"reasoning": "...", "confidence": 90, "calc": "", ')
 
 
 def build_arbiter_prompt(question: dict, *, has_crop: bool, ans_a: str, reason_a: str,
@@ -931,7 +932,7 @@ async def _verify_and_arbitrate(question: dict, parts: list, primary: dict, *,
     try:
         second = await _single_pass(
             question, parts, chain=verify_chain, prompt=prompt2,
-            max_tok=max_tok, think_lvl="medium", temp=RETRY_TEMPERATURE,
+            max_tok=max_tok, think_lvl="high", temp=RETRY_TEMPERATURE,
             answer_only=False, limiter=limiter, on_event=on_event,
         )
         primary["tokens"] += second["tokens"]

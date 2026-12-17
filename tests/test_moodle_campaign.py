@@ -416,7 +416,7 @@ def test_calc_refinement_and_missing_confidence_still_verifies(monkeypatch):
     assert res["answer"] == {"refs": ["f0:e2"]}
     assert [c[0] for c in calls] == ["gemma-4-31b-it", "gemma-4-31b-it", "gemma-4-26b-a4b-it"]
     assert calls[0][1] >= 3072
-    assert calls[2][2] == "medium"
+    assert calls[2][2] == "high"
 
 
 def test_pairs_loose_validation_and_verifier_31b_fallback(monkeypatch):
