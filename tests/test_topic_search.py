@@ -127,3 +127,97 @@ def test_real_local_encoder():
 def test_conversation_trigger_cannot_steal_a_followup(text, expected):
     from modules.fortune_cookie import is_fortune_request
     assert is_fortune_request(text) is expected
+
+
+@pytest.mark.parametrize("text", [
+    "А что с ним?", "А с ним что?", "Она дорогая?", "Он надёжный?",
+    "А как насчёт неё?", "Что о нём?", "А что с ними?",
+])
+def test_unresolved_pronoun_asks_without_running_encoder(text, monkeypatch):
+    search = TopicSearch()
+    score = Mock(return_value="t1")
+    monkeypatch.setattr(search, "_score", score)
+    router = seeded(search)
+    reply = ask(router, text)
+    assert reply.reply and reply.source == "session" and not reply.actions
+    assert router.session.dialog.unresolved("pc").query == text
+    score.assert_not_called()
+
+
+def test_clarification_keeps_original_question_and_resumes_only_selected_topic():
+    router = seeded(None)
+    assert ask(router, "А что с ним?").reply
+    turn = DialogTurn()
+    result = ask(router, "Про грузовик", turn=turn)
+    assert not result.actions and "Azov" in turn.hint and "что с ним" in turn.hint
+    assert "борщ" not in turn.hint
+    assert router.session.dialog.unresolved("pc") is None
+
+
+def test_pronoun_with_one_topic_can_continue():
+    router = Router([])
+    router.session.dialog.chat("pc", "Выбираю шлем", "new", DialogTurn())
+    turn = DialogTurn()
+    assert not ask(router, "Он лёгкий?", turn=turn).reply
+    assert "шлем" in turn.hint
+
+
+def test_topic_summary_prioritizes_latest_and_avoids_repeating_extracted_goal():
+    from sakura_core.topic_search import _document
+
+    doc = _document({"topic": "Хочу научиться рисовать!", "last": "С чего начать?",
+                     "reply": "Попробуй уголь.", "earlier": ["первая встреча", "вторая встреча"],
+                     "purpose": {"goal": "научиться рисовать", "constraints": ["за неделю"]},
+                     "objects": [{"name": "Уголь", "reported": {"цена": "900"}}]})
+    assert doc.casefold().count("рисовать") == doc.casefold().count("уголь") == 1
+    assert "за неделю" in doc and "цена" in doc and "900" not in doc
+    assert doc.index("Попробуй") < doc.index("вторая") < doc.index("первая")
+
+
+def test_topic_cache_follows_text_and_never_introduces_candidates(monkeypatch):
+    import sakura_core.topic_search as module
+
+    search = TopicSearch()
+    search._model = object()
+    encode = Mock(side_effect=lambda text: object())
+    rank = Mock(return_value=None)
+    monkeypatch.setattr(search, "_encode", encode)
+    monkeypatch.setattr(module, "_rank", rank)
+    docs = {"a": "старый текст", "b": "другая тема"}
+    search._score("первый запрос", docs)
+    first = rank.call_args.args[1]
+    search._score("второй запрос", {"new_id": docs["b"], "a": "новый текст"})
+    second = rank.call_args.args[1]
+    assert set(second) == {"a", "new_id"}
+    assert second["new_id"] is first["b"] and second["a"] is not first["a"]
+    assert encode.call_count == 5
+    assert len(search._previous) == 2 and all(isinstance(k, bytes) for k in search._previous)
+    assert first["a"] not in search._previous.values()
+
+
+def test_busy_encoder_does_not_queue_another_turn():
+    search = TopicSearch()
+    with search._lock:
+        assert search._score("вопрос", {"a": "первая", "b": "вторая"}) is None
+    assert not search._disabled
+
+
+def test_two_views_must_support_same_topic_regardless_of_order():
+    np = pytest.importorskip("numpy")
+    from sakura_core.topic_search import _rank
+
+    query = np.array([[1., 0.], [1., 0.]])
+
+    def row(full, terms):
+        values = np.array([full, terms])
+        return np.column_stack((values, np.sqrt(1 - values ** 2)))
+
+    for a, b, expected in [
+        (row(.9, .88), row(.8, .83), "a"),
+        (row(.84, .98), row(.87, .78), None),
+        (row(.85, .98), row(.85, .78), None),
+        (row(.85, .98), row(.846, .78), None),
+        (row(.77, .98), row(.74, .82), None),
+    ]:
+        assert _rank(query, {"a": a, "b": b}) == expected
+        assert _rank(query, {"b": b, "a": a}) == expected
