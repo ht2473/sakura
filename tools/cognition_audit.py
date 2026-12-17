@@ -258,4 +258,11 @@ if __name__ == "__main__":
                               SECURE_DIR="memory/secure", PERSONA_DIR="memory/persona")
             asyncio.run(audit())
         finally:
-            os.chdir(cwd)
+            try:
+                # Windows cannot remove a temporary directory with open SQLite handles.
+                for name in ("modules.chat_log", "memory.db"):
+                    module = sys.modules.get(name)
+                    if module is not None:
+                        module.close()
+            finally:
+                os.chdir(cwd)

@@ -203,9 +203,32 @@ async def _deliver(event, send):
     return "sent"
 
 
+async def _game_check(ws, device):
+    import base64
+    from modules import state
+    from modules.game_detector import detect_game_event, make_event_prompt
+    from modules.tts_server import stream_tts_to_device
+    from sakura_core.vision import capture
+    from sakura_core.vision.glance import instance
+
+    async def allowed():
+        return (state.connected_devices.get(device) is ws and instance().enabled()
+                and await optional_allowed("game"))
+
+    if not capture.supports(device) or not await allowed():
+        return
+    frame = await capture.request(device, "glance", need_change=True)
+    if not isinstance(frame, capture.Frame) or not await allowed():
+        return
+    event = await detect_game_event(base64.b64encode(frame.image).decode("ascii"), device)
+    if event and await allowed():
+        reply = await _render(Event("game", device, "", prompt=make_event_prompt(event)))
+        if reply and await allowed():
+            await stream_tts_to_device(reply, ws, device, literal=True, reply_kind="proactive")
+
+
 async def _maintenance():
     global _last_weather_refresh
-    from modules.state import _pending_event_check
     from adapters.voice import _get_active_ws
     from modules.game_detector import should_check_event
     from modules.weather import get_weather, apply_weather_to_mood
@@ -214,8 +237,7 @@ async def _maintenance():
         ws, device = _get_active_ws()
         if (ws and device and instance().enabled() and await optional_allowed("game")
                 and await asyncio.to_thread(should_check_event, device)):
-            await ws.send('{"type":"command","action":"screenshot:"}')
-            _pending_event_check[device] = True
+            await _game_check(ws, device)
     except Exception as exc:
         log.debug("Game check: %s", type(exc).__name__)
     if time.monotonic() - _last_weather_refresh > 1800:

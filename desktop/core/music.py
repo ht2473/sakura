@@ -343,14 +343,12 @@ async def _smtc_control(action: str) -> bool:
             return False
 
         if action == "play_pause":
-            await session.try_toggle_play_pause_async()
+            return bool(await session.try_toggle_play_pause_async())
         elif action == "next":
-            await session.try_skip_next_async()
+            return bool(await session.try_skip_next_async())
         elif action == "prev":
-            await session.try_skip_previous_async()
-        else:
-            return False
-        return True
+            return bool(await session.try_skip_previous_async())
+        return False
     except Exception as e:
         log.debug(f"[music] SMTC control {action}: {e}")
         return False

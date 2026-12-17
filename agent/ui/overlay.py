@@ -26,7 +26,12 @@ from PyQt6.QtWidgets import (QApplication, QGraphicsDropShadowEffect,
                              QLineEdit, QPushButton, QSizeGrip, QTextEdit,
                              QVBoxLayout, QWidget)
 
-import config
+if __package__ == "agent.ui":
+    from desktop.core import config
+    from agent.core.idle import idle_seconds
+else:
+    import config
+    from core.idle import idle_seconds
 
 _log = logging.getLogger("sakura.overlay")
 _PAINT_CPU_WINDOW_SECONDS = 60.0
@@ -839,7 +844,6 @@ class Overlay(QWidget):
 
     # ── игровой режим: только ядро + клик-сквозь ────────────────────
     def animate_arrival(self):
-        from core.idle import idle_seconds
         _log.info("[overlay] arrival: opacity %.1f -> 1.0 (ввод %.0f с назад)",
                   self.windowOpacity(), idle_seconds())
         self.setWindowOpacity(0.0)
@@ -856,7 +860,6 @@ class Overlay(QWidget):
     def animate_departure(self):
         # Сервер присылает «уход», когда фокус переключился на другое устройство.
         # Пока человек работает за этим компьютером — не гасим окно.
-        from core.idle import idle_seconds
         idle = idle_seconds()
         if idle < config.OVERLAY_DEPART_IDLE_S:
             _log.info("[overlay] departure проигнорирован: ввод %.0f с назад", idle)

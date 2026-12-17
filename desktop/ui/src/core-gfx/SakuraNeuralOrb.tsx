@@ -498,58 +498,58 @@ export function SakuraNeuralOrb({
     bloom: BloomPipeline | null;
   } | null>(null);
 
-  if (!simRef.current) {
-    const cfg = STATE_CONFIGS[state];
-    const rng = createSeededRandom(2202);
-    simRef.current = {
-      init: true,
-      live: {
-        rotSpeed: cfg.rotSpeed,
-        driftSpeed: cfg.driftSpeed,
-        pulseSpeed: cfg.pulseSpeed,
-        synapseBoost: cfg.synapseBoost,
-        waveAmp: cfg.waveAmp,
-        petalSpeed: cfg.petalSpeed,
-        dim: cfg.dim,
-        bloom: cfg.bloom,
-        audio: 0,
-        audioVel: 0,
-        coreInner: [...cfg.coreInner],
-        coreMid: [...cfg.coreMid],
-        coreOuter: [...cfg.coreOuter],
-        synapseMain: [...cfg.synapseMain],
-        synapseAlt: [...cfg.synapseAlt],
-        nodeMain: [...cfg.nodeMain],
-        nodeAlt: [...cfg.nodeAlt],
-        ringA: [...cfg.ringA],
-        ringB: [...cfg.ringB],
-      },
-      orbRotY: 0,
-      orbRotX: 0,
-      driftPhase: 0,
-      pulsePhase: 0,
-      ringPhase: 0,
-      tiltPhase: 0,
-      nodePhase: 0,
-      audioPhaseA: 0,
-      audioPhaseB: 0,
-      audioPhaseC: 0,
-      rng,
-      petals: createPetals(rng),
-      proj: Array.from({ length: SWARM_COUNT }, () => ({
-        x: 0, y: 0, rx: 0, ry: 0, rz: 0, s: 1, cyan: false, size: 1, phase: 0,
-      })),
-      bloom: null,
-    };
-  }
-
   const targetFps = fps ?? DEFAULT_ORB_FPS[state];
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    const sim = simRef.current!;
+    if (!simRef.current) {
+      const cfg = STATE_CONFIGS[stateRef.current];
+      const rng = createSeededRandom(2202);
+      simRef.current = {
+        init: true,
+        live: {
+          rotSpeed: cfg.rotSpeed,
+          driftSpeed: cfg.driftSpeed,
+          pulseSpeed: cfg.pulseSpeed,
+          synapseBoost: cfg.synapseBoost,
+          waveAmp: cfg.waveAmp,
+          petalSpeed: cfg.petalSpeed,
+          dim: cfg.dim,
+          bloom: cfg.bloom,
+          audio: 0,
+          audioVel: 0,
+          coreInner: [...cfg.coreInner],
+          coreMid: [...cfg.coreMid],
+          coreOuter: [...cfg.coreOuter],
+          synapseMain: [...cfg.synapseMain],
+          synapseAlt: [...cfg.synapseAlt],
+          nodeMain: [...cfg.nodeMain],
+          nodeAlt: [...cfg.nodeAlt],
+          ringA: [...cfg.ringA],
+          ringB: [...cfg.ringB],
+        },
+        orbRotY: 0,
+        orbRotX: 0,
+        driftPhase: 0,
+        pulsePhase: 0,
+        ringPhase: 0,
+        tiltPhase: 0,
+        nodePhase: 0,
+        audioPhaseA: 0,
+        audioPhaseB: 0,
+        audioPhaseC: 0,
+        rng,
+        petals: createPetals(rng),
+        proj: Array.from({ length: SWARM_COUNT }, () => ({
+          x: 0, y: 0, rx: 0, ry: 0, rz: 0, s: 1, cyan: false, size: 1, phase: 0,
+        })),
+        bloom: null,
+      };
+    }
+
+    const sim = simRef.current;
     if (!sim.bloom && ctx) {
       sim.bloom = new BloomPipeline();
     }

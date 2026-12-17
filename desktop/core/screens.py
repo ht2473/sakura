@@ -59,9 +59,11 @@ def parse_target(value: Any) -> Optional[Bounds]:
 
 def set_target(value: Any) -> Optional[Bounds]:
     """Применить выбор монитора (из настроек). None — основной монитор."""
-    global _target, _target_meta
+    global _target, _target_meta, _last_shot_size
     b = parse_target(value)
     with _lock:
+        if _target != b:
+            _last_shot_size = None
         _target = b
         _target_meta = {k: value.get(k) for k in ("id", "label")} if (b and isinstance(value, dict)) else {}
     log.info("[screens] экран Сакуры: %s", f"{b.width}x{b.height} @ {b.x},{b.y}" if b else "основной")
@@ -83,13 +85,27 @@ def describe() -> dict:
 
 def grab(grabber: Callable[..., Any] | None = None):
     """Кадр выбранного монитора (PIL.Image) или основного, если выбора нет."""
-    if grabber is None:
-        from PIL import ImageGrab
-        grabber = ImageGrab.grab
     b = target()
-    if b is None:
-        return grabber(all_screens=False)
-    return grabber(bbox=b.bbox, all_screens=True)
+    kwargs = {"bbox": b.bbox, "all_screens": True} if b else {"all_screens": False}
+    if grabber is not None:
+        return grabber(**kwargs)
+    from PIL import Image, ImageGrab
+    try:
+        return ImageGrab.grab(**kwargs)
+    except OSError:
+        # Never substitute the entire virtual desktop for a single monitor.
+        import mss
+        factory = getattr(mss, "MSS", None) or mss.mss
+        with factory() as backend:
+            if b is not None:
+                region = {"left": b.x, "top": b.y, "width": b.width, "height": b.height}
+            else:
+                region = next((m for m in backend.monitors[1:]
+                               if m["left"] == 0 and m["top"] == 0), None)
+                if region is None:
+                    raise
+            shot = backend.grab(region)
+            return Image.frombytes("RGB", shot.size, shot.rgb)
 
 
 def note_shot_size(width: int, height: int) -> None:

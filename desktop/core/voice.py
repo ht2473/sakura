@@ -266,6 +266,10 @@ class Player:
         self._last_win_endpoint_id, _ = _get_windows_default_endpoint()
         self._resuming_from_underrun = False
         self._reset_response()
+        if sd is None:
+            self._output_disabled = True
+            log.warning("[voice] sounddevice unavailable, audio output disabled")
+            return
         self._open_stream()
         # Виртуальный кабель открывает сторожевой поток, а не конструктор:
         # поиск кабеля пробует реальные аудиопотоки, это медленно и может
@@ -471,7 +475,7 @@ class Player:
     def feed(self, pcm: bytes, rate: int | None = None, fmt: str = "json"):
         """Добавляет PCM (16 бит, моно) в буфер. rate — частота чанка: если она не совпадает
         с частотой выхода, звук пересчитывается, иначе голос звучит выше или ниже («другой голос»)."""
-        if not pcm:
+        if not pcm or getattr(self, "_output_disabled", False):
             return
         rate = int(rate) if rate else self._rate
         if rate != self._rate:

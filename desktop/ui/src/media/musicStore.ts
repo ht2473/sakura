@@ -395,6 +395,7 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
         switch (cmd) {
           case "toggle": return s.toggle();
           case "pause": if (s.status === "playing") return s.toggle(); return;
+          case "play": if (s.status === "paused") return s.toggle(); return;
           case "next": return s.next();
           case "prev": return s.prev();
           case "prevTrack": return s.prevTrack();

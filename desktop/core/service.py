@@ -536,7 +536,13 @@ class CoreService:
     async def cmd_quick_action(self, msg: dict):
         kind, arg = msg.get("id"), msg.get("arg")
         if kind == "screenshot":
-            jpeg_b64 = await asyncio.to_thread(self.hands.take_screenshot)  # base64 JPEG
+            vision = getattr(getattr(self, "_agent", None), "vision", None)
+            if vision is None:
+                raise ApiError("starting", "модуль снимков ещё не готов")
+            frame = await asyncio.to_thread(vision.capture, {"purpose": "ask"})
+            if frame.get("status") != "ok":
+                raise ApiError("failed", "снимок недоступен: " + frame.get("reason", "capture_failed"))
+            jpeg_b64 = frame.get("image")
             if not jpeg_b64:
                 raise ApiError("failed", "скриншот не получился")
             return {"image": jpeg_b64}

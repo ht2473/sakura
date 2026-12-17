@@ -57,6 +57,7 @@ def test_names_unchanged_for_desktop():
     assert args == {
         "tabs_list": ["note"], "tabs_activate": ["note", "tab_id"],
         "tabs_new": ["note", "url"], "tabs_close": ["note", "tab_id"],
+        "tabs_reload": ["bypass_cache", "note"], "tabs_navigate": ["note", "url"],
         "page_observe": ["note"], "page_act": ["action", "key", "note", "ref", "text"],
         "page_shot": ["crop_ref", "note"], "page_forms": ["note"], "page_questions": ["note"],
         "page_fill_form": ["fields", "note", "submit_ref"],
