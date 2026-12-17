@@ -60,6 +60,8 @@ class Ticket:
         self.pcm = 0
         self.turn_complete = False
         self.embedding_tokens = 0
+        self._settle_lock = threading.Lock()
+        self._settled = False
 
     def observe(self, response):
         if not self.owner:
@@ -79,9 +81,13 @@ class Ticket:
             return
         u = self.usage
         inputs = getattr(u, "prompt_token_count", 0) or self.embedding_tokens
-        outputs = (getattr(u, "candidates_token_count", 0) or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
+        candidates = getattr(u, "candidates_token_count", 0) or 0
+        thoughts = getattr(u, "thoughts_token_count", 0) or 0
         total = getattr(u, "total_token_count", 0) or 0
-        outputs = max(outputs, total - inputs)
+        if any(isinstance(n, bool) or not isinstance(n, int) or n < 0
+               for n in (inputs, candidates, thoughts, total)):
+            return  # malformed usage must never refund a reservation
+        outputs = max(candidates + thoughts, total - inputs)
         if self.key[1].endswith("tts") and not self.turn_complete:
             return  # consumer closed before the end of the audio turn
         if self.key[1].endswith("tts") and self.pcm:
@@ -90,10 +96,17 @@ class Ticket:
         if not outputs and (not inputs or self.rates[1]):
             return
         amount = ((inputs or self.inputs) * self.rates[0] + outputs * self.rates[1] + 99) // 100
-        try:
-            self.owner.adjust(self.key, amount - self.reserved)
-        except sqlite3.Error:
-            log.exception("API reconciliation failed, retaining reservation")
+        # A retry of the same completion must not release another concurrent
+        # request's reserve. Failed database writes may safely be retried.
+        with self._settle_lock:
+            if self._settled:
+                return
+            try:
+                self.owner.adjust(self.key, amount - self.reserved)
+            except sqlite3.Error:
+                log.exception("API reconciliation failed, retaining reservation")
+            else:
+                self._settled = True
 
 
 class Ledger:
