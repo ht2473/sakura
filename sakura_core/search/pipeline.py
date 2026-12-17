@@ -11,6 +11,9 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import hashlib
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -59,8 +62,17 @@ class Evidence:
 _cache: dict[tuple, tuple[float, Evidence]] = {}
 
 
-def _key(question: str, entity: str, channel: str) -> tuple:
-    return (" ".join(question.lower().split()), entity.lower(), "deep" if BUDGETS[channel].enrich else "fast")
+CACHE_LIMIT = 128
+
+
+def _key(question, subject, channel, fast, dialogue, screen, hint):
+    # The same follow-up can refer to unrelated subjects. Only retain a
+    # fingerprint of the planner inputs, never the screen or chat itself.
+    extra = json.dumps([dialogue[-800:] if dialogue and not fast else "",
+                        screen[:400] if screen and not fast else "", hint or ""],
+                       ensure_ascii=False)
+    return (question.casefold(), subject.casefold(), channel, fast,
+            hashlib.sha256(extra.encode()).digest())
 
 
 def reset_cache() -> None:
@@ -88,6 +100,18 @@ async def run(question: str, *, channel: str = "text", subject: str | None = Non
               active_window: str | None = None, dialogue: str = "", screen: str = "",
               hint: str = "", fast: bool = False) -> Evidence:
     """Найти доказательства для ответа. Не бросает исключений."""
+    if channel not in BUDGETS:
+        channel = "text"
+    try:
+        # Model retries and provider fallbacks share a single deadline.
+        async with asyncio.timeout(BUDGETS[channel].total):
+            return await _run(question, channel, subject, active_window, dialogue, screen, hint, fast)
+    except TimeoutError:
+        log.info("[search] истёк бюджет времени канала %s", channel)
+        return Evidence()
+
+
+async def _run(question, channel, subject, active_window, dialogue, screen, hint, fast):
     from sakura_core.search import context, pages, plan, rank
     budget = BUDGETS.get(channel, BUDGETS["text"])
     t0 = time.monotonic()
@@ -107,11 +131,11 @@ async def run(question: str, *, channel: str = "text", subject: str | None = Non
     if subject is None:
         subject = context.resolve_subject(active_window)
 
-    base_key = _key(question, subject, channel)
+    base_key = _key(question, subject, channel, fast, dialogue, screen, hint)
     cached = _cache.get(base_key)
     if cached and time.monotonic() - cached[0] < CACHE_TTL_S:
         log.info(f"[search] кэш: «{subject}» {len(cached[1].items)} стр.")
-        return cached[1]
+        return copy.deepcopy(cached[1])
 
     t = time.monotonic()
     if fast:
@@ -125,13 +149,6 @@ async def run(question: str, *, channel: str = "text", subject: str | None = Non
                             timeout=min(budget.plan, left()))
         t = mark("план", t)
     entity = p.entity or subject
-
-    key = _key(question, entity, channel)
-    if key != base_key:
-        cached = _cache.get(key)
-        if cached and time.monotonic() - cached[0] < CACHE_TTL_S:
-            log.info(f"[search] кэш: «{entity}» {len(cached[1].items)} стр.")
-            return cached[1]
 
     try:
         remaining = left()
@@ -169,7 +186,11 @@ async def run(question: str, *, channel: str = "text", subject: str | None = Non
              f"найдено={len(items)} отобрано={len(picked)} за {total}с {marks}")
     if ev.ok:
         now = time.monotonic()
-        _cache[key] = (now, ev)
-        if key != base_key:
-            _cache[base_key] = (now, ev)
+        if len(_cache) >= CACHE_LIMIT:
+            for old, (stamp, _) in list(_cache.items()):
+                if now - stamp >= CACHE_TTL_S:
+                    del _cache[old]
+            if len(_cache) >= CACHE_LIMIT:
+                del _cache[next(iter(_cache))]
+        _cache[base_key] = (now, copy.deepcopy(ev))
     return ev

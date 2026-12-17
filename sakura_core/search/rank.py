@@ -33,12 +33,18 @@ def _norm(text: str) -> str:
 
 def by_words(items: list[dict], entity: str) -> list[dict]:
     """Все слова названия есть в адресе, заголовке или выдержке."""
-    words = [w for w in _norm(entity).split() if len(w) >= 3]
-    if not words:
+    tokens = _norm(entity).split()
+    if not tokens:
         return list(items)
-    return [it for it in items
-            if all(w in _norm(" ".join((it.get("url", ""), it.get("title", ""), it.get("text", ""))))
-                   for w in words)]
+    # Keep model numbers and short names. A substring in an unrelated
+    # product name cannot by itself identify the requested entity.
+    required = {w for w in tokens if len(w) >= 3 or any(c.isdigit() for c in w)} or set(tokens)
+    matches = []
+    for it in items:
+        haystack = " ".join(it.get(field) or "" for field in ("url", "title", "text"))
+        if required.issubset(_norm(haystack).split()):
+            matches.append(it)
+    return matches
 
 
 def parse(text: str, count: int) -> list[int] | None:
