@@ -93,7 +93,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   private val pinchReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      if (intent.action == SakuraLinkClient.ACTION_DOUBLE_PINCH) {
+      if (isForegroundActive && intent.action == SakuraLinkClient.ACTION_DOUBLE_PINCH) {
         handlePinchOrTap("imu_pinch")
       }
     }
@@ -164,7 +164,6 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     requestMissingPermissions()
 
     SakuraLinkService.start(applicationContext)
-    SakuraPinchSensorService.sync(applicationContext)
 
     lifecycleScope.launch {
       while (isActive) {
@@ -203,7 +202,13 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       isFocusableInTouchMode = true
       isClickable = true
       defaultFocusHighlightEnabled = false
-      contentDescription = "Sakura Orb"
+      contentDescription = "Сакура. Удерживайте для настройки жеста"
+      setOnLongClickListener {
+        if (coreState == CoreState.IDLE || coreState == CoreState.WAITING) {
+          startActivity(Intent(this@SakuraHomeActivity, PinchSettingsActivity::class.java))
+        }
+        true
+      }
       setOnClickListener {
         handlePinchOrTap("orb_click")
       }
@@ -304,7 +309,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     }
 
     // 3. Second pinch during speaking / reply card -> barge-in (stop TTS on phone) & return to IDLE
-    if (coreState == CoreState.SPEAKING || (coreState != CoreState.ALERT && replyText.isNotBlank())) {
+    if (coreState == CoreState.SPEAKING || replyText.isNotBlank()) {
       SakuraGestureDispatcher.vibrateShort(this, 25L)
       val wasSpeaking = coreState == CoreState.SPEAKING
       turnSeq++
@@ -351,12 +356,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
           }
           if (turnSeq != myTurn) return@launch
           if (!acked) {
-            Log.w(TAG, "No ACK from A34 for $effectiveMic mic; falling back to local Watch mic")
-            if (coreState == CoreState.LISTENING) {
-              activeMicTarget = "watch"
-              renderState()
-              startLocalWatchMic()
-            }
+            if (coreState == CoreState.LISTENING) showErrorFeedback("Нет подтверждения от телефона")
           } else if (coreState == CoreState.LISTENING) {
             scheduleListeningSafetyTimeout(14_000L, "VPS не ответил")
           }
@@ -412,7 +412,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       }
       if (turnSeq != myTurn) return@launch
       if (!acked) {
-        showErrorFeedback("Нет связи с телефоном")
+        if (coreState != CoreState.ALERT) showErrorFeedback("Нет связи с телефоном")
       } else {
         Log.i(TAG, "Watch UserContextEnvelope ACKed by A34 (audio ${b64.length} chars, req=$reqId)")
         scheduleListeningSafetyTimeout(20_000L, "VPS не ответил")
@@ -563,6 +563,13 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   private fun renderState() {
     val ambientNow = isSystemAmbient || isSoftAod
+    val visible = isForegroundActive && !ambientNow && replyText.isBlank() &&
+      !SakuraPinchSensorService.configuring
+    SakuraLinkClient.cards.take(SystemClock.elapsedRealtime(), visible, coreState)?.let {
+      coreState = CoreState.ALERT
+      replyText = it
+      scheduleReplyDismiss(10_000L)
+    }
     val visualState = if (ambientNow) CoreState.AOD else coreState
     glView.renderer.setCoreState(visualState)
     hudOverlay.render(
@@ -582,7 +589,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   override fun onTelemetryUpdated(telemetry: ClanTelemetry, remoteState: String?) {
     runOnUiThread {
-      if (coreState !in setOf(CoreState.LISTENING, CoreState.THINKING, CoreState.SPEAKING) && !remoteState.isNullOrBlank()) {
+      if (replyText.isBlank() && coreState !in setOf(CoreState.LISTENING, CoreState.THINKING, CoreState.SPEAKING) && !remoteState.isNullOrBlank()) {
         val mapped = when (remoteState.lowercase(Locale.ROOT)) {
           "listening" -> CoreState.LISTENING
           "thinking" -> CoreState.THINKING
@@ -601,6 +608,10 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   override fun onReplyReceived(text: String, state: String?) {
     runOnUiThread {
+      if (state == "alert") {
+        renderState()
+        return@runOnUiThread
+      }
       listeningTimeoutJob?.cancel()
       wakeFromSoftAod()
       replyText = text
@@ -755,6 +766,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
   override fun onResume() {
     super.onResume()
     isForegroundActive = true
+    if (!SakuraPinchSensorService.configuring) SakuraPinchSensorService.sync(applicationContext)
     glView.onResume()
     glView.renderer.resetFrameClock()
     if (!isSystemAmbient) {

@@ -16,6 +16,7 @@ import {
   isHeadphonesConnected,
   isWatchBluetoothConnected,
   sendWatchError,
+  sendWatchAlert,
   sendWatchReply,
   sendWatchTelemetry,
   setJsForegroundActive,
@@ -29,6 +30,7 @@ let started = false;
 let interval: ReturnType<typeof setInterval> | null = null;
 let unsubscribeRequest: { remove: () => void } | null = null;
 let unsubscribeChat: (() => void) | null = null;
+let unsubscribeNotification: (() => void) | null = null;
 let unsubscribeReply: (() => void) | null = null;
 let unsubscribeTelemetry: { remove: () => void } | null = null;
 let unsubscribeNfc: { remove: () => void } | null = null;
@@ -432,7 +434,7 @@ export function startWatchBridge() {
       }
       // Claim command from native 500ms fallback watchdog only if JS WS is actually connected
       if (reqId && sakuraClient.getStatus() === 'connected') {
-        ackWatchRequest(reqId);
+        if (!ackWatchRequest(reqId)) return;
       } else if (reqId) {
         // Let SakuraNativeTransport handle this command directly when JS WS is offline
         console.info('[SakuraWatch] JS WS offline — yielding watch command to SakuraNativeTransport');
@@ -521,9 +523,24 @@ export function startWatchBridge() {
   });
   syncNfcReaderState();
 
+  function alertWatch(text: string) {
+    if (!sakuraClient.isUsingNativeTransport() && usePhoneSettingsStore.getState().notificationsEnabled) {
+      void sendWatchAlert(text).catch(() => {});
+    }
+  }
+
+  unsubscribeNotification = sakuraClient.on('notification', (payload) => {
+    const body = payload?.body || payload?.text || payload?.message;
+    if (typeof body === 'string') alertWatch(body);
+  });
+
   unsubscribeChat = sakuraClient.on('chat_message', (payload) => {
     const message = payload?.message;
     if (message?.role === 'assistant' && typeof message.text === 'string') {
+      if (message.kind === 'proactive' || message.channel === 'proactive') {
+        alertWatch(message.text);
+        return;
+      }
       coreState = 'speaking';
       void push();
       if (!sakuraClient.isUsingNativeTransport()) {
@@ -536,6 +553,10 @@ export function startWatchBridge() {
 
   unsubscribeReply = sakuraClient.on('reply', (payload) => {
     if (typeof payload?.text === 'string' && payload.text.trim()) {
+      if (payload.kind === 'proactive') {
+        alertWatch(payload.text);
+        return;
+      }
       coreState = 'speaking';
       void push();
       if (!sakuraClient.isUsingNativeTransport()) {
@@ -587,6 +608,8 @@ export function stopWatchBridge() {
   unsubscribeSettings = null;
   unsubscribeChat?.();
   unsubscribeChat = null;
+  unsubscribeNotification?.();
+  unsubscribeNotification = null;
   unsubscribeReply?.();
   unsubscribeReply = null;
   unsubscribeStatus?.();

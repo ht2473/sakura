@@ -31,6 +31,8 @@
       android:name="com.google.android.wearable.standalone"
       android:value="true" />
 
+    <activity android:name=".PinchSettingsActivity" android:exported="false" />
+
     <activity
       android:name=".SakuraHomeActivity"
       android:exported="true"

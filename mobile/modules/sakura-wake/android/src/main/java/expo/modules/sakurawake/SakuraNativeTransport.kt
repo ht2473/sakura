@@ -862,8 +862,11 @@ object SakuraNativeTransport {
       "reply" -> {
         val text = msg.optString("text", "").trim()
         if (text.isNotBlank()) {
-          clearAllWatchReplyTimeouts()
-          SakuraLinkServer.sendReply(text.take(600), "speaking")
+          val proactive = msg.optString("kind") == "proactive"
+          if (!proactive) clearAllWatchReplyTimeouts()
+          if (!proactive || config.notificationsEnabled) {
+            SakuraLinkServer.sendReply(text.take(600), if (proactive) "alert" else "speaking")
+          }
           val ctx = appContext
           if (ctx != null && config.notificationsEnabled && !jsForegroundActive) {
             val title = if (msg.optString("kind") == "proactive") "Сакура · напоминание" else "Сакура"
@@ -878,8 +881,11 @@ object SakuraNativeTransport {
         if (m != null && m.optString("role") == "assistant") {
           val text = m.optString("text", "").trim()
           if (text.isNotBlank()) {
-            clearAllWatchReplyTimeouts()
-            SakuraLinkServer.sendReply(text.take(600), "speaking")
+            val proactive = m.optString("kind") == "proactive" || m.optString("channel") == "proactive"
+            if (!proactive) clearAllWatchReplyTimeouts()
+            if (!proactive || config.notificationsEnabled) {
+              SakuraLinkServer.sendReply(text.take(600), if (proactive) "alert" else "speaking")
+            }
             val ctx = appContext
             if (ctx != null && config.notificationsEnabled && !jsForegroundActive) {
               val tag = m.optString("turn_id", "").takeIf { it.isNotBlank() }?.let { "turn_$it" }
@@ -891,11 +897,12 @@ object SakuraNativeTransport {
 
       "notification" -> {
         val ctx = appContext
-        if (ctx != null && config.notificationsEnabled && !jsForegroundActive) {
+        if (ctx != null && config.notificationsEnabled) {
           val body = msg.optString("body").ifBlank { msg.optString("text").ifBlank { msg.optString("message") } }.trim()
           val title = msg.optString("title", "Сакура").ifBlank { "Сакура" }
           if (body.isNotBlank()) {
-            SakuraNotifications.showPopup(ctx, title, body, "(tabs)/chat", null)
+            SakuraLinkServer.sendReply(body.take(600), "alert")
+            if (!jsForegroundActive) SakuraNotifications.showPopup(ctx, title, body, "(tabs)/chat", null)
           }
         }
       }
@@ -1090,6 +1097,12 @@ object SakuraNativeTransport {
             return@execute
           }
           val targetMic = obj.optString("targetMic", config.micRoutingMode)
+          if (targetMic == "phone" || targetMic == "watch") {
+            // The native fallback can only wake a desktop. Do not silently use its mic.
+            SakuraLinkServer.sendError(reqId, "Микрофон недоступен. Выберите часы")
+            SakuraClanService.releaseProcessingWakeLock("mic_unavailable")
+            return@execute
+          }
           val desktopTarget = when (targetMic) {
             "mostech" -> "mostech"
             "pc" -> "pc"

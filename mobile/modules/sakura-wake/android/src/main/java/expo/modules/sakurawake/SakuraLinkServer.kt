@@ -46,6 +46,7 @@ object SakuraLinkServer {
   private var clientReaderThread: Thread? = null
 
   private val writeLock = Any()
+  private val commands = WatchRequestWindow()
 
   @Volatile
   private var serverSocket: BluetoothServerSocket? = null
@@ -288,6 +289,12 @@ object SakuraLinkServer {
         }
         else -> {
           Log.i(TAG, "Incoming RFCOMM watch command type=$type reqId=$reqId")
+          // A lost ACK can cause a repeat across a socket reconnect. ACK it again,
+          // without starting another recording or resending the same paid request.
+          if (!commands.claim(reqId, SystemClock.elapsedRealtime())) {
+            sendAck(reqId, "accepted")
+            return
+          }
           // Acquire timed WakeLock so CPU does not sleep mid-processing
           SakuraClanService.acquireProcessingWakeLock(context, "rfcomm_$type", 45_000L)
           // Immediate delivery ACK back to Watch
@@ -346,7 +353,8 @@ object SakuraLinkServer {
     return try {
       val envelope = JSONObject()
         .put("type", "telemetry")
-        .put("payload", JSONObject(telemetryJson))
+        .put("payload", JSONObject(telemetryJson).put("phoneMicReady",
+          SakuraWatchBridge.jsForegroundActive && SakuraWatchBridge.requestListener != null))
         .put("ts", System.currentTimeMillis())
         .toString()
       sendJson(envelope)
