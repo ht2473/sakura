@@ -621,6 +621,19 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
         if _handled:
             return
 
+    from sakura_core.work_requests import parse
+    job = parse(text)
+    if job is not None:
+        from modules.intimacy_mode import is_active
+        from modules.ws_auth import is_master_device
+        if not is_master_device(device_id) or is_active(channel):
+            return
+        from sakura_core.workflow import handle
+        phrase = await handle(job, device_id, bot)
+        if ws_dev:
+            await stream_tts_to_device(phrase, ws_dev, device_id, literal=True)
+        return
+
     # ── v3 (этап 5): быстрый путь реестра — все домены ────────────────
     # Реестр без LLM; действие уходит агенту каноническим id. Временный
     # крюк: на этапе 6 ветки старого пути вынимаются вместе с ним.

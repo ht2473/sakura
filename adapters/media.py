@@ -73,6 +73,14 @@ async def handle_voice_impl(message: "Message", *, bot, is_master, get_active_ke
             await message.answer("Не смогла разобрать.")
             return
         from config import VOICE_HISTORY_LIMIT
+        from sakura_core.work_requests import parse
+        job = parse(recognized)
+        if job and message.chat.type == "private":
+            from config import MASTER_ID
+            from sakura_core.workflow import handle
+            if message.chat.id == MASTER_ID and job.op != "erase":
+                await message.answer(await handle(job, "telegram", bot), parse_mode=None)
+            return
         reply = await ask_gemini(
             recognized, history_limit=VOICE_HISTORY_LIMIT
         )
@@ -358,7 +366,11 @@ async def handle_document_impl(message: "Message", *, bot, is_master, get_active
         return
     doc = getattr(message, "document", None)
     mime = (getattr(doc, "mime_type", None) or "").lower()
-    if not doc or not mime.startswith("image/"):
+    if doc and not mime.startswith("image/"):
+        from sakura_core.workflow import receive
+        await receive(message, bot)
+        return
+    if not doc:
         return
     ext = "." + mime.split("/", 1)[1].split(";")[0].replace("jpeg", "jpg")
     try:

@@ -539,6 +539,14 @@ async def handle_message(message: Message):
             await message.answer(_fg[0])
             return
 
+    if not _now_im_tg and message.chat.id == MASTER_ID and message.chat.type == "private":
+        from sakura_core.work_requests import parse
+        job = parse(text)
+        if job:
+            from sakura_core.workflow import handle
+            await message.answer(await handle(job, "telegram", bot), parse_mode=None)
+            return
+
     from sakura_core.bridge import resolve_conv_reply
 
     async def _tg_resolve_reply(_r):
