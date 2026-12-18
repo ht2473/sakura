@@ -173,6 +173,12 @@ async def execute_decision(decision, *, device_ws, device_id, register_command,
         log.info(f"[v3] ожидает подтверждения: {decision.action} ({decision.source})")
     else:
         log.info(f"[v3] исполнено: {decision.action} ({decision.source})")
+        if (isinstance(result, tuple) and len(result) == 2 and type(result[1]) is bool
+                and not decision.action.startswith("browser.")):
+            from memory import worklog
+            from sakura_core.tasks import spawn
+            spawn(worklog.action(source or device_id, decision.action, "done" if result[1] else "failed"),
+                  name="worklog-server")
     return True, result
 
 

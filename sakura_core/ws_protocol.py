@@ -538,6 +538,9 @@ async def _handle_command_result(websocket, data, ctx) -> None:
                              _cmd_detail, status=_status),
               name=f"ack-{_cmd_id_from_agent}")
         _act = (st._pending_commands.get(_cmd_id_from_agent) or {}).get("action")
+        if _act and _tg_target == MASTER_ID:
+            from memory import worklog
+            spawn(worklog.action(dev_name, _act, evidence), name="worklog-device")
         from capabilities.pc_control import READ_ACTIONS
         if _act in READ_ACTIONS:
             await _answer_read_result(_act, _cmd_ok, _cmd_detail, dev_name, ask_gemini, bot,
