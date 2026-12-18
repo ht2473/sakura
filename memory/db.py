@@ -518,6 +518,8 @@ def add_to_category(category: str, text: str, layer: str = "long_term", *,
         similar = same
         if not same and vec and semantic_merge:
             similar = _find_similar_in_category(category, vec, threshold=MERGE_THRESHOLD)
+            if similar and not recall.compatible(text, similar["text"]):
+                similar = None
         if similar:
             conn.execute("""
                 UPDATE master_memory SET hits=hits+1, last_access=date('now'),

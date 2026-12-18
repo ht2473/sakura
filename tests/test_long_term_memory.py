@@ -382,6 +382,31 @@ def test_local_match_distinguishes_short_identifiers(code, other):
     insert(f"Станция {other} находится в мастерской")
     assert [r["text"] for r in db.local_matches(code.lower())] == [f"Станция {code} находится в гараже"]
 
+@pytest.mark.parametrize("a,b", [
+    ("Датчик TX-34 на кухне", "Датчик TX-35 на кухне"),
+    ("Начало занятия в 12:15", "Начало занятия в 12:45"),
+    ("Люблю кофе с молоком", "Не люблю кофе с молоком"),
+])
+def test_identical_embeddings_do_not_erase_conflicting_facts(monkeypatch, a, b):
+    monkeypatch.setattr(db, "_embed", lambda *_: vector(1))
+    assert db.add_to_category("facts", a)
+    assert db.add_to_category("facts", b)
+    assert not db.add_to_category("facts", a)
+    db.close()
+    assert db.list_memories()[1] == 2
+
+
+@pytest.mark.parametrize("vec", [None, vector(1), vector(0, 1)])
+def test_specific_code_beats_conflicting_vector_after_restart(monkeypatch, vec):
+    insert("В мастерской датчик TX-51", vector(1))
+    insert("В студии датчик TX-15", vector(0, 1))
+    db.close()
+    monkeypatch.setattr(db, "_query_embedding", lambda *_: vec)
+    reply = db.get_memory_context("Где датчик tx-51?")
+    assert "мастерской" in reply and "студии" not in reply
+    assert "студии" in db.get_memory_context("Где датчики TX-51 и TX-15?")
+
+
 def test_persona_uses_recent_live_preferences_without_reversing_negation():
     from personality import get_adaptation_context
     insert("Мастер любит юмор", cat="preferences")

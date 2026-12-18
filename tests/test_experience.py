@@ -60,6 +60,18 @@ def test_error_and_correction_are_not_the_same_as_a_success():
     assert len(store.notes("pc")) == 2
 
 
+def test_replace_correction_even_after_reopening():
+    r = Router([])
+    say(r, Q, A)
+    say(r, "Не помогло, сработало выбрать другой вход")
+    say(r, "Не помогло, сработало заменить кабель")
+    for _ in range(2):
+        hint = say(Router([]), Q)[1]
+        assert "заменить кабель" in hint and B.lower() not in hint and A in hint
+        db.close()
+        store.warm()
+
+
 def test_last_rating_wins():
     r = Router([])
     say(r, Q, A)

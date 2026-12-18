@@ -74,9 +74,12 @@ def _open():
 def _read(conn):
     latest = {}
     for row in conn.execute(
-        "SELECT source,subject,slot,kind,value,stamp FROM experience ORDER BY id DESC"
+        "SELECT source,subject,slot,kind,value,stamp FROM experience "
+        "WHERE subject='' OR stamp>=? ORDER BY id DESC", (int(time.time()) - LIFETIME,)
     ):
         notes = latest.setdefault(row[0], [])
+        if row[3] == "correct" and any(n.subject == row[1] and n.kind == "correct" for n in notes):
+            continue
         if len(notes) < LIMIT:
             notes.append(Note(*row[1:]))
     return {source: tuple(notes) for source, notes in latest.items()}
@@ -115,11 +118,14 @@ def save(source, changes=(), *, clear=False):
             now = int(time.time())
             conn = _open()
             changes = tuple({(n.subject, n.slot): n for n in changes}.values())
+            corrections = {n.subject: n for n in changes if n.kind == "correct"}
+            changes = tuple(n for n in changes if n.kind != "correct" or corrections[n.subject] == n)
             # Keep the read path independent of SQLite and other devices.
             previous = notes(source)
             changed = {(n.subject, n.slot) for n in changes}
             updated = [replace(n, stamp=now) for n in reversed(changes) if n.value]
             updated.extend(n for n in previous if (n.subject, n.slot) not in changed
+                           and not (n.kind == "correct" and n.subject in corrections)
                            and (not n.subject or n.stamp >= now - LIFETIME))
             if len(updated) > LIMIT:
                 updated.sort(key=lambda n: bool(n.subject))
@@ -129,6 +135,9 @@ def save(source, changes=(), *, clear=False):
                     conn.execute("DELETE FROM experience WHERE source=?", (source,))
                 else:
                     conn.execute("DELETE FROM experience WHERE subject<>'' AND stamp<?", (now - LIFETIME,))
+                    for subject in corrections:
+                        conn.execute("DELETE FROM experience WHERE source=? AND subject=? AND kind='correct'",
+                                     (source, subject))
                     for note in changes:
                         conn.execute("DELETE FROM experience WHERE source=? AND subject=? AND slot=?",
                                      (source, note.subject, note.slot))

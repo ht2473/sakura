@@ -31,6 +31,20 @@ def terms(text: str) -> set[str]:
             for w in words if (len(w) >= 3 or w[0].isdigit() or w[-1].isdigit()) and w not in _STOP}
 
 
+_CODE = re.compile(r"(?<!\w)[a-zа-яё]+-?\d+[a-zа-яё0-9]*(?!\w)", re.I)
+_DETAIL = re.compile(r"\b(?:не|нет|без|никогда|кроме)\b|\d+(?:[.,:]\d+)*", re.I)
+
+
+def identifiers(text):
+    return frozenset(_CODE.findall(text.casefold()))
+
+
+def compatible(left, right):
+    """Cosine alone cannot establish equal quantities, model numbers or polarity."""
+    return (identifiers(left) == identifiers(right) and
+            _DETAIL.findall(left.casefold()) == _DETAIL.findall(right.casefold()))
+
+
 def unit(vec, dims):
     if vec is None or len(vec) != dims:
         return None
@@ -56,6 +70,7 @@ class Snapshot:
         self.matrix = np.zeros((len(rows), dims), dtype=np.float32)
         self.expires = math.inf
         self.postings = None
+        self.codes = []
         legacy = True
         for i, row in enumerate(rows):
             item = dict(row)
@@ -65,6 +80,7 @@ class Snapshot:
             if until is not None:
                 self.expires = min(self.expires, until)
             self.rows.append(item)
+            self.codes.append(identifiers(item["text"]))
             if not blob and ref and legacy:
                 try:
                     hit = conn.execute("SELECT embedding FROM vec_master WHERE rowid=?", (ref,)).fetchone()
@@ -114,6 +130,14 @@ class Snapshot:
                 if (q is None or not self.indexed[i]) and (
                         category is None or self.rows[i]["category"] == category):
                     ranking[i] = value
+        if query and (wanted := identifiers(query)):
+            # Keep general context but reject explicit conflicting identifiers,
+            # even if the encoder gave nearly identical vectors.
+            ranking = {i: value for i, value in ranking.items()
+                       if not self.codes[i] or not self.codes[i].isdisjoint(wanted)}
+            for i, codes in enumerate(self.codes):
+                if not codes.isdisjoint(wanted) and (i in ranking or category is None):
+                    ranking[i] = ranking.get(i, 0) + 2
         result = []
         for i in sorted(ranking, key=ranking.get, reverse=True)[:limit]:
             item = dict(self.rows[i], cosine=scores.get(i))
