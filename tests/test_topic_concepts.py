@@ -4,8 +4,40 @@ from itertools import permutations
 
 import pytest
 
-from sakura_core.topic_concepts import ConceptIndex, select
+from sakura_core.topic_concepts import ConceptIndex, direct_match, select
 from sakura_core.topic_search import TopicSearch
+
+
+def test_direct_match_requires_coverage_and_no_competing_participant():
+    strong = (.46, .52, .43, .43, .0)
+    other = (.12,) * 5
+    for keys in ("ab", "ba"):
+        evidence = {k: strong if k == "a" else other for k in keys}
+        assert direct_match(evidence, {}) == "a"
+        assert direct_match(evidence, {"a": .62, "b": .56}) is None
+        assert direct_match({**evidence, "b": strong}, {}) is None
+        assert direct_match({**evidence, "a": (.5, .8, .14, .56, .26)}, {}) is None
+
+
+def test_missing_participant_needs_both_title_and_sentence_support():
+    evidence = {"a": (.27, .27, .27, .27, 0), "b": (.38, .38, .38, .38, .18)}
+    relevance = {"a": .81, "b": .83}
+    roles = {"a": .65, "b": .21}
+    for keys in ("ab", "ba"):
+        ordered = {k: evidence[k] for k in keys}
+        assert select(ordered, relevance, None, recipients=roles, borderline="b") == "a"
+        assert select(ordered, relevance, "b", recipients=roles) == "b"
+        assert select(ordered, relevance, None, recipients={"a": .65, "b": .61}) is None
+        assert select(ordered, {"a": .76, "b": .83}, None, recipients=roles) is None
+
+
+def test_borderline_match_needs_independent_title_confirmation():
+    evidence = {"a": (.18,) * 5, "b": (.13,) * 5}
+    relevance = {"a": .81, "b": .79}
+    assert select(evidence, relevance, None) is None
+    assert select(evidence, relevance, None, borderline="a") == "a"
+    assert select(evidence, relevance, None, borderline="b") is None
+    assert select({"a": evidence["a"]}, relevance, None, borderline="a") is None
 
 
 @pytest.mark.parametrize("top,semantic,current,expected", [

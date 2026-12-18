@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import threading
+import time
 from pathlib import Path
 
 from sakura_core.dialog_context import content_words, vague_reference
@@ -19,6 +20,7 @@ MODEL_DIR = Path(__file__).resolve().parents[1] / "data" / "dialog-model"
 # второй темы. Пороги относятся к конкретной модели и способу сборки текста.
 MIN_SIMILARITY = 0.80
 MIN_GAP = 0.01
+SEARCH_TIMEOUT = 0.35
 
 
 def choose(scores: dict[str, float]) -> str | None:
@@ -64,7 +66,27 @@ def _rank(query, documents: dict, *, refine=None) -> str | None:
     if not all(math.isfinite(x) for x in combined.values()):
         return None
     winner = _decide(documents, pairs, scores, combined)
-    return refine(winner, combined) if refine else winner
+    return refine(winner, combined, pairs) if refine else winner
+
+
+def _borderline(combined, pairs):
+    """Tentative match only. A second index must confirm the same title."""
+    import numpy as np
+
+    if len(combined) < 2:
+        return None
+    best, second = sorted(combined, key=combined.get, reverse=True)[:2]
+    if (combined[best] < MIN_SIMILARITY - MIN_GAP
+            or combined[best] <= combined[second] + MIN_GAP):
+        return None
+    i = list(combined).index(best)
+    if max(pairs[i, 0, 0], pairs[i, 1, 1]) < MIN_SIMILARITY + 2 * MIN_GAP:
+        return None
+    lead = pairs[i] - np.delete(pairs, i, axis=0).max(axis=0)
+    if (np.count_nonzero(lead > 0) >= 3 and lead.min() > -MIN_GAP / 2
+            and lead.mean(axis=1).min() > MIN_GAP / 2):
+        return best
+    return None
 
 
 def _decide(documents, pairs, scores, combined):
@@ -151,6 +173,10 @@ class TopicSearch:
         with self._lock:
             if self._model is None and not self._disabled:
                 self._load()
+                if hasattr(self, "_tokenizer"):
+                    # Initialize tokenizer workers and run the actual ONNX graph
+                    # before the first turn. Never put this sample in the cache.
+                    self._encode("Подготовка локальной модели диалога.")
             if self._noun_attempted:
                 return
             self._noun_attempted = True
@@ -196,29 +222,62 @@ class TopicSearch:
         pooled = (output * mask[:, :, None]).sum(axis=1) / mask.sum(axis=1, keepdims=True)
         return pooled / np.maximum(np.linalg.norm(pooled, axis=1, keepdims=True), 1e-12)
 
-    def _score(self, text: str, docs: dict[str, str], titles=None) -> str | None:
+    def _compare(self, text, docs, titles):
+        current = {}
+        records = {}
+        for key, doc in docs.items():
+            digest = hashlib.sha256((titles[key] + "\0" + doc).encode()).digest()
+            record = self._concept_cache.get(digest)
+            if digest not in self._concept_cache:
+                record = self._concepts.document(titles[key], doc)
+            current[digest] = records[key] = record
+        self._concept_cache = current
+        return self._concepts.compare(text, records)
+
+    def _score(self, text: str, docs: dict[str, str], titles=None, *, deadline=None) -> str | None:
         # Не копим очередь голосовых запросов при холодном старте.
         if not self._lock.acquire(blocking=False):
             return None
         try:
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
             if self._model is None:
                 self._load()
+            digests = {key: hashlib.sha256(doc.encode("utf-8")).digest() for key, doc in docs.items()}
+            # Drop expired topics even if the shortcut or a timeout skips E5.
+            self._previous = {d: self._previous[d] for d in digests.values() if d in self._previous}
+            evidence = recipients = None
+            if self._concepts is not None and titles:
+                try:
+                    from sakura_core.topic_concepts import direct_match, select
+                    evidence, recipients = self._compare(text, docs, titles)
+                    direct = direct_match(evidence, recipients)
+                    if direct is not None:
+                        return direct
+                except Exception as exc:
+                    self._concepts = None
+                    self._concept_cache = {}
+                    log.warning("Связи понятий отключены (%s)", type(exc).__name__)
             # Только отпечатки и векторы последнего набора тем. Никогда не
             # извлекаем кандидатов из кэша, список всегда приходит из сессии.
-            current = {}
             vectors = {}
             for key, doc in docs.items():
-                digest = hashlib.sha256(doc.encode("utf-8")).digest()
+                digest = digests[key]
                 vector = self._previous.get(digest)
                 if vector is None:
+                    # wait_for cannot stop an ONNX call already running in a
+                    # worker. Do not start the remaining passes after expiry.
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return None
                     vector = self._encode(doc)
-                current[digest] = vectors[key] = vector
-            self._previous = current
+                self._previous[digest] = vectors[key] = vector
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
             query = self._encode(text)
             if (self._nouns is None and self._concepts is None) or not titles:
                 return _rank(query, vectors)
 
-            def rerank(winner, relevance):
+            def rerank(winner, relevance, pairs):
                 if self._nouns is not None:
                     try:
                         from sakura_core.topic_associations import refine
@@ -228,19 +287,11 @@ class TopicSearch:
                     except Exception as exc:
                         self._nouns = None
                         log.warning("Словарь тем отключён (%s)", type(exc).__name__)
-                if self._concepts is not None:
+                if evidence:
                     try:
-                        current = {}
-                        records = {}
-                        for key, doc in docs.items():
-                            digest = hashlib.sha256((titles[key] + "\0" + doc).encode()).digest()
-                            if digest in self._concept_cache:
-                                record = self._concept_cache[digest]
-                            else:
-                                record = self._concepts.document(titles[key], doc)
-                            current[digest] = records[key] = record
-                        self._concept_cache = current
-                        return self._concepts.resolve(text, records, relevance, winner)
+                        candidate = _borderline(relevance, pairs) if winner is None else None
+                        return select(evidence, relevance, winner,
+                                      recipients=recipients, borderline=candidate)
                     except Exception as exc:
                         self._concepts = None
                         self._concept_cache = {}
@@ -259,8 +310,10 @@ class TopicSearch:
             return None
         try:
             titles = {item["id"]: item["topic"] for item in topics if "waiting" not in item}
-            return await asyncio.wait_for(asyncio.to_thread(self._score, text[:400], docs, titles),
-                                          timeout=2.0 if self._model is None else 0.35)
+            timeout = 2.0 if self._model is None else SEARCH_TIMEOUT
+            job = asyncio.to_thread(self._score, text[:400], docs, titles,
+                                    deadline=time.monotonic() + timeout)
+            return await asyncio.wait_for(job, timeout=timeout)
         except asyncio.TimeoutError:
             return None
         except Exception as exc:

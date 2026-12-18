@@ -20,6 +20,13 @@ class ConceptIndex:
                 or self.vectors.shape != (len(self.tags), 300) or self.vectors.dtype != np.int8
                 or self.tags.ndim != 1 or self.ids.min() < 0 or self.ids.max() >= len(self.tags)):
             raise ValueError("Invalid concept index")
+        # A semantic role, not a list of supported actions or user topics.
+        # Use the same lemma space for the predicate and its implicit patient.
+        seeds = self.encode("животное питомец младенец малыш детеныш ребенок пациент ученик")
+        self._recipient = None
+        if seeds is not None and len(seeds[0]) >= 4:
+            axis = seeds[1].mean(axis=0)
+            self._recipient = axis / max(np.linalg.norm(axis), 1e-8)
 
     def encode(self, text):
         import numpy as np
@@ -54,14 +61,16 @@ class ConceptIndex:
         length = len(heading[0]) if heading is not None else 0
         return vectors, modifiers, length
 
-    def resolve(self, text, topics, relevance, winner):
-        if winner is not None and relevance[winner] >= .82:
-            return winner
+    def compare(self, text, topics):
+        """One pass over the current candidates, also usable without E5."""
         query = self.encode(text)
-        if query is None or any(value is None for value in topics.values()):
-            return winner
+        if query is None or len(topics) < 2 or any(value is None for value in topics.values()):
+            return {}, {}
         _, vectors, modifiers = query
         evidence = {}
+        recipients = {}
+        implicit = (self._recipient is not None and modifiers.all()
+                    and float((vectors @ self._recipient).max()) >= .30)
         for key, (terms, other, length) in topics.items():
             pairs = vectors @ terms.T
             # At least one endpoint must be a noun. Similar generic verbs
@@ -71,19 +80,60 @@ class ConceptIndex:
             peak = float(pairs.max())
             coverage = float(pairs.max(axis=1).mean())
             title = float(pairs[:, :length].max(initial=0))
+            if implicit:
+                # Only a noun in the user's title can supply a missing participant.
+                nouns = terms[:length][~other[:length]]
+                recipients[key] = float((nouns @ self._recipient).max(initial=0))
             second = 0.
             if pairs.size > 1:
                 flat = pairs.ravel()
                 flat.partition(-2)
                 second = float(flat[-2])
             evidence[key] = ((peak + coverage + title) / 3, peak, coverage, title, second)
-        return select(evidence, relevance, winner)
+        return evidence, recipients
+
+    def resolve(self, text, topics, relevance, winner):
+        evidence, recipients = self.compare(text, topics)
+        return select(evidence, relevance, winner, recipients=recipients)
 
 
-def select(evidence, relevance, winner):
+def direct_match(evidence, recipients):
+    """Reserve the shortcut for distinctive, well-covered title links."""
+    if len(evidence) < 2:
+        return None
+    first, runner = sorted(evidence, key=lambda k: evidence[k][0], reverse=True)[:2]
+    score, peak, coverage, title, second = evidence[first]
+    if recipients and (recipients[first] < .50 or any(
+            value >= .45 for key, value in recipients.items() if key != first)):
+        return None
+    if (score >= .40 and score > evidence[runner][0] + .20 and title >= .35
+            and coverage >= .30 and peak >= .42
+            and (second >= .20 or title >= .40 and coverage >= .40)):
+        return first
+    return None
+
+
+def select(evidence, relevance, winner, *, recipients=None, borderline=None):
     """Distinguish corroborating links from a single accidental match."""
-    if len(evidence) < 2 or evidence.keys() != relevance.keys():
+    if (len(evidence) < 2 or evidence.keys() != relevance.keys()
+            or winner is not None and relevance[winner] >= .82):
         return winner
+    if winner is None and recipients:
+        # Instrument/material and recipient can both co-occur with the verb.
+        # Abstain if multiple plausible recipients compete or E5 disagrees.
+        best, other = sorted(recipients, key=recipients.get, reverse=True)[:2]
+        if (recipients[best] >= .50 and recipients[other] < .45
+                and recipients[best] > recipients[other] + .15
+                and evidence[best][3] >= .20 and relevance[best] >= .78
+                and relevance[best] >= max(relevance.values()) - .03):
+            return best
+        return None
+    if winner is None and borderline is not None:
+        # The full sentence and the keywords can disagree on a rare term.
+        # Require the best title link as independent corroboration.
+        title = evidence[borderline][3]
+        if title >= .15 and title > max(v[3] for k, v in evidence.items() if k != borderline):
+            return borderline
     first, runner = sorted(evidence, key=lambda k: evidence[k][0], reverse=True)[:2]
     score, peak, coverage, title, second = evidence[first]
     rival = evidence[runner][0]

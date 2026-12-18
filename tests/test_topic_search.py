@@ -204,6 +204,71 @@ def test_busy_encoder_does_not_queue_another_turn():
     assert not search._disabled
 
 
+def test_expired_turn_does_not_continue_encoding_or_hold_the_lock(monkeypatch):
+    import sakura_core.topic_search as module
+    clock = Mock(monotonic=Mock(side_effect=[0., .1, .4]))
+    monkeypatch.setattr(module, "time", clock)
+    search = TopicSearch()
+    search._model = object()
+    search._encode = Mock(return_value=object())
+    docs = {"a": "контекст", "b": "другая тема"}
+    assert search._score("запрос", docs, deadline=.35) is None
+    search._encode.assert_called_once_with("контекст")
+    assert not search._lock.locked() and not search._disabled
+
+
+def test_slow_worker_timeout_does_not_poison_next_turn(monkeypatch):
+    import threading
+    import sakura_core.topic_search as module
+    search = TopicSearch()
+    search._model = object()
+    topics = [{"id": "a", "topic": "спорт"}, {"id": "b", "topic": "музыка"}]
+    release = threading.Event()
+    started = threading.Event()
+
+    def slow(*args, **kwargs):
+        started.set()
+        release.wait(5)
+        return "a"
+
+    async def scenario():
+        monkeypatch.setattr(module, "SEARCH_TIMEOUT", .1)
+        monkeypatch.setattr(search, "_score", slow)
+        try:
+            assert await search.suggest("Как тренироваться?", topics) is None
+            assert started.is_set() and not search._disabled
+        finally:
+            release.set()
+        monkeypatch.setattr(search, "_score", Mock(return_value="b"))
+        assert await search.suggest("Какие ноты?", topics) == "b"
+
+    asyncio.run(scenario())
+
+
+def test_full_index_recovers_omitted_subject_and_rare_terms_without_extra_inference(monkeypatch):
+    from tools.eval_dialog_topics import CASES, TRANSFER
+
+    search = TopicSearch.installed()
+    if not search or not (search.directory / "concepts-v1.npz").is_file():
+        pytest.skip("Optional full dialogue index required")
+    asyncio.run(search.warmup())
+    assert search._concepts and not search._disabled
+    encode = Mock(wraps=search._encode)
+    monkeypatch.setattr(search, "_encode", encode)
+    for (group, questions), probe, shortcut in [
+        (CASES[0], 0, True), (CASES[0], 1, False), (CASES[1], 4, False),
+        (CASES[2], 3, False), (TRANSFER[-1], 0, True),
+    ]:
+        question, expected = questions[probe]
+        titles = {str(i): title for i, (title, _) in enumerate(group)}
+        docs = {str(i): f"{title} {reply}" for i, (title, reply) in enumerate(group)}
+        for order in (docs, dict(reversed(list(docs.items())))):
+            encode.reset_mock()
+            assert search._score(question, order, titles) == str(expected)
+            assert encode.call_count <= (0 if shortcut else len(docs) + 1)
+    assert not search._disabled
+
+
 def test_two_views_must_support_same_topic_regardless_of_order():
     np = pytest.importorskip("numpy")
     from sakura_core.topic_search import _rank
