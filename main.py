@@ -166,6 +166,8 @@ async def graceful_shutdown(dispatcher, websocket_server, discord_bot) -> None:
         log.warning("[shutdown] spawned tasks still pending: %s",
                     ", ".join(task.get_name() for task in pending))
     log.info("[shutdown] spawned tasks stopped")
+    from sakura_core import rate_limiter
+    await rate_limiter.drain()
 
 
 def _thread_where(frame, depth: int = 3) -> str:

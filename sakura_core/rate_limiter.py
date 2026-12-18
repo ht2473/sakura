@@ -350,6 +350,15 @@ class RateLimiter:
 _limiter: RateLimiter | None = None
 
 
+async def drain(timeout=1.0):
+    """Wait for the existing writer only. Never race it with a second write."""
+    task = _limiter._save_task if _limiter is not None else None
+    if task and not task.done() and task.get_loop() is asyncio.get_running_loop():
+        _, pending = await asyncio.wait({task}, timeout=timeout)
+        if pending:
+            log.warning("[quota] save still pending during shutdown")
+
+
 def get() -> RateLimiter:
     global _limiter
     if _limiter is None:

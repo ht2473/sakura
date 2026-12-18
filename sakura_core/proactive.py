@@ -147,8 +147,11 @@ def _choose():
 async def _render(event):
     if event.prompt:
         from config import BACKGROUND_MODEL_CHAIN
+        from sakura_core import spending
         from sakura_core.llm import generate
         try:
+            if not await spending.room("background"):
+                return event.text
             text = await generate(event.prompt, chain=BACKGROUND_MODEL_CHAIN,
                                   max_tokens=250, thinking=False, timeout=6)
             if text and text.strip():
@@ -158,7 +161,19 @@ async def _render(event):
     return event.text
 
 
+_tick_lock = asyncio.Lock()
+
+
 async def tick(send):
+    # Keep selection, delivery and the durable receipt together for urgent
+    # events too. Never queue another delivery behind a slow notification.
+    if _tick_lock.locked():
+        return "deferred"
+    async with _tick_lock:
+        return await _tick(send)
+
+
+async def _tick(send):
     if not await available():
         return "quiet"
     event = await asyncio.to_thread(_choose)
