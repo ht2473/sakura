@@ -15,15 +15,16 @@ async def read_url(url: str) -> str:
             if response.status_code != 200:
                 return f"Не смогла открыть страницу (код {response.status_code})"
 
-            soup = BeautifulSoup(response.text, "lxml")
+            def _parse_html(html_text: str) -> tuple[str, str]:
+                soup = BeautifulSoup(html_text, "lxml")
+                for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form", "ads"]):
+                    tag.decompose()
+                title_s = soup.title.string if soup.title else ""
+                text_s = soup.get_text(separator="\n", strip=True)
+                lines_s = [l.strip() for l in text_s.splitlines() if len(l.strip()) > 40]
+                return str(title_s or ""), "\n".join(lines_s[:80])
 
-            for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form", "ads"]):
-                tag.decompose()
-
-            title = soup.title.string if soup.title else ""
-            text = soup.get_text(separator="\n", strip=True)
-            lines = [l.strip() for l in text.splitlines() if len(l.strip()) > 40]
-            content = "\n".join(lines[:80])
+            title, content = await asyncio.to_thread(_parse_html, response.text)
 
             from sakura_core.web_safety import wrap_untrusted_web_data
             result = f"Заголовок: {title}\n\n{content}"
@@ -56,33 +57,30 @@ async def read_youtube(url: str) -> str:
 
         result_parts = []
 
-        # Пробуем получить субтитры
-        try:
-            transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
-
+        # Пробуем получить субтитры (в потоке, чтобы синхронный HTTP не фризил loop)
+        def _fetch_transcript(vid: str) -> str | None:
+            transcript_list = YouTubeTranscriptApi.list_transcripts(vid)
             transcript = None
-            # Сначала пробуем русские
             try:
                 transcript = transcript_list.find_transcript(['ru'])
             except Exception:
                 pass
-
-            # Потом английские с переводом
             if not transcript:
                 try:
                     transcript = transcript_list.find_transcript(['en'])
                 except Exception:
-                    # Берём что есть
                     try:
                         transcript = transcript_list.find_generated_transcript(['ru', 'en'])
                     except Exception:
                         pass
+            if not transcript:
+                return None
+            data = transcript.fetch()
+            return " ".join([entry['text'] for entry in data])[:3000]
 
-            if transcript:
-                data = transcript.fetch()
-                text = " ".join([entry['text'] for entry in data])
-                # Обрезаем до разумного размера
-                text = text[:3000]
+        try:
+            text = await asyncio.to_thread(_fetch_transcript, video_id)
+            if text:
                 result_parts.append(f"Субтитры/транскрипция:\n{text}")
 
         except (NoTranscriptFound, TranscriptsDisabled):

@@ -255,19 +255,23 @@ BROWSER_NAV_THINKING = os.getenv("BROWSER_NAV_THINKING", "minimal").strip().lowe
 QUIZ_CROP = os.getenv("QUIZ_CROP", "media").strip().lower()
 # Температура первой попытки решателя; пусто — по умолчанию модели (Gemma 1.0).
 QUIZ_TEMPERATURE = (lambda v: float(v) if v else None)(os.getenv("QUIZ_TEMPERATURE", "").strip())
-# Потолок токенов первой попытки решателя: 1536, чтобы подробное reasoning
-# не обрывало JSON до поля answer.
-QUIZ_MAX_TOKENS = max(256, int(os.getenv("QUIZ_MAX_TOKENS", "1536")))
+# Потолок токенов первой попытки решателя: 3072, чтобы thinking_level=high
+# и подробное reasoning не обрывали JSON до поля answer.
+QUIZ_MAX_TOKENS = max(256, int(os.getenv("QUIZ_MAX_TOKENS", "3072")))
 # Сколько вопросов теста решать одновременно (каждый вызов — через лимитер квот).
 QUIZ_PARALLEL = max(1, int(os.getenv("QUIZ_PARALLEL", "3")))
 # Целевой балл (%) для автоматического прохождения и пересдачи тестов ЛК.
 QUIZ_TARGET_SCORE = max(0.0, min(100.0, float(os.getenv("QUIZ_TARGET_SCORE", "85"))))
 # Максимум попыток на один тест за одну кампанию (защита от бесконечных пересдач).
 QUIZ_MAX_RETRIES = max(1, int(os.getenv("QUIZ_MAX_RETRIES", "5")))
-# Двухмодельная верификация решателя (строго Gemma: 31b ↔ 26b + арбитр 31b).
+# Верификация решателя (строго Gemma: 31b независимая перепроверка + арбитр 31b;
+# 26b только в резерве — по боевым логам 26b на high-thinking давала 69% сбоев и 42с/вызов).
 QUIZ_VERIFY = os.getenv("QUIZ_VERIFY", "1").strip().lower() not in ("0", "false", "no", "")
 QUIZ_VERIFY_CHAIN = _gemma_only("QUIZ_VERIFY_CHAIN", _parse_model_chain(
-    "QUIZ_VERIFY_CHAIN", ("gemma-4-26b-a4b-it", "gemma-4-31b-it")))
+    "QUIZ_VERIFY_CHAIN", ("gemma-4-31b-it", "gemma-4-26b-a4b-it")))
+# Автопоиск в интернете (SearXNG/Parallel) для точных формулировок text/match/order и спорных вопросов.
+QUIZ_WEB_SEARCH = os.getenv("QUIZ_WEB_SEARCH", "1").strip().lower() not in ("0", "false", "no", "")
+QUIZ_SEARCH_TIMEOUT = float(os.getenv("QUIZ_SEARCH_TIMEOUT", "6.0"))
 # Лимит шагов для кампании обхода всего ЛК (0 — без лимита).
 BROWSER_CAMPAIGN_MAX_STEPS = int(os.getenv("BROWSER_CAMPAIGN_MAX_STEPS", "3000"))
 # Лимиты задачи; 0 — без лимита. Время считается без пауз (капча, квота);

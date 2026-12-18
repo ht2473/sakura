@@ -84,28 +84,39 @@ class Notifier:
         if self.quiet():
             return []
         sent: list[str] = []
-        for text in (self._pending(), self._reminder(now), self._stale(now)):
-            if not text:
+        for candidate in (self._pending(), self._reminder(now), self._stale(now)):
+            if not candidate:
                 continue
+            text, commit = candidate
             try:
                 await self.deliver(text)
-                sent.append(text)
             except Exception as e:  # noqa: BLE001 — сеть/Telegram: любой сбой доставки = попробовать позже
                 log.warning(f"[schedule] доставка не удалась: {type(e).__name__}")
                 break
+            commit()
+            sent.append(text)
         return sent
 
-    def _pending(self) -> str | None:
-        pending = self.store.meta("pending", []) or []
-        notes = self.store.meta("pending_notes", []) or []
+    def _pending(self):
+        pending = list(self.store.meta("pending", []) or [])
+        notes = list(self.store.meta("pending_notes", []) or [])
         if not pending and not notes:
             return None
-        self.store.set_meta("pending", [])
-        self.store.set_meta("pending_notes", [])
         parts = (["Расписание поменялось. " + " ".join(pending)] if pending else []) + notes
-        return " ".join(parts)
 
-    def _reminder(self, now: datetime) -> str | None:
+        def _commit():
+            # Убираем только те элементы, что реально были доставлены (новые,
+            # пришедшие во время deliver(), сохраняются).
+            cur_p = list(self.store.meta("pending", []) or [])
+            cur_n = list(self.store.meta("pending_notes", []) or [])
+            rem_p = cur_p[len(pending):] if cur_p[:len(pending)] == pending else [x for x in cur_p if x not in pending]
+            rem_n = cur_n[len(notes):] if cur_n[:len(notes)] == notes else [x for x in cur_n if x not in notes]
+            self.store.set_meta("pending", rem_p)
+            self.store.set_meta("pending_notes", rem_n)
+
+        return " ".join(parts), _commit
+
+    def _reminder(self, now: datetime):
         before = config.SCHEDULE_REMIND_BEFORE_MIN
         if before <= 0:
             return None
@@ -119,26 +130,27 @@ class Notifier:
         start = datetime.combine(first.date, first.start)
         if not (now < start <= now + timedelta(minutes=before)):
             return None
-        self.store.set_meta("reminded", today)
         more = len(lessons) - 1
         tail = f" Всего сегодня пар: {len(lessons)}." if more else ""
-        return (f"В {first.start:%H:%M} {short_subject(first.subject)}"
+        text = (f"В {first.start:%H:%M} {short_subject(first.subject)}"
                 f"{room_suffix(first.room)}.{tail}")
+        return text, lambda: self.store.set_meta("reminded", today)
 
-    def _stale(self, now: datetime) -> str | None:
+    def _stale(self, now: datetime):
         at = self.store.fetched_at()
         if at is None or not query.is_stale(now, self.store) or now.hour < STALE_NAG_HOUR:
             return None
         today = now.date().isoformat()
         if self.store.meta("stale_nag") == today:
             return None
-        self.store.set_meta("stale_nag", today)
         from sakura_core.schedule.sync import auto_source
         if auto_source() is not None:
-            return (f"Не получается обновить расписание — последние данные от {at:%d.%m}. "
+            text = (f"Не получается обновить расписание — последние данные от {at:%d.%m}. "
                     f"Проверь, открывается ли ЭИОС.")
-        return (f"Расписание у меня от {at:%d.%m}. Открой страницу расписания и нажми "
-                f"закладку «Сакура: расписание» — обновлю.")
+        else:
+            text = (f"Расписание у меня от {at:%d.%m}. Открой страницу расписания и нажми "
+                    f"закладку «Сакура: расписание» — обновлю.")
+        return text, lambda: self.store.set_meta("stale_nag", today)
 
 
 _notifier: Notifier | None = None

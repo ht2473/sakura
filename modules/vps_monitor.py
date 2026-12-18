@@ -56,7 +56,7 @@ def _collect() -> dict:
         cpu  = psutil.cpu_percent(interval=1)
         ram  = psutil.virtual_memory()
         disk = psutil.disk_usage("/")
-        load = os.getloadavg()
+        load = os.getloadavg() if hasattr(os, "getloadavg") else (0.0, 0.0, 0.0)
         return {
             "cpu":       round(cpu, 1),
             "ram":       round(ram.percent, 1),
@@ -92,11 +92,11 @@ async def _monitor_loop():
     global _current
     while True:
         try:
-            m = _collect()
+            m = await asyncio.to_thread(_collect)
             if m:
                 _current = m
                 _history.append(m)
-                _apply_body_to_mood(m)
+                await asyncio.to_thread(_apply_body_to_mood, m)
         except Exception as e:
             log.debug(f"[vps] loop error: {e}")
         await asyncio.sleep(60)
@@ -286,7 +286,7 @@ def get_body_feeling() -> str:
 
     # CPU → температура / усталость
     if cpu > 90:
-        feelings.append("мне жарко — processor раскалён")
+        feelings.append("мне жарко — процессор раскалён")
     elif cpu > 75:
         feelings.append("чуть тяжеловато на душе — нагрузка")
     elif cpu < 5 and len(_history) > 5:
@@ -302,7 +302,7 @@ def get_body_feeling() -> str:
 
     # Disk → давление / нехватка пространства
     if disk > 93:
-        feelings.append("дискalmost full — давит, некуда дышать")
+        feelings.append("диск почти заполнен — давит, некуда дышать")
     elif disk > 88:
         feelings.append("места мало — как тесная комната")
     if free < 2:

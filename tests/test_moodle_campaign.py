@@ -353,3 +353,199 @@ def test_checkpoint_persists_campaign_and_quiz_history(env):
     assert loaded.campaign["target_score"] == 85.0
     assert loaded.campaign["results"][0]["score_pct"] == 90.0
     assert loaded.quiz_history[0]["attempt_key"] == "attempt:1"
+
+
+def test_safe_calc_and_security():
+    assert qs.safe_calc("2 + 2 * 3") == "8"
+    assert qs.safe_calc("x = [1, 2, 3, 4]; y = [2, 4, 6, 8]; ols(x, y)['b']") == "2"
+    assert qs.safe_calc("xs = [10, 20, 30]; round(mean(xs) + sqrt(16), 2)") == "24"
+    # Небезопасные конструкции отклоняются
+    assert qs.safe_calc("__import__('os').system('echo 1')") is None
+    assert qs.safe_calc("open('/etc/passwd')") is None
+    assert qs.safe_calc("2 ** 100000") is None
+
+
+def test_text_capitalization_rule_and_case_sensitive_consensus(monkeypatch):
+    q = {"index": 5, "kind": "text", "ref": "f0:e5", "text": "[___1___] — процесс определения состояния системы."}
+    prompt = qs.build_prompt(q, has_crop=False, short=False)
+    assert "ПРАВИЛО РЕГИСТРА" in prompt
+    assert "ЗАГЛАВНОЙ" in prompt and "СТРОЧНОЙ" in prompt
+    assert qs.answers_equal(q, {"text": "Диагностика"}, {"text": "диагностика"}) is False
+    assert qs.answers_equal(q, {"text": "Диагностика"}, {"text": "Диагностика"}) is True
+
+    calls = []
+
+    async def fake_gen(contents, *, chain, **kw):
+        calls.append(chain[0])
+        if len(calls) == 1:
+            return _resp({"reasoning": "начало", "confidence": 90, "answer": {"text": "диагностика"}}, model=chain[0])
+        if len(calls) == 2:
+            return _resp({"reasoning": "начало предложения", "confidence": 92, "answer": {"text": "Диагностика"}}, model=chain[0])
+        return _resp({"reasoning": "в начале предложения — заглавная", "confidence": 95, "answer": {"text": "Диагностика"}}, model=chain[0])
+
+    monkeypatch.setattr(llm, "generate_agent", fake_gen)
+    res = asyncio.run(qs.solve(q, verify=True))
+    assert calls == ["gemma-4-31b-it", "gemma-4-31b-it", "gemma-4-31b-it"]
+    assert res["answer"] == {"text": "Диагностика"}
+
+
+def test_calc_refinement_and_missing_confidence_still_verifies(monkeypatch):
+    q = {
+        "index": 16, "kind": "single", "ref": "f0:q16", "text": "Найдите значение",
+        "options": [{"ref": "f0:e1", "text": "10,178"}, {"ref": "f0:e2", "text": "- 7,583"}],
+    }
+    calls = []
+
+    async def fake_gen(contents, *, chain, **kw):
+        calls.append((chain[0], kw.get("max_tokens"), kw.get("thinking_level")))
+        if len(calls) == 1:
+            # Модель ошиблась в ментальной арифметике, но дала верную формулу calc и не указала confidence
+            return _resp({
+                "reasoning": "считаю", "calc": "-91 / 12",
+                "answer": {"refs": ["f0:e1"]},
+            }, model=chain[0])
+        if len(calls) == 2:
+            # Уточнение на 31b с точным результатом Python (-7.583333)
+            assert "-7.583333" in contents[-1].text
+            return _resp({"reasoning": "исправлено по Python", "confidence": 95, "answer": {"refs": ["f0:e2"]}}, model=chain[0])
+        # Верификация на 26b (должна запуститься несмотря на crop и пропущенный confidence в 1-м проходе)
+        return _resp({"reasoning": "согласна", "confidence": 94, "answer": {"refs": ["f0:e2"]}}, model=chain[0])
+
+    monkeypatch.setattr(llm, "generate_agent", fake_gen)
+    res = asyncio.run(qs.solve(q, crop=b"jpg", verify=True))
+    assert res["answer"] == {"refs": ["f0:e2"]}
+    assert [c[0] for c in calls] == ["gemma-4-31b-it", "gemma-4-31b-it", "gemma-4-31b-it"]
+    assert calls[0][1] >= 3072
+    assert calls[2][2] == "high"
+
+
+def test_pairs_loose_validation_and_verifier_31b_fallback(monkeypatch):
+    q_match = {
+        "index": 7, "kind": "match", "text": "Сопоставьте термины",
+        "rows": [
+            {"row_ref": "f0:e1", "text": "объединение в единое целое"},
+            {"row_ref": "f0:e2", "text": "разбиение на части"},
+        ],
+        "options": [{"text": "агрегирование"}, {"text": "анализ"}],
+    }
+    # row_ref по тексту строки + лишняя точка/кавычки в option_text
+    ans = qs.validate(q_match, {"pairs": [
+        {"row_ref": "объединение в единое целое", "option_text": "«агрегирование»."},
+        {"row_ref": "f0:e2", "option_text": "анализ;"},
+    ]})
+    assert ans == {"pairs": [
+        {"row_ref": "f0:e1", "option_text": "агрегирование"},
+        {"row_ref": "f0:e2", "option_text": "анализ"},
+    ]}
+
+    # Если в QUIZ_VERIFY_CHAIN стоит 26b и он вернул битый JSON — резервная верификация идёт на 31b
+    monkeypatch.setattr(config, "QUIZ_VERIFY_CHAIN", ("gemma-4-26b-a4b-it", "gemma-4-31b-it"))
+    calls = []
+
+    async def fake_gen(contents, *, chain, **kw):
+        calls.append(chain[0])
+        if len(calls) == 1:
+            return _resp({"reasoning": "ок", "confidence": 90, "answer": ans}, model=chain[0])
+        if len(calls) == 2:
+            return SimpleNamespace(model=chain[0], tokens=100, response=SimpleNamespace(text="{broken"))
+        return _resp({"reasoning": "проверила на 31b", "confidence": 93, "answer": ans}, model=chain[0])
+
+    monkeypatch.setattr(llm, "generate_agent", fake_gen)
+    res = asyncio.run(qs.solve(q_match, verify=True))
+    assert calls == ["gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemma-4-31b-it"]
+    assert res["agreed"] is True and res["confidence"] >= 94
+
+
+def test_finish_ref_does_not_reload_when_not_campaign(env):
+    task = bt.new_task("Пройди тест", device_id="pc")
+    url = "https://e.muiv.ru/mod/quiz/attempt.php?attempt=100&page=19"
+    task.quiz = {"url": url, "attempt_key": "attempt:100", "page_idxs": [20]}
+    task.answers = [{"index": 20, "kind": "single", "status": "verified"}]
+    obs = {
+        "url": url,
+        "elements": [],
+        "moodle": {"page": "quiz_attempt", "attempt_info": {"attempt_id": "100", "finish_ref": "f0:e99"}},
+    }
+    act = mo.step(task, obs, url, quiz_solved=True)
+    assert act is None  # отдаём навигатору, НЕ делаем tabs_reload со сбросом вопроса 20!
+
+
+def test_match_codes_yo_normalization_and_smart_retry(monkeypatch):
+    q = {
+        "index": 12, "kind": "match", "text": "Установите соответствие",
+        "rows": [
+            {"row_ref": "f0:e1", "text": "строка 1"},
+            {"row_ref": "f0:e2", "text": "строка 2"},
+        ],
+        "options": [{"text": "система национального счёта"}, {"text": "линейная функция — модель"}],
+    }
+    prompt = qs.build_prompt(q, has_crop=False, short=False)
+    assert "[A]" in prompt and "[B]" in prompt
+    # Код [A] + ё->е и тире->дефис
+    ans = qs.validate(q, {"pairs": [
+        {"row_ref": "f0:e1", "option_text": "A"},
+        {"row_ref": "f0:e2", "option_text": "линейная функция - модель"},
+    ]})
+    assert ans == {"pairs": [
+        {"row_ref": "f0:e1", "option_text": "система национального счёта"},
+        {"row_ref": "f0:e2", "option_text": "линейная функция — модель"},
+    ]}
+
+    # При SolveError на попытке 1 попытка 2 остаётся на high-мышлении (не падает в minimal!)
+    levels = []
+
+    async def fake_gen(contents, *, chain, **kw):
+        levels.append(kw.get("thinking_level"))
+        if len(levels) == 1:
+            return _resp({"reasoning": "ой", "confidence": 80, "calc": "", "answer": {"pairs": [{"row_ref": "f0:e1", "option_text": "A"}]}}, model=chain[0])
+        return _resp({"reasoning": "исправила", "confidence": 95, "calc": "", "answer": ans}, model=chain[0])
+
+    monkeypatch.setattr(llm, "generate_agent", fake_gen)
+    res = asyncio.run(qs.solve(q, verify=False))
+    assert res["answer"] == ans
+    assert levels == ["high", "high"]
+
+
+def test_quiz_web_search_grounding_in_solver(monkeypatch):
+    from sakura_core import quiz_search
+    q = {"index": 8, "kind": "text", "ref": "f0:e8", "text": "Вставьте пропущенное слово: процесс поиска [___1___] функции."}
+    qs_list = quiz_search.build_queries(q, context={"course": "Математические методы / Магистр [77179]"})
+    assert qs_list and "процесс поиска" in qs_list[0].lower()
+
+    async def fake_search(question, *, context=None, deep=False, timeout=6.0):
+        return "- [Учебник] Процесс поиска оптимума функции называется оптимизацией."
+
+    monkeypatch.setattr(quiz_search, "search_for_question", fake_search)
+    seen_prompts = []
+
+    async def fake_gen(contents, *, chain, **kw):
+        seen_prompts.append(contents[-1].text)
+        return _resp({"reasoning": "по учебнику", "confidence": 96, "calc": "", "answer": {"text": "оптимума"}}, model=chain[0])
+
+    monkeypatch.setattr(llm, "generate_agent", fake_gen)
+    res = asyncio.run(qs.solve(q, verify=True, web_search=True))
+    assert res["answer"] == {"text": "оптимума"}
+    assert "СПРАВКА ИЗ ИНТЕРНЕТА" in seen_prompts[0]
+    assert "оптимума функции" in seen_prompts[0]
+
+
+def test_disabled_next_button_waits_before_tabs_reload(env):
+    task = bt.new_task("Пройди тест на 85+", device_id="pc")
+    url = "https://e.muiv.ru/mod/quiz/attempt.php?attempt=200&page=2"
+    task.quiz = {"url": url, "attempt_key": "attempt:200", "page_idxs": [3]}
+    task.answers = [{"index": 3, "kind": "single", "status": "verified"}]
+    obs_disabled = {
+        "url": url,
+        "elements": [{"ref": "f0:e50", "role": "button", "name": "Следующая страница", "enabled": False}],
+        "moodle": {"page": "quiz_attempt", "attempt_info": {"attempt_id": "200"}},
+    }
+    a1 = mo.step(task, obs_disabled, url, quiz_solved=True)
+    assert a1 == {"_wait": 2}
+    a2 = mo.step(task, obs_disabled, url, quiz_solved=True)
+    assert a2["tool"] == "page_observe"
+    a3 = mo.step(task, obs_disabled, url, quiz_solved=True)
+    assert a3 == {"_wait": 3}
+    a4 = mo.step(task, obs_disabled, url, quiz_solved=True)
+    assert a4["tool"] == "page_observe"
+    a5 = mo.step(task, obs_disabled, url, quiz_solved=True)
+    assert a5["tool"] == "tabs_reload"

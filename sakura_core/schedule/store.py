@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 
@@ -67,73 +68,84 @@ class ScheduleStore:
     def __init__(self, path: str | None = None):
         self.path = path or config.SCHEDULE_PATH
         self._data: dict | None = None
+        self._lock = threading.RLock()
 
     # ── сырьё ──────────────────────────────────────────────────────
     def _load(self) -> dict:
-        if self._data is None:
-            data: dict = {}
-            if os.path.exists(self.path):
-                try:
-                    with open(self.path, encoding="utf-8") as f:
-                        data = json.load(f)
-                except (OSError, ValueError) as e:
-                    log.warning(f"[schedule] хранилище не прочитано: {type(e).__name__}")
-            data.setdefault("version", VERSION)
-            data.setdefault("lessons", [])
-            data.setdefault("history", [])
-            data.setdefault("meta", {})
-            self._data = data
-        return self._data
+        with self._lock:
+            if self._data is None:
+                data: dict = {}
+                if os.path.exists(self.path):
+                    try:
+                        with open(self.path, encoding="utf-8") as f:
+                            data = json.load(f)
+                    except (OSError, ValueError) as e:
+                        log.warning(f"[schedule] хранилище не прочитано: {type(e).__name__}")
+                data.setdefault("version", VERSION)
+                data.setdefault("lessons", [])
+                data.setdefault("history", [])
+                data.setdefault("meta", {})
+                self._data = data
+            return self._data
 
     def _save(self) -> None:
-        save_json(self.path, self._load())
+        with self._lock:
+            save_json(self.path, self._load())
 
     def reload(self) -> None:
-        self._data = None
+        with self._lock:
+            self._data = None
 
     # ── чтение ─────────────────────────────────────────────────────
     def lessons(self) -> list[Lesson]:
-        out = []
-        for d in self._load()["lessons"]:
-            try:
-                out.append(lesson_from_dict(d))
-            except (KeyError, ValueError):
-                continue
-        return out
+        with self._lock:
+            out = []
+            for d in self._load()["lessons"]:
+                try:
+                    out.append(lesson_from_dict(d))
+                except (KeyError, ValueError):
+                    continue
+            return out
 
     def fetched_at(self) -> datetime | None:
-        raw = self._load().get("fetched_at")
-        try:
-            return datetime.fromisoformat(raw) if raw else None
-        except ValueError:
-            return None
+        with self._lock:
+            raw = self._load().get("fetched_at")
+            try:
+                return datetime.fromisoformat(raw) if raw else None
+            except ValueError:
+                return None
 
     def source(self) -> str | None:
-        return self._load().get("source")
+        with self._lock:
+            return self._load().get("source")
 
     def history(self) -> list[dict]:
-        return list(self._load()["history"])
+        with self._lock:
+            return list(self._load()["history"])
 
     def meta(self, key: str, default=None):
-        return self._load()["meta"].get(key, default)
+        with self._lock:
+            return self._load()["meta"].get(key, default)
 
     # ── запись ─────────────────────────────────────────────────────
     def set_meta(self, key: str, value) -> None:
-        self._load()["meta"][key] = value
-        self._save()
+        with self._lock:
+            self._load()["meta"][key] = value
+            self._save()
 
     def replace(self, lessons: list[Lesson], *, source: str, now: datetime,
                 changes: list[dict]) -> None:
-        data = self._load()
-        data["group"] = config.MUIV_GROUP
-        data["source"] = source
-        data["fetched_at"] = now.isoformat(timespec="seconds")
-        data["horizon_to"] = max((x.date for x in lessons), default=now.date()).isoformat()
-        data["lessons"] = [lesson_to_dict(x) for x in lessons]
-        if changes:
-            data["history"] = (data["history"] + [
-                {"at": now.isoformat(timespec="seconds"), "changes": changes}])[-HISTORY_MAX:]
-        self._save()
+        with self._lock:
+            data = self._load()
+            data["group"] = config.MUIV_GROUP
+            data["source"] = source
+            data["fetched_at"] = now.isoformat(timespec="seconds")
+            data["horizon_to"] = max((x.date for x in lessons), default=now.date()).isoformat()
+            data["lessons"] = [lesson_to_dict(x) for x in lessons]
+            if changes:
+                data["history"] = (data["history"] + [
+                    {"at": now.isoformat(timespec="seconds"), "changes": changes}])[-HISTORY_MAX:]
+            self._save()
 
 
 _store: ScheduleStore | None = None

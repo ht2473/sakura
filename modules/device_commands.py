@@ -95,24 +95,25 @@ def _parse_one(part: str, resolve_app) -> tuple[str, str] | None:
         target = resolve_app("яндекс музыка")
         if target:
             return (f"open_app:{target}", "музыка")
-    # play/pause/next/prev — через SMTC (music.py). Fuzzy: ловит STT-искажения.
-    # Проверяем что это не YouTube команда
+    # play/pause/next/prev — через SMTC (music.py). Строгие границы слов,
+    # чтобы обычные фразы («следующий день», «прошлый раз», «стоп», «продолжи рассказ»)
+    # не перехватывались как управление музыкой.
     _is_yt = any(w in part for w in ("ютуб", "youtube", "видео"))
     if not _is_yt:
-        if "следующ" in part or _fz(part, ("следующий", "следующую")):
+        if (re.search(r"(?<!\w)(?:следующ\w*\s+(?:трек|песн\w*)|переключи\s+(?:трек|песню))(?!\w)", part)
+                or part in ("следующий", "следующая", "след трек")):
             return ("music_next", "след. трек")
-        if any(w in part for w in ("прошлый", "предыдущ")) or _fz(part, ("предыдущий", "предыдущую")):
+        if (re.search(r"(?<!\w)(?:предыдущ\w*|прошл\w*)\s+(?:трек|песн\w*)(?!\w)", part)
+                or part in ("предыдущий", "предыдущая", "пред трек")):
             return ("music_prev", "пред. трек")
-        if (any(w in part for w in ("пауза", "стоп")) or _fz(part, ("пауза",))) and "музык" not in part:
+        if re.fullmatch(r"(?:поставь\s+на\s+)?пауз[уа]|стоп\s+музык[уа]", part):
             return ("music_play_pause", "пауза")
-        if any(w in part for w in ("продолжи", "играй")) and "музык" not in part:
+        if re.fullmatch(r"(?:продолжи|возобнови|включи)\s+(?:музыку|трек|воспроизведение)", part):
             return ("music_play_pause", "продолжить")
     # shuffle/repeat/seek — через browser.py (хоткеи, SMTC не умеет)
-    if any(w in part for w in ("перемешай", "перемешать", "рандом", "случайн")) or \
-       _fz(part, ("перемешай", "перемешать")):
+    if re.search(r"(?<!\w)(?:перемешай|перемешать)\s+(?:трек\w*|музык\w*|плейлист\w*)|(?<!\w)включи\s+(?:рандом|перемешивание)(?!\w)", part):
         return ("music:shuffle", "перемешать")
-    if any(w in part for w in ("повтор", "повторяй", "зациклить", "зацикли")) or \
-       _fz(part, ("повторяй", "зацикли")):
+    if re.search(r"(?<!\w)(?:повтор\s+(?:трека|песни)|повторяй\s+(?:трек|песню)|зацикл\w*\s+(?:трек|песню))(?!\w)", part):
         return ("music:repeat", "повтор")
     if any(w in part for w in ("перемотай вперёд", "вперёд")) and "музык" in part:
         return ("music:seek_forward", "перемотка вперёд")
@@ -142,11 +143,12 @@ def _parse_one(part: str, resolve_app) -> tuple[str, str] | None:
         if q:
             return (f"music:track:{q}", f"трек: {q}")
 
-    # Закрытие
-    if any(w in part for w in _CLOSE) or _fz(part, _CLOSE):
+    # Закрытие — только по строгим границам слов и без опасного «убей»
+    _safe_close = ("закрой", "закрыть", "выключи", "заверши")
+    if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", part) for w in _safe_close):
         q = part
-        for w in _CLOSE + ("процесс", "вкладку", "вкладка", "окно"):
-            q = q.replace(w, " ")
+        for w in _safe_close + ("процесс", "вкладку", "вкладка", "окно"):
+            q = re.sub(rf"(?<!\w){re.escape(w)}(?!\w)", " ", q)
         q = re.sub(r"\s+", " ", q).strip(" ,.")
         alias = {"ютуб": "youtube", "ютьюб": "youtube", "гугл": "google", "твич": "twitch",
                  "стим": "steam", "дискорд": "discord", "опера": "opera", "хром": "chrome",

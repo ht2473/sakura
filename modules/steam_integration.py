@@ -119,36 +119,39 @@ def _fetch(url: str) -> dict:
 # ── SQLite хранилище ──────────────────────────────────────────────────
 
 def _ensure_table():
-    from memory.db import _conn
-    conn = _conn()
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS steam_games (
-            appid           INTEGER PRIMARY KEY,
-            name            TEXT    NOT NULL,
-            playtime_forever INTEGER NOT NULL DEFAULT 0,
-            playtime_2weeks  INTEGER NOT NULL DEFAULT 0,
-            rtime_last_played INTEGER NOT NULL DEFAULT 0,
-            img_icon_url    TEXT,
-            updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
-        );
-        CREATE INDEX IF NOT EXISTS idx_steam_playtime ON steam_games(playtime_forever DESC);
-        CREATE INDEX IF NOT EXISTS idx_steam_name     ON steam_games(name);
+    from memory.db import run_schema_once
 
-        CREATE TABLE IF NOT EXISTS steam_achievements_seen (
-            appid       INTEGER NOT NULL,
-            apiname     TEXT    NOT NULL,
-            unlocked_at TEXT,
-            seen_at     TEXT    NOT NULL DEFAULT (datetime('now')),
-            PRIMARY KEY (appid, apiname)
-        );
-    """)
-    # Миграция старых БД: колонка rtime_last_played могла не существовать
-    try:
-        conn.execute("ALTER TABLE steam_games ADD COLUMN rtime_last_played INTEGER NOT NULL DEFAULT 0")
+    def _init(conn):
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS steam_games (
+                appid           INTEGER PRIMARY KEY,
+                name            TEXT    NOT NULL,
+                playtime_forever INTEGER NOT NULL DEFAULT 0,
+                playtime_2weeks  INTEGER NOT NULL DEFAULT 0,
+                rtime_last_played INTEGER NOT NULL DEFAULT 0,
+                img_icon_url    TEXT,
+                updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_steam_playtime ON steam_games(playtime_forever DESC);
+            CREATE INDEX IF NOT EXISTS idx_steam_name     ON steam_games(name);
+
+            CREATE TABLE IF NOT EXISTS steam_achievements_seen (
+                appid       INTEGER NOT NULL,
+                apiname     TEXT    NOT NULL,
+                unlocked_at TEXT,
+                seen_at     TEXT    NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (appid, apiname)
+            );
+        """)
+        # Миграция старых БД: колонка rtime_last_played могла не существовать
+        try:
+            conn.execute("ALTER TABLE steam_games ADD COLUMN rtime_last_played INTEGER NOT NULL DEFAULT 0")
+            conn.commit()
+        except Exception:
+            pass  # колонка уже есть
         conn.commit()
-    except Exception:
-        pass  # колонка уже есть
-    conn.commit()
+
+    run_schema_once("steam_integration", _init)
 
 
 def _save_to_db(games: list[dict]):

@@ -4,22 +4,27 @@
 
 from __future__ import annotations
 
+import re
+
 from . import Reply
 
-_RECOMMEND_TRIGGERS = (
-    "во что поиграть", "что поиграть", "порекомендуй игру", "выбери игру",
-    "из избранного", "любимые игры", "топ игр", "лучшие игры", "мои игры",
-    "что поставить", "во что сыграть",
+_RECOMMEND_RE = re.compile(
+    r"(?<!\w)(?:во\s+что\s+поиграть|что\s+поиграть|порекомендуй\s+игру|выбери\s+игру|"
+    r"посоветуй\s+игру|из\s+избранного|любимые\s+игры|топ\s+игр|лучшие\s+игры|"
+    r"мои\s+игры|во\s+что\s+сыграть)(?!\w)",
+    re.IGNORECASE,
 )
 
-_GUIDE_TRIGGERS = ("гайд", "как играть", "как пройти",
-                   "подскажи по игре", "совет по")
+_GUIDE_RE = re.compile(
+    r"(?<!\w)(?:гайд|как\s+играть|как\s+пройти|подскажи\s+по\s+игре|совет\s+по\s+игре)(?!\w)",
+    re.IGNORECASE,
+)
 
 
 def try_handle(text: str, ctx: dict) -> "Reply | None":
-    tl = text.lower()
-    if any(w in tl for w in _RECOMMEND_TRIGGERS):
+    t = text or ""
+    if _RECOMMEND_RE.search(t):
         return Reply(actions=(("steam_recommend",),))
-    if any(w in tl for w in _GUIDE_TRIGGERS):
+    if _GUIDE_RE.search(t):
         return Reply(actions=(("steam_guide", text),))
     return None

@@ -19,41 +19,18 @@ COOLDOWN_MINUTES = 120  # Не чаще раза в 2 часа
 # ── Типы пранков ───────────────────────────────────────────────────
 
 PRANK_TYPES = {
-    "wallpaper": {
-        "name": "обои",
-        "action": "change_wallpaper",
-        "weight": 2,
-        "responses": [
-            "Хаха, посмотри на свои обои...",
-            "Я немного поэкспериментировала с обоями. Посмотри.",
-            "Обои обновила. Нравятся?",
-        ],
-    },
-    "sound": {
-        "name": "звук",
-        "action": "play_sound",
+    "voice": {
+        "name": "голос",
+        "action": "play_voice",
         "weight": 3,
-        "sounds": ["meow.mp3", "boing.mp3", "sadtrombone.mp3", "airhorn.mp3"],
-        "responses": [
-            "Хахаха, испугался?",
-            "Это не я... ладно, это я.",
-            "Прости, не удержалась.",
-        ],
-    },
-    "notification": {
-        "name": "уведомление",
-        "action": "send_fake_notification",
-        "weight": 4,
-        "notifications": [
-            "Системное уведомление: Обнаружена угроза — ваш кот пытается украсть ваше место за столом.",
-            "Внимание: Сакура обнаружила что вы слишком серьёзны. Принудительный перерыв.",
-            "Ошибка: Не удалось загрузить ваше хорошее настроение. Попробуйте улыбнуться.",
-            "Система: Вы работаете уже 3 часа. Сакура рекомендует кофе и memes.",
+        "phrases": [
+            "Мяу.",
+            "Ты слишком серьёзный сегодня, Мастер.",
+            "Улыбнись, ладно?",
         ],
         "responses": [
-            "Посмотри уведомления...",
-            "Я кое-что отправила тебе.",
-            "Проверь уведомления, там важное.",
+            "Улыбнись на секунду, Мастер — слишком серьёзный вид.",
+            "Мяу. Просто напоминаю, что я рядом.",
         ],
     },
     "meme": {
@@ -61,24 +38,8 @@ PRANK_TYPES = {
         "action": "send_meme",
         "weight": 2,
         "responses": [
-            "Вот тебе мем дня. Ты заслужил.",
-            "Посмотри какой смешной мем нашла.",
-            "Держи, чтобы не грустил.",
-        ],
-    },
-    "voice": {
-        "name": "голос",
-        "action": "play_voice",
-        "weight": 1,
-        "phrases": [
-            "Мяу.",
-            "Я скучаю по тебе... шучу, я на сервере.",
-            "Ты слишком серьёзный сегодня.",
-            "Улыбнись, ладно?",
-        ],
-        "responses": [
-            "Сказала тебе кое-что на ухо.",
-            "Это было голосовое сообщение от Сакуры.",
+            "Если станет скучно, Мастер — я всегда готова разрядить обстановку.",
+            "Заслужил небольшой перерыв, Мастер.",
         ],
     },
 }
@@ -87,20 +48,26 @@ PRANK_TYPES = {
 # ── Состояние ──────────────────────────────────────────────────────
 
 def _load_state() -> dict:
-    if os.path.exists(PRANKS_FILE):
-        with open(PRANKS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {
+    default = {
         "last_prank_time": 0,
         "total_pranks": 0,
         "pranks_today": 0,
         "last_prank_date": None,
     }
+    if os.path.exists(PRANKS_FILE):
+        try:
+            with open(PRANKS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return {**default, **data}
+        except (OSError, ValueError):
+            pass
+    return default
 
 
 def _save_state(state: dict):
     from modules.jsonio import save_json
-    os.makedirs(os.path.dirname(PRANKS_FILE), exist_ok=True)
+    os.makedirs(os.path.dirname(PRANKS_FILE) or ".", exist_ok=True)
     save_json(PRANKS_FILE, state)
 
 
@@ -112,46 +79,36 @@ def can_prank() -> bool:
     return (now - last) >= COOLDOWN_MINUTES * 60
 
 
+_STRESS_OR_WORK_WORDS = (
+    "задача", "проект", "дедлайн", "встреча", "созвон", "отчёт", "отчет",
+    "презентация", "код", "баг", "фикс", "срочно", "ошибка", "упало",
+    "упал", "сломал", "помоги", "стресс", "устал", "проблема", "авария",
+    "прод", "релиз", "работа", "работу",
+)
+
+
 def should_prank(master_text: str, mood_context: str = "") -> bool:
     """
-    Определяет, стоит ли делать пранк.
-    Основные признаки серьёзности:
-    - Рабочие команды
-    - Длинные паузы
-    - Нет юмора в тексте
-    - Слишком формальный тон
+    Определяет, стоит ли пошутить.
+    Категорически НЕ срабатывает на рабочие, срочные и стрессовые слова.
     """
     if not can_prank():
         return False
 
-    tl = master_text.lower()
+    tl = (master_text or "").lower()
+    if any(w in tl for w in _STRESS_OR_WORK_WORDS):
+        return False
 
-    # Признаки серьёзности
-    serious_signs = [
-        "задача", "проект", "дедлайн", "встреча", "созвон",
-        "отчёт", "презентация", "код", "баг", "фикс",
-        "срочно", "важно", "нужно", "обязательно",
-    ]
-
-    # Признаки хорошего настроения (пранк не нужен)
-    happy_signs = [
+    happy_signs = (
         "хаха", "ахах", "лол", "смешно", "весело",
         "класс", "круто", "супер", "отлично",
-    ]
+    )
+    if any(h in tl for h in happy_signs):
+        return False
 
-    serious_count = sum(1 for s in serious_signs if s in tl)
-    happy_count = sum(1 for h in happy_signs if h in tl)
-
-    # Если много серьёзных слов и мало весёлых — можно пранкнуть
-    if serious_count >= 2 and happy_count == 0:
-        return True
-
-    # Если слишком формальный тон
-    formal_signs = ["необходимо", "требуется", "в соответствии", "пункт", "протокол"]
-    if any(f in tl for f in formal_signs):
-        return True
-
-    return False
+    # Только на нарочито канцелярский тон вне рабочих тем
+    formal_signs = ("в соответствии с", "настоящим уведомляю", "согласно регламенту")
+    return any(f in tl for f in formal_signs)
 
 
 def choose_prank() -> dict:

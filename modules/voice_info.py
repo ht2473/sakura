@@ -12,6 +12,7 @@ ws_handlers озвучивает. Сами модули не переписыв�
              НЕ маскируя под «данных нет».
 """
 
+import asyncio
 import logging
 import re
 import time as _time
@@ -187,7 +188,8 @@ async def steam_achievements(arg: str):
         return cached[1], cached[2]
 
     text, ok = await _steam_achievements_uncached(word)
-    _ach_query_cache[word] = (_time.monotonic(), text, ok)
+    if ok:
+        _ach_query_cache[word] = (_time.monotonic(), text, ok)
     return text, ok
 
 
@@ -254,24 +256,29 @@ async def _candidate_games(word: str, start_date):
         start_ts = int(datetime(start_date.year, start_date.month,
                                 start_date.day).timestamp())
         try:
-            from memory.db import _conn
-            rows = _conn().execute(
-                "SELECT appid, name FROM steam_games "
-                "WHERE playtime_2weeks > 0 OR rtime_last_played >= ?",
-                (start_ts,)).fetchall()
-            for r in rows:
-                if r["appid"] not in ids:
-                    ids.append(r["appid"])
-                    names[r["appid"]] = r["name"]
+            def _load_month_games():
+                from memory.db import _conn
+                return [
+                    (r["appid"], r["name"])
+                    for r in _conn().execute(
+                        "SELECT appid, name FROM steam_games "
+                        "WHERE playtime_2weeks > 0 OR rtime_last_played >= ?",
+                        (start_ts,)).fetchall()
+                ]
+            rows = await asyncio.to_thread(_load_month_games)
+            for appid_r, name_r in rows:
+                if appid_r not in ids:
+                    ids.append(appid_r)
+                    names[appid_r] = name_r
         except Exception as e:
             log.debug(f"[voice_info] steam_games месяц: {e}")
 
     # Имена из библиотеки (лениво грузим при пустом кэше)
     try:
-        lib = get_library() or []
+        lib = await asyncio.to_thread(get_library) or []
         if not lib:
             await load_library()
-            lib = get_library() or []
+            lib = await asyncio.to_thread(get_library) or []
         for g in lib:
             names.setdefault(g.get("appid"), g.get("name", ""))
     except Exception as e:
@@ -325,7 +332,7 @@ async def _steam_achievements_uncached(word: str):
 
     # Особый период: всё время → сводка из локального журнала
     if word == "всё":
-        return _achievements_all_time()
+        return await asyncio.to_thread(_achievements_all_time)
 
     period = parse_period(word)
     if not period:
@@ -337,7 +344,7 @@ async def _steam_achievements_uncached(word: str):
 
     # Нет кандидатов вовсе (никто не играл за период) — не ставим ok=False
     if not candidates:
-        hits_seen = _seen_unlocked_between(start_ts, end_ts)
+        hits_seen = await asyncio.to_thread(_seen_unlocked_between, start_ts, end_ts)
         if hits_seen:
             return _fallback_seen(word, hits_seen, names), True
         return f"{_period_human(word)} достижений нет.", True
@@ -345,12 +352,18 @@ async def _steam_achievements_uncached(word: str):
     found: list = []
     api_ok = False
 
-    for appid, cname in candidates[:12]:
+    batch = candidates[:12]
+
+    async def _fetch_one(appid: int):
         try:
-            achs, reason = await _fetch_achievements(appid)
+            return await _fetch_achievements(appid)
         except Exception as e:
             log.debug(f"[voice_info] ачивки {appid}: {e}")
-            continue
+            return (None, str(e))
+
+    results = await asyncio.gather(*(_fetch_one(appid) for appid, _ in batch))
+
+    for (appid, cname), (achs, _reason) in zip(batch, results):
         if achs is None:
             continue
         api_ok = True   # ответили данными для этой игры
@@ -378,7 +391,7 @@ async def _steam_achievements_uncached(word: str):
         return f"{_period_human(word)} достижений нет.", True
 
     # Steam недоступен → локальная таблица как кэш-фолбэк
-    hits_seen = _seen_unlocked_between(start_ts, end_ts)
+    hits_seen = await asyncio.to_thread(_seen_unlocked_between, start_ts, end_ts)
     if hits_seen:
         return _fallback_seen(word, hits_seen, names), True
     return "Не смогла проверить, Steam недоступен.", False
@@ -420,7 +433,7 @@ async def steam_current():
 async def steam_playtime(name: str):
     """Сколько наиграно: всего и за 2 недели — раздельно, не путать."""
     from modules.steam_integration import search_game
-    game = search_game((name or "").strip())
+    game = await asyncio.to_thread(search_game, (name or "").strip())
     if not game:
         return f"Игру «{(name or '').strip()}» в библиотеке не нашла.", True
     forever_min = game.get("playtime_forever", 0) or 0
@@ -436,7 +449,7 @@ async def steam_playtime(name: str):
 async def steam_progress(name: str):
     """Прогресс ачивок в игре: сколько из скольких. → (текст, ok)."""
     from modules.steam_integration import search_game, get_achievement_stats
-    game = search_game((name or "").strip())
+    game = await asyncio.to_thread(search_game, (name or "").strip())
     if not game:
         return f"Игру «{(name or '').strip()}» в библиотеке не нашла.", True
     stats = await get_achievement_stats(game.get("appid"))
@@ -459,11 +472,11 @@ async def steam_achievements_game(name: str, text: str = ""):
     if not q:
         return "Не расслышала название игры.", False
 
-    game = search_game(q)
+    game = await asyncio.to_thread(search_game, q)
     if not game:
         try:
             await load_library()          # библиотека могла быть ещё не загружена
-            game = search_game(q)
+            game = await asyncio.to_thread(search_game, q)
         except Exception as e:
             log.debug(f"[voice_info] ach_game load_library: {e}")
     if not game:
@@ -478,13 +491,13 @@ async def steam_achievements_game(name: str, text: str = ""):
     total = len(achievements)
     unlocked = [a for a in achievements if a.get("achieved") == 1]
 
-    # Период, упомянутый в реплике («... за месяц») — фильтр по unlocktime.
+    # Период, упомянутый в реплике («... за месяц», «... вчера») — фильтр по unlocktime.
     period = parse_period(text) if text else None
     period_tail = ""
     if period:
-        start_ts, _end_ts = _range_to_ts(period)
+        start_ts, end_ts = _range_to_ts(period)
         in_period = [a for a in unlocked
-                     if int(a.get("unlocktime") or 0) >= start_ts]
+                     if start_ts <= int(a.get("unlocktime") or 0) < end_ts]
         if not in_period:
             return (f"В «{game.get('name')}» за этот период новых достижений нет "
                     f"(всего выбито {len(unlocked)} из {total})."), True
@@ -734,7 +747,7 @@ async def music_recent(arg: str):
     word = _default_period_word(arg or "сегодня")
     hours = 48 if word == "вчера" else (24 if word == "сегодня" else 168)
     label = _period_human(word)
-    text = format_recent(hours=hours)
+    text = await asyncio.to_thread(format_recent, hours=hours)
     if text.startswith("Нет данных"):
         return f"{label} прослушиваний нет.", True
     return f"{label} слушал(а):\n{text}", True
@@ -744,8 +757,8 @@ async def music_top(arg: str):
     """Кого слушаю чаще всего. → (текст, ok)."""
     from modules.music_memory import format_top
     word = _default_period_word(arg or "неделя")
-    days = 30 if word == "за месяц" else 7
-    text = format_top(days=days)
+    days = 30 if word in ("месяц", "за месяц") else 7
+    text = await asyncio.to_thread(format_top, days=days)
     if text.startswith("Нет данных"):
         return "За этот период статистики прослушиваний нет.", True
     return text, True
@@ -756,7 +769,7 @@ async def music_top(arg: str):
 async def capsules_list():
     """Какие капсулы ждут. → (текст, ok)."""
     from modules.capsules import get_all_capsules
-    caps = get_all_capsules(include_opened=False) or []
+    caps = await asyncio.to_thread(get_all_capsules, include_opened=False) or []
     if not caps:
         return "Запечатанных капсул нет.", True
     n = len(caps)

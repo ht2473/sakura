@@ -68,122 +68,140 @@ async def handle_group_message(
 
     if role == "himari" or (message.from_user.is_bot and is_himari(user_id)):
         log.info("[группа/химари] " + text[:300])
-        add_guest_message(user_id, "user", text, name="Химари")
+        await asyncio.to_thread(add_guest_message, user_id, "user", text, name="Химари")
         reply = await ask_gemini_as_guest(user_id, text, "Химари", "himari")
         await message.reply(reply)
+
+        async def _notify_himari_opinion():
+            try:
+                opinion_prompt = (
+                    "В общем чате Химари написала: " + text[:200] + "\n"
+                    "Ты ответила ей: " + reply[:200] + "\n\n"
+                    "Поделись с Мастером своим наблюдением — одно предложение."
+                )
+                opinion = await ask_gemini(
+                    opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
+                )
+                notif = "[химари] Химари: " + text[:120] + "\n\n" + opinion + "\n\n<- ответь чтобы обсудить"
+                await send_to_master(notif, disable_notification=True)
+            except Exception as e:
+                log.error("Group himari notification error: " + str(e))
+
+        spawn(_notify_himari_opinion(), name="group-himari-opinion")
+        return True
+
+    if role == "master":
+        await asyncio.to_thread(update_master_status, text)
+        # Режим 18+ в общем чате не включается (I1): только voice и tg_private.
+
+        def _check_silence():
+            from modules.relationship import check_silence_cooldown, decrease_closeness
+            from modules.rituals import _load as _rituals_load
+            _rit_state = _rituals_load()
+            _last_int = _rit_state.get("last_interaction")
+            _silence_delta = check_silence_cooldown(_last_int)
+            if _silence_delta:
+                decrease_closeness(_silence_delta, reason="молчание")
+
+        try:
+            await asyncio.to_thread(_check_silence)
+        except Exception as e:
+            log.debug(f"[tg] group: {type(e).__name__}: {e}")
+
+        await asyncio.to_thread(mark_master_interaction)
+        await asyncio.to_thread(mood_mark_interaction)
+
+        async def _update_master_signals():
+            try:
+                await asyncio.to_thread(update_master_mood, text, "text")
+            except Exception as e:
+                log.debug(f"[tg] group mood: {type(e).__name__}: {e}")
+            try:
+                await asyncio.to_thread(increase_closeness, 0.003)
+                topics = await asyncio.to_thread(extract_topics_from_text, text)
+                for topic in topics:
+                    await asyncio.to_thread(track_topic, topic)
+            except Exception as e:
+                log.debug(f"[tg] group topics: {type(e).__name__}: {e}")
+            try:
+                await asyncio.to_thread(track_speech, text)
+            except Exception as e:
+                log.debug(f"[tg] group speech: {type(e).__name__}: {e}")
+            try:
+                await asyncio.to_thread(track_topic_reaction, text)
+            except Exception as e:
+                log.debug(f"[tg] group reaction: {type(e).__name__}: {e}")
+            try:
+                if detect_joke_about_sakura(text):
+                    await asyncio.to_thread(save_joke, text)
+            except Exception as e:
+                log.debug(f"[tg] group joke: {type(e).__name__}: {e}")
+
+        spawn(_update_master_signals(), name="group-master-signals")
+
+        if is_voice_note_request(text):
+            confirm = await save_voice_note(text)
+            await message.reply(confirm)
+            return True
+
+        try:
+            if is_capsule_request(text):
+                open_date = parse_open_date(text)
+                if open_date:
+                    await asyncio.to_thread(create_capsule, text, open_date)
+                    await message.reply(make_create_prompt(open_date))
+                    return True
+        except Exception as e:
+            log.debug(f"[tg] group: {type(e).__name__}: {e}")
+
+        try:
+            chain = parse_chain(text)
+            if chain:
+                dev_id = next(iter(connected_devices), None)
+                if dev_id:
+                    chain_reply = await run_chain(
+                        chain, connected_devices, ask_gemini,
+                        lambda text, ws, dev, literal=False: stream_tts_to_device(
+                            text, ws, dev, literal=literal, emotion=get_current_emotion()),
+                        device_id=dev_id
+                    )
+                    await send_as_conversation(message.chat.id, chain_reply)
+                    return True
+        except Exception as e:
+            log.debug(f"[tg] group: {type(e).__name__}: {e}")
+
+        if text.startswith("/устройств"):
+            reply = await handle_audio_command(text, connected_devices)
+            await message.reply(reply)
+            return True
+
+        log.info("[группа/мастер] " + text[:300])
+        reply = await ask_gemini(text, channel="tg_group")
+        await send_as_conversation(message.chat.id, reply)
+        return True
+
+    # Гости (guest / vip / trusted): НЕ мутируют состояние Мастера и НЕ запускают run_chain.
+    guest_role = role if role in ("vip", "trusted", "guest") else "guest"
+    log.info(f"[группа/{guest_role}] " + user_name + ": " + text[:300])
+    reply = await ask_gemini_as_guest(user_id, text, user_name, guest_role)
+    await message.reply(reply)
+
+    async def _notify_guest_opinion():
         try:
             opinion_prompt = (
-                "В общем чате Химари написала: " + text[:200] + "\n"
-                "Ты ответила ей: " + reply[:200] + "\n\n"
-                "Поделись с Мастером своим наблюдением — одно предложение."
+                "В общем чате некий " + user_name + " написал: " + text[:200] + "\n"
+                "Ты ответила: " + reply[:200] + "\n\n"
+                "Поделись с Мастером своим мнением — одно предложение."
             )
             opinion = await ask_gemini(
                 opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
             )
-            notif = "[химари] Химари: " + text[:120] + "\n\n" + opinion + "\n\n<- ответь чтобы обсудить"
+            notif = "[гость] " + user_name + " (id=" + str(user_id) + "): " + text[:120] + "\n\n" + opinion + "\n\n<- ответь чтобы обсудить"
             await send_to_master(notif, disable_notification=True)
         except Exception as e:
-            log.error("Group himari notification error: " + str(e))
-        return True
+            log.error("Group guest notification error: " + str(e))
 
-    if role == "master":
-        update_master_status(text)
-        # Режим 18+ в общем чате не включается (I1): только voice и tg_private.
-
-    try:
-        from modules.relationship import check_silence_cooldown, decrease_closeness
-        from modules.rituals import _load as _rituals_load
-        _rit_state = _rituals_load()
-        _last_int = _rit_state.get("last_interaction")
-        _silence_delta = check_silence_cooldown(_last_int)
-        if _silence_delta:
-            decrease_closeness(_silence_delta, reason="молчание")
-    except Exception as e:
-        log.debug(f"[tg] group: {type(e).__name__}: {e}")
-
-    mark_master_interaction()
-    mood_mark_interaction()
-    try:
-        await asyncio.to_thread(update_master_mood, text, "text")
-    except Exception as e:
-        log.debug(f"[tg] group: {type(e).__name__}: {e}")
-
-    try:
-        await asyncio.to_thread(increase_closeness, 0.003)
-        topics = await asyncio.to_thread(extract_topics_from_text, text)
-        for topic in topics:
-            await asyncio.to_thread(track_topic, topic)
-    except Exception as e:
-        log.debug(f"[tg] group: {type(e).__name__}: {e}")
-
-    try:
-        await asyncio.to_thread(track_speech, text)
-    except Exception as e:
-        log.debug(f"[tg] group: {type(e).__name__}: {e}")
-
-    try:
-        await asyncio.to_thread(track_topic_reaction, text)
-    except Exception as e:
-        log.debug(f"[tg] group: {type(e).__name__}: {e}")
-
-    try:
-        if detect_joke_about_sakura(text):
-            await asyncio.to_thread(save_joke, text)
-    except Exception as e:
-        log.debug(f"[tg] group: {type(e).__name__}: {e}")
-
-    if is_voice_note_request(text):
-        confirm = await save_voice_note(text)
-        await message.reply(confirm)
-        return True
-
-    try:
-        if is_capsule_request(text):
-            open_date = parse_open_date(text)
-            if open_date:
-                await asyncio.to_thread(create_capsule, text, open_date)
-                await message.reply(make_create_prompt(open_date))
-                return True
-    except Exception as e:
-        log.debug(f"[tg] group: {type(e).__name__}: {e}")
-
-    try:
-        chain = parse_chain(text)
-        if chain:
-            dev_id = next(iter(connected_devices), None)
-            if dev_id:
-                chain_reply = await run_chain(
-                    chain, connected_devices, ask_gemini,
-                    lambda text, ws, dev, literal=False: stream_tts_to_device(
-                        text, ws, dev, literal=literal, emotion=get_current_emotion()),
-                    device_id=dev_id
-                )
-                await send_as_conversation(message.chat.id, chain_reply)
-                return True
-    except Exception as e:
-        log.debug(f"[tg] group: {type(e).__name__}: {e}")
-
-    if text.startswith("/устройств"):
-        reply = await handle_audio_command(text, connected_devices)
-        await message.reply(reply)
-        return True
-
-    log.info("[группа/гость] " + user_name + ": " + text[:300])
-    reply = await ask_gemini_as_guest(user_id, text, user_name, "guest")
-    await message.reply(reply)
-    try:
-        opinion_prompt = (
-            "В общем чате некий " + user_name + " написал: " + text[:200] + "\n"
-            "Ты ответила: " + reply[:200] + "\n\n"
-            "Поделись с Мастером своим мнением — одно предложение."
-        )
-        opinion = await ask_gemini(
-            opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
-        )
-        notif = "[гость] " + user_name + " (id=" + str(user_id) + "): " + text[:120] + "\n\n" + opinion + "\n\n<- ответь чтобы обсудить"
-        await send_to_master(notif, disable_notification=True)
-    except Exception as e:
-        log.error("Group guest notification error: " + str(e))
+    spawn(_notify_guest_opinion(), name="group-guest-opinion")
     return True
 
 
@@ -214,45 +232,49 @@ async def handle_guest_private(
     await send_as_conversation(message.chat.id, reply)
 
     notification = format_master_notification(user_id, user_name, text, role)
-    try:
-        if role == "himari":
-            opinion_prompt = (
-                f"Пока тебя не было, Химари написала боту: «{text[:200]}»\n"
-                f"Ты ответила ей: «{reply[:200]}»\n\n"
-                "Поделись с Мастером своим наблюдением об этом разговоре с Химари — "
-                "что она за персонаж, что заметила, как тебе это общение. "
-                "Одно-два предложения, как будто рассказываешь со стороны."
+
+    async def _notify_private_opinion():
+        try:
+            if role == "himari":
+                opinion_prompt = (
+                    f"Пока тебя не было, Химари написала боту: «{text[:200]}»\n"
+                    f"Ты ответила ей: «{reply[:200]}»\n\n"
+                    "Поделись с Мастером своим наблюдением об этом разговоре с Химари — "
+                    "что она за персонаж, что заметила, как тебе это общение. "
+                    "Одно-два предложения, как будто рассказываешь со стороны."
+                )
+            elif role in ("vip", "trusted"):
+                vdata = get_user_data(user_id)
+                who   = vdata.get("name", user_name)
+                note  = vdata.get("note", "")
+                opinion_prompt = (
+                    f"Тебе написал {who} — это человек, которого Мастер отметил как близкого "
+                    f"({'VIP' if role == 'vip' else 'доверенный'}{', ' + note if note else ''}).\n"
+                    f"Он написал: «{text[:200]}»\nТы ответила: «{reply[:200]}»\n\n"
+                    "Скажи Мастеру пару тёплых слов об этом — по-свойски, как о хорошем знакомом, "
+                    "без оценок свысока. Одно предложение."
+                )
+            else:
+                opinion_prompt = (
+                    f"Боту написал гость ({user_name}): «{text[:200]}»\n"
+                    f"Ты ответила: «{reply[:200]}»\n\n"
+                    "Коротко поделись с Мастером наблюдением — что за человек, что хотел. "
+                    "Спокойно и доброжелательно, без высокомерия и приговоров. Одно предложение."
+                )
+            opinion = await ask_gemini(
+                opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
             )
-        elif role in ("vip", "trusted"):
-            vdata = get_user_data(user_id)
-            who   = vdata.get("name", user_name)
-            note  = vdata.get("note", "")
-            opinion_prompt = (
-                f"Тебе написал {who} — это человек, которого Мастер отметил как близкого "
-                f"({'VIP' if role == 'vip' else 'доверенный'}{', ' + note if note else ''}).\n"
-                f"Он написал: «{text[:200]}»\nТы ответила: «{reply[:200]}»\n\n"
-                "Скажи Мастеру пару тёплых слов об этом — по-свойски, как о хорошем знакомом, "
-                "без оценок свысока. Одно предложение."
+            tag = "[химари]" if role == "himari" else "[гость]"
+            full_notification = (
+                f"{tag} {notification}\n\n"
+                f"💭 {opinion}\n\n"
+                f"_← ответь на это сообщение чтобы обсудить_"
             )
-        else:
-            opinion_prompt = (
-                f"Боту написал гость ({user_name}): «{text[:200]}»\n"
-                f"Ты ответила: «{reply[:200]}»\n\n"
-                "Коротко поделись с Мастером наблюдением — что за человек, что хотел. "
-                "Спокойно и доброжелательно, без высокомерия и приговоров. Одно предложение."
-            )
-        opinion = await ask_gemini(
-            opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
-        )
-        tag = "[химари]" if role == "himari" else "[гость]"
-        full_notification = (
-            f"{tag} {notification}\n\n"
-            f"💭 {opinion}\n\n"
-            f"_← ответь на это сообщение чтобы обсудить_"
-        )
-        await send_to_master(full_notification, disable_notification=True)
-    except Exception as e:
-        log.error(f"Master notification error: {e}")
+            await send_to_master(full_notification, disable_notification=True)
+        except Exception as e:
+            log.error(f"Master notification error: {e}")
+
+    spawn(_notify_private_opinion(), name="private-guest-opinion")
     return True
 
 

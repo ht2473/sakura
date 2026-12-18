@@ -134,14 +134,22 @@ def forget(device_id: str | None) -> None:
 
 
 async def broadcast(obj: dict) -> None:
-    """Пуш всем master-устройствам с proto 2."""
-    for dev, ws in list(st.connected_devices.items()):
-        if not is_v2_device(dev) or not _is_master(dev):
-            continue
+    """Пуш всем master-устройствам с proto 2 (параллельно, с таймаутом на сокет)."""
+    import asyncio
+    targets = [
+        (dev, ws) for dev, ws in list(st.connected_devices.items())
+        if is_v2_device(dev) and _is_master(dev)
+    ]
+    if not targets:
+        return
+
+    async def _push_one(dev: str, ws) -> None:
         try:
-            await _send(ws, obj)
+            await asyncio.wait_for(_send(ws, obj), timeout=3.0)
         except Exception as e:
             log.debug(f"[v2] пуш {obj.get('type')} → {dev}: {type(e).__name__}: {e}")
+
+    await asyncio.gather(*(_push_one(dev, ws) for dev, ws in targets), return_exceptions=True)
 
 
 # ── диспетчер ──────────────────────────────────────────────────────

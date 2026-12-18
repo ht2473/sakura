@@ -185,8 +185,7 @@ async def on_message(message: discord.Message):
 # ── Генерация ответа ──────────────────────────────────────────────────
 
 async def _get_reply(text: str, author, is_voice: bool = False) -> str:
-    import importlib
-    ask = importlib.import_module("main").ask_gemini
+    from sakura_core.llm import ask_gemini as ask
 
     master = _is_master(author.id)
     ctx    = "Это Мастер в Discord." if master else f"Это {author.display_name} в Discord."
@@ -263,9 +262,14 @@ async def _send_tts(text: str, channel=None):
 class SakuraSink(voice_recv.AudioSink):
     """Принимает PCM от каждого пользователя, детектирует тишину → STT."""
 
+    # ~20 секунд 48kHz stereo 16-bit PCM (48000 * 2 * 2 * 20 ≈ 3.84 MB) —
+    # защищает от утечки RAM при непрерывном потоке (11.5 МБ/мин).
+    MAX_USER_PCM_BYTES = 4 * 1024 * 1024
+
     def __init__(self, text_channel):
         super().__init__()
         self._ch        = text_channel
+        self._lock      = threading.Lock()
         self._bufs:  dict[int, bytearray] = {}
         self._times: dict[int, float]     = {}
         self._task = asyncio.create_task(self._silence_loop())
@@ -283,13 +287,22 @@ class SakuraSink(voice_recv.AudioSink):
         except Exception:
             return  # игнорируем corrupted stream
         uid = user.id
-        if uid not in self._bufs:
-            self._bufs[uid] = bytearray()
-        self._bufs[uid].extend(pcm)
-        self._times[uid] = time.monotonic()
+        now = time.monotonic()
+        with self._lock:
+            buf = self._bufs.get(uid)
+            if buf is None:
+                buf = bytearray()
+                self._bufs[uid] = buf
+            buf.extend(pcm)
+            if len(buf) > self.MAX_USER_PCM_BYTES:
+                del buf[:-self.MAX_USER_PCM_BYTES]
+            self._times[uid] = now
 
     def cleanup(self):
         self._task.cancel()
+        with self._lock:
+            self._bufs.clear()
+            self._times.clear()
 
     async def _silence_loop(self):
         while True:
@@ -298,15 +311,19 @@ class SakuraSink(voice_recv.AudioSink):
             if _processing:
                 continue
             now = time.monotonic()
-            for uid, last_t in list(self._times.items()):
-                if now - last_t < 1.8:
-                    continue
-                buf = self._bufs.pop(uid, None)
-                self._times.pop(uid, None)
-                if not buf or len(buf) < 8000:  # 0.5с минимум
-                    continue
+            ready: list[tuple[int, bytes]] = []
+            with self._lock:
+                for uid, last_t in list(self._times.items()):
+                    if now - last_t < 1.8:
+                        continue
+                    buf = self._bufs.pop(uid, None)
+                    self._times.pop(uid, None)
+                    if not buf or len(buf) < 8000:  # 0.5с минимум
+                        continue
+                    ready.append((uid, bytes(buf)))
+            for uid, raw_pcm in ready:
                 _processing = True
-                spawn(self._process(uid, bytes(buf)), name="discord-audio-process")
+                spawn(self._process(uid, raw_pcm), name="discord-audio-process")
 
     async def _process(self, uid: int, pcm: bytes):
         global _processing
@@ -499,7 +516,5 @@ async def start_bot():
     if not _TOKEN:
         log.warning("[Discord] DISCORD_TOKEN не задан.")
         return
-    log.info("[Discord] Запуск в основном event loop...")
-    # Предзагружаем Whisper в фоне
-    spawn(asyncio.to_thread(_get_whisper), name="discord-whisper-warmup")
+    log.info("[Discord] Запуск в основном event loop (Whisper загрузится лениво при подключении к войсу)...")
     spawn(bot.start(_TOKEN), name="discord-bot")

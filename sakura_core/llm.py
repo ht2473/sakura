@@ -414,10 +414,17 @@ def filter_params(model: str, cfg: dict) -> dict:
 
 
 def _gemma_thinking(tc):
-    """ThinkingConfig только с thinking_level; без него — None (не передавать)."""
+    """ThinkingConfig только с thinking_level (Gemma 4 принимает только minimal | high)."""
     from google.genai import types as _t
     level = tc.get("thinking_level") if isinstance(tc, dict) else getattr(tc, "thinking_level", None)
-    return _t.ThinkingConfig(thinking_level=level) if level else None
+    if not level:
+        return None
+    lvl = str(getattr(level, "value", level)).strip().lower()
+    if lvl in ("low", "minimal"):
+        lvl = "minimal"
+    elif lvl in ("medium", "high"):
+        lvl = "high"
+    return _t.ThinkingConfig(thinking_level=lvl)
 
 
 # ── Клиент ───────────────────────────────────────────────────────────────

@@ -737,12 +737,14 @@ async def _solve_batch(task: bt.BrowserTask, obs: dict) -> None:
     todo = [idx for idx in q["batch"] if idx not in q["solved"]]
     ctx = mo.quiz_context(task)
     verify_on = bool(getattr(config, "QUIZ_VERIFY", True))
+    search_on = bool(getattr(config, "QUIZ_WEB_SEARCH", True))
     results = await asyncio.gather(
         *(qs.solve(q["questions"][idx], _crop(task, idx), seconds_left=left,
                    on_event=recorder(task, "solver"),
                    context=ctx or None,
                    retry_hint=mo.build_retry_hint(task, q["questions"][idx]),
-                   verify=verify_on) for idx in todo),
+                   verify=verify_on,
+                   web_search=search_on) for idx in todo),
         return_exceptions=True)
     if not task.active or task.quiz is not q:
         return                              # задачу отменили во время вызовов решателя
@@ -1183,6 +1185,10 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
             if isinstance(action, dict) and "_pause" in action:
                 pkind, preason = action["_pause"]
                 return await _pause(task, pkind, preason)
+            if isinstance(action, dict) and "_wait" in action:
+                wait_s = max(1, int(action["_wait"]))
+                task.metrics["wait_s"] = task.metrics.get("wait_s", 0.0) + wait_s
+                return {"status": "wait", "retry_after": wait_s}
             if isinstance(action, dict) and action.get("tool") in ("done", "fail"):
                 tool = action["tool"]
                 args = action.get("args") or {}

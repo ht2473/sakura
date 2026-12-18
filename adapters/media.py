@@ -5,6 +5,7 @@ These are self-contained @dp handlers that need bot, LLM, and send utilities.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import os
@@ -26,24 +27,33 @@ async def handle_voice_impl(message: "Message", *, bot, is_master, get_active_ke
 
     with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as f:
         temp_ogg = f.name
-    await bot.download_file(file.file_path, temp_ogg)
-
+    temp_wav = temp_ogg.replace(".ogg", ".wav")
     try:
-        from pydub import AudioSegment
-        audio    = AudioSegment.from_ogg(temp_ogg)
-        temp_wav = temp_ogg.replace(".ogg", ".wav")
-        audio.export(temp_wav, format="wav")
-        os.unlink(temp_ogg)
-    except Exception as e:
-        await message.answer(f"Ошибка конвертации: {e}")
-        return
+        await bot.download_file(file.file_path, temp_ogg)
+
+        def _convert_and_encode() -> str:
+            from pydub import AudioSegment
+            audio = AudioSegment.from_ogg(temp_ogg)
+            audio.export(temp_wav, format="wav")
+            with open(temp_wav, "rb") as wf:
+                return base64.b64encode(wf.read()).decode()
+
+        try:
+            audio_b64 = await asyncio.to_thread(_convert_and_encode)
+        except Exception as e:
+            await message.answer(f"Ошибка конвертации: {e}")
+            return
+    finally:
+        for _tmp in (temp_ogg, temp_wav):
+            try:
+                if os.path.exists(_tmp):
+                    os.unlink(_tmp)
+            except OSError:
+                pass
 
     try:
         key = get_active_key()
         client = get_client(key)
-        with open(temp_wav, "rb") as f:
-            audio_b64 = base64.b64encode(f.read()).decode()
-        os.unlink(temp_wav)
 
         from config import MAIN_MODEL, VOICE_MODEL_CHAIN
         from sakura_core.llm import generate as _llm_generate
@@ -164,8 +174,12 @@ async def _process_visual_media(
         tmp_path = f.name
     try:
         await bot.download_file(file.file_path, tmp_path)
-        with open(tmp_path, "rb") as f:
-            media_b64 = base64.b64encode(f.read()).decode()
+
+        def _read_b64(p: str) -> str:
+            with open(p, "rb") as mf:
+                return base64.b64encode(mf.read()).decode()
+
+        media_b64 = await asyncio.to_thread(_read_b64, tmp_path)
     finally:
         try:
             os.unlink(tmp_path)

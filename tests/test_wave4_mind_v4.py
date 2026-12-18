@@ -51,7 +51,7 @@ def _clean_im_state():
 
 def test_quiz_defaults_31b_and_1536():
     assert config.QUIZ_MODEL_CHAIN == ("gemma-4-31b-it", "gemma-4-26b-a4b-it")
-    assert config.QUIZ_MAX_TOKENS == 1536
+    assert config.QUIZ_MAX_TOKENS == 3072
     assert "исключением неверных вариантов" in qs.STYLE_FULL
 
 
@@ -68,9 +68,9 @@ def test_quiz_three_attempt_escalation(monkeypatch):
     res = _run(qs.solve({"index": 1, "kind": "number", "text": "Ответ?"}))
     assert res["answer"] == {"text": "42"}
     assert len(calls) == 3
-    # 1: 31b high reasoning + 1536
+    # 1: 31b high reasoning + 3072 (config.QUIZ_MAX_TOKENS)
     assert calls[0][1]["thinking_level"] == "high"
-    assert calls[0][1]["max_tokens"] == 1536
+    assert calls[0][1]["max_tokens"] == 3072
     assert qs.STYLE_FULL in calls[0][0]
     # 2: short + minimal + 1024
     assert calls[1][1]["thinking_level"] == "minimal"

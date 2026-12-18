@@ -120,7 +120,8 @@ def summary(samples=None) -> list[str]:
 
 
 async def _summary_loop() -> None:
-    period = config.TURN_STATS_PERIOD_S
+    raw_period = float(config.TURN_STATS_PERIOD_S or 0)
+    period = raw_period if raw_period > 0 else 10.0
     while True:
         await asyncio.sleep(period)
         if not _samples:

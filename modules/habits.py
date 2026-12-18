@@ -32,22 +32,25 @@ DAY_NAMES = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 
 
 def _ensure_table():
-    from memory.db import _conn
-    conn = _conn()
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS habits (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            habit_type  TEXT    NOT NULL,
-            timestamp   TEXT    NOT NULL DEFAULT (datetime('now')),
-            value       REAL    DEFAULT 1.0,
-            metadata    TEXT    DEFAULT ''
-        )
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_habits_type_time
-        ON habits(habit_type, timestamp)
-    """)
-    conn.commit()
+    from memory.db import run_schema_once
+
+    def _init(conn):
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS habits (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                habit_type  TEXT    NOT NULL,
+                timestamp   TEXT    NOT NULL DEFAULT (datetime('now')),
+                value       REAL    DEFAULT 1.0,
+                metadata    TEXT    DEFAULT ''
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_habits_type_time
+            ON habits(habit_type, timestamp)
+        """)
+        conn.commit()
+
+    run_schema_once("habits", _init)
 
 
 def record(habit_type: str, value: float = 1.0, metadata: str = ""):

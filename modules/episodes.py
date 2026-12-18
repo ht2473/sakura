@@ -36,26 +36,29 @@ RECALL_PROB    = 0.15  # вероятность вспомнить при рел
 # ── Инициализация таблицы ─────────────────────────────────────────────
 
 def _ensure_table():
-    from memory.db import _conn
-    conn = _conn()
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS episodes (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            text        TEXT    NOT NULL,
-            emotion     TEXT    NOT NULL DEFAULT 'neutral',
-            valence     REAL    NOT NULL DEFAULT 0.0,
-            arousal     REAL    NOT NULL DEFAULT 0.3,
-            context     TEXT    NOT NULL DEFAULT '',
-            created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
-            last_recall TEXT,
-            recall_count INTEGER NOT NULL DEFAULT 0,
-            weight      REAL    NOT NULL DEFAULT 1.0,
-            tags        TEXT    NOT NULL DEFAULT '[]'
-        );
-        CREATE INDEX IF NOT EXISTS idx_ep_created ON episodes(created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_ep_weight  ON episodes(weight DESC);
-    """)
-    conn.commit()
+    from memory.db import run_schema_once
+
+    def _init(conn):
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS episodes (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                text        TEXT    NOT NULL,
+                emotion     TEXT    NOT NULL DEFAULT 'neutral',
+                valence     REAL    NOT NULL DEFAULT 0.0,
+                arousal     REAL    NOT NULL DEFAULT 0.3,
+                context     TEXT    NOT NULL DEFAULT '',
+                created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+                last_recall TEXT,
+                recall_count INTEGER NOT NULL DEFAULT 0,
+                weight      REAL    NOT NULL DEFAULT 1.0,
+                tags        TEXT    NOT NULL DEFAULT '[]'
+            );
+            CREATE INDEX IF NOT EXISTS idx_ep_created ON episodes(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_ep_weight  ON episodes(weight DESC);
+        """)
+        conn.commit()
+
+    run_schema_once("episodes", _init)
 
 
 # ── Запись ────────────────────────────────────────────────────────────

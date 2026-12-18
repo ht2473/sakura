@@ -208,13 +208,18 @@ def is_word_game_request(text: str) -> dict | None:
 
 # ── Логика игры ────────────────────────────────────────────────────
 
+GAME_IDLE_TTL_S = 600.0  # 10 минут бездействия → автозавершение игры
+
+
 def start_game() -> str:
     """Начинает игру в слова."""
+    now_iso = datetime.now().isoformat()
     session = _load_session()
     session["active"] = True
     session["used_words"] = []
     session["score"] = 0
-    session["started_at"] = datetime.now().isoformat()
+    session["started_at"] = now_iso
+    session["last_activity_at"] = now_iso
     _save_session(session)
     log.info("[word_game] started")
     return "Давай! Я буду учить тебя японским словам. Готов?"
@@ -279,6 +284,7 @@ def record_score(correct: bool):
     session = _load_session()
     if correct:
         session["score"] = session.get("score", 0) + 1
+    session["last_activity_at"] = datetime.now().isoformat()
     _save_session(session)
 
 
@@ -302,9 +308,22 @@ def end_game() -> str:
 
 
 def is_game_active() -> bool:
-    """Проверяет, активна ли игра."""
+    """Проверяет, активна ли игра (автозавершение через GAME_IDLE_TTL_S бездействия)."""
     session = _load_session()
-    return session.get("active", False)
+    if not session.get("active", False):
+        return False
+    ts_raw = session.get("last_activity_at") or session.get("started_at")
+    if ts_raw:
+        try:
+            elapsed = (datetime.now() - datetime.fromisoformat(ts_raw)).total_seconds()
+            if elapsed > GAME_IDLE_TTL_S:
+                session["active"] = False
+                _save_session(session)
+                log.info("[word_game] auto-expired after %.0fs idle", elapsed)
+                return False
+        except Exception:
+            pass
+    return True
 
 
 # ── Поиск по словарю ──────────────────────────────────────────────

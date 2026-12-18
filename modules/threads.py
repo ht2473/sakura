@@ -106,8 +106,9 @@ def _upsert_thread(topic: str, summary: str, weight: float = 1.0):
             ).fetchone()[0]
             if count >= _MAX_THREADS:
                 conn.execute(
-                    "UPDATE conversation_threads SET closed=1 WHERE closed=0 "
-                    "ORDER BY last_seen ASC LIMIT 1"
+                    "UPDATE conversation_threads SET closed=1 "
+                    "WHERE id = (SELECT id FROM conversation_threads "
+                    "WHERE closed=0 ORDER BY last_seen ASC LIMIT 1)"
                 )
             conn.execute(
                 "INSERT INTO conversation_threads(topic, summary, weight) VALUES(?,?,?)",

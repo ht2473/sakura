@@ -71,28 +71,31 @@ FUN_FACTS = [
     "Чтение иероглифов зависит от контекста: 生 можно читать как i, sei, shou, uma(る), ki, ha(える) — целых 6 способов!",
     "В японском вежливое и простое формы разные. «Дай мне water» → 水をください (mizu wo kudasai). А с друзьями: 水 (mizu) — просто слово.",
     "Слово お疲れ様 (otsukaresama) — буквально «ты устал», но используется как «спасибо за работу» и «привет» в рабочей среде.",
-    "В японском есть概念 木漏れ日 (komorebi), 風花 (fuuka — ветер с снегом), 花吹雪 (hanafubuki — лепестки сакуры в воздухе). Красивые слова для красивых вещей.",
+    "В японском есть понятия 木漏れ日 (komorebi), 風花 (fuuka — ветер со снегом), 花吹雪 (hanafubuki — лепестки сакуры в воздухе). Красивые слова для красивых вещей.",
 ]
 
 
 def _ensure_table():
-    from memory.db import _conn
-    conn = _conn()
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS japanese_vocabulary (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            kanji       TEXT    NOT NULL,
-            reading     TEXT    NOT NULL,
-            meaning     TEXT    NOT NULL,
-            example     TEXT    DEFAULT '',
-            level       TEXT    DEFAULT 'n5',
-            times_seen  INTEGER DEFAULT 0,
-            times_correct INTEGER DEFAULT 0,
-            last_seen   TEXT    DEFAULT (datetime('now')),
-            created_at  TEXT    DEFAULT (datetime('now'))
-        )
-    """)
-    conn.commit()
+    from memory.db import run_schema_once
+
+    def _init(conn):
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS japanese_vocabulary (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                kanji       TEXT    NOT NULL,
+                reading     TEXT    NOT NULL,
+                meaning     TEXT    NOT NULL,
+                example     TEXT    DEFAULT '',
+                level       TEXT    DEFAULT 'n5',
+                times_seen  INTEGER DEFAULT 0,
+                times_correct INTEGER DEFAULT 0,
+                last_seen   TEXT    DEFAULT (datetime('now')),
+                created_at  TEXT    DEFAULT (datetime('now'))
+            )
+        """)
+        conn.commit()
+
+    run_schema_once("learn_japanese", _init)
 
 
 def init_vocabulary():

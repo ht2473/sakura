@@ -33,32 +33,35 @@ _GENERIC = "thing"
 # ── Схема (ленивое создание) ─────────────────────────────────────────
 
 def _ensure_tables():
-    from memory.db import _conn
-    conn = _conn()
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS entities (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            name        TEXT    NOT NULL UNIQUE,   -- нормализованное (lower)
-            display     TEXT    NOT NULL,          -- как написал Мастер
-            type        TEXT    NOT NULL DEFAULT 'thing',
-            mentions    INTEGER NOT NULL DEFAULT 1,
-            event_date  TEXT,                      -- ISO, только для type='event'
-            first_seen  TEXT    NOT NULL DEFAULT (datetime('now')),
-            last_seen   TEXT    NOT NULL DEFAULT (datetime('now'))
-        );
-        CREATE TABLE IF NOT EXISTS edges (
-            src         INTEGER NOT NULL,
-            dst         INTEGER NOT NULL,
-            relation    TEXT    NOT NULL DEFAULT 'связан',
-            weight      INTEGER NOT NULL DEFAULT 1,
-            last_seen   TEXT    NOT NULL DEFAULT (datetime('now')),
-            PRIMARY KEY (src, dst, relation)
-        );
-        CREATE INDEX IF NOT EXISTS idx_entities_last  ON entities(last_seen DESC);
-        CREATE INDEX IF NOT EXISTS idx_edges_src      ON edges(src);
-        CREATE INDEX IF NOT EXISTS idx_edges_dst      ON edges(dst);
-    """)
-    conn.commit()
+    from memory.db import run_schema_once
+
+    def _init(conn):
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS entities (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT    NOT NULL UNIQUE,   -- нормализованное (lower)
+                display     TEXT    NOT NULL,          -- как написал Мастер
+                type        TEXT    NOT NULL DEFAULT 'thing',
+                mentions    INTEGER NOT NULL DEFAULT 1,
+                event_date  TEXT,                      -- ISO, только для type='event'
+                first_seen  TEXT    NOT NULL DEFAULT (datetime('now')),
+                last_seen   TEXT    NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE TABLE IF NOT EXISTS edges (
+                src         INTEGER NOT NULL,
+                dst         INTEGER NOT NULL,
+                relation    TEXT    NOT NULL DEFAULT 'связан',
+                weight      INTEGER NOT NULL DEFAULT 1,
+                last_seen   TEXT    NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (src, dst, relation)
+            );
+            CREATE INDEX IF NOT EXISTS idx_entities_last  ON entities(last_seen DESC);
+            CREATE INDEX IF NOT EXISTS idx_edges_src      ON edges(src);
+            CREATE INDEX IF NOT EXISTS idx_edges_dst      ON edges(dst);
+        """)
+        conn.commit()
+
+    run_schema_once("graph", _init)
 
 
 def _norm(name: str) -> str:

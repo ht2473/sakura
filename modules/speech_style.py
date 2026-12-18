@@ -33,18 +33,21 @@ _MAX_ADOPTED     = 15  # максимум усвоенных слов
 
 
 def _ensure_table():
-    from memory.db import _conn
-    conn = _conn()
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS speech_patterns (
-            word     TEXT    PRIMARY KEY,
-            count    INTEGER NOT NULL DEFAULT 1,
-            adopted  INTEGER NOT NULL DEFAULT 0,
-            first_seen TEXT  NOT NULL DEFAULT (date('now')),
-            last_seen  TEXT  NOT NULL DEFAULT (date('now'))
-        );
-    """)
-    conn.commit()
+    from memory.db import run_schema_once
+
+    def _init(conn):
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS speech_patterns (
+                word     TEXT    PRIMARY KEY,
+                count    INTEGER NOT NULL DEFAULT 1,
+                adopted  INTEGER NOT NULL DEFAULT 0,
+                first_seen TEXT  NOT NULL DEFAULT (date('now')),
+                last_seen  TEXT  NOT NULL DEFAULT (date('now'))
+            );
+        """)
+        conn.commit()
+
+    run_schema_once("speech_style", _init)
 
 
 def track_message(text: str):

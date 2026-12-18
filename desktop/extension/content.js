@@ -1492,11 +1492,40 @@
     } else if (texts.length) {
       q.kind = isNumericQuestion(box, texts[0]) ? "number" : "text";
       q.input_ref = refFor(texts[0]);
+      const qtextEl = box.querySelector(".qtext");
+      if (qtextEl && qtextEl.contains(texts[0])) {
+        q.text = questionText(box, text, texts.slice(0, 1));
+      }
       take(texts.slice(0, 1));
     } else {
       return null;
     }
-    if (box.classList && (box.classList.contains("answersaved") || box.classList.contains("complete"))) {
+    const domAnswered = (() => {
+      if (q.kind === "single" || q.kind === "multi") {
+        return Array.isArray(q.options) && q.options.some((o) => o && o.checked);
+      }
+      if (q.kind === "text" || q.kind === "number") {
+        return texts.length > 0 && !!norm(texts[0].value);
+      }
+      if (q.kind === "blanks") {
+        const ctrls = [...texts, ...selects];
+        return ctrls.length > 0 && ctrls.every((el) => {
+          if (tagOf(el) === "select") {
+            const opt = el.options && el.options[el.selectedIndex];
+            return !!(opt && (norm(opt.value) || textOf(opt)) && !/^(выбрать|выберите|choose)/i.test(textOf(opt)));
+          }
+          return !!norm(el.value);
+        });
+      }
+      if (selects.length >= 2 && (q.kind === "match" || q.kind === "order")) {
+        return selects.every((s) => {
+          const opt = s.options && s.options[s.selectedIndex];
+          return !!(opt && (norm(opt.value) || textOf(opt)) && !/^(выбрать|выберите|choose)/i.test(textOf(opt)));
+        });
+      }
+      return false;
+    })();
+    if (domAnswered || (box.classList && (box.classList.contains("answersaved") || box.classList.contains("complete")))) {
       q.answered = true;
     } else if (box.classList && box.classList.contains("notyetanswered")) {
       q.answered = false;

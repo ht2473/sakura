@@ -101,6 +101,8 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "BROWSER_MAX_SECONDS", 1800)
     monkeypatch.setattr(config, "BROWSER_MAX_TOKENS", 0)
     monkeypatch.setattr(config, "BROWSER_FRAMES_IN_CONTEXT", 3)
+    monkeypatch.setattr(config, "QUIZ_VERIFY", False)
+    monkeypatch.setattr(config, "QUIZ_WEB_SEARCH", False)
     monkeypatch.setattr(rl, "_limiter", rl.RateLimiter(path=None))
     import modules.ws_auth as wa
     monkeypatch.setattr(wa, "is_master_device", lambda d: True)
@@ -405,7 +407,7 @@ def test_solver_short_prompt_when_timer_low(monkeypatch):
     short, full = f.calls[0], f.calls[1]
     assert qs.STYLE_SHORT in short[0][-1].text and short[1]["max_tokens"] == 768
     assert short[1]["thinking_level"] == "minimal"
-    assert qs.STYLE_FULL in full[0][-1].text and full[1]["max_tokens"] == config.QUIZ_MAX_TOKENS == 1536
+    assert qs.STYLE_FULL in full[0][-1].text and full[1]["max_tokens"] == config.QUIZ_MAX_TOKENS == 3072
     assert full[1]["thinking_level"] == "high"
 
 
@@ -905,7 +907,7 @@ def test_solver_match_pairs(monkeypatch, question):
     assert res["answer"] == {"pairs": [{"row_ref": "f0:e41", "option_text": "Париж"},
                                        {"row_ref": "f0:e42", "option_text": "Токио"}]}
     prompt = f.calls[0][0][-1].text
-    assert "Строки:\n- f0:e41: Франция" in prompt and "- Рим" in prompt and "answer.pairs" in prompt
+    assert "Строки:\n- f0:e41: Франция" in prompt and "Рим" in prompt and "[A]" in prompt and "answer.pairs" in prompt
     assert qs.fill_fields(question, res["answer"]) == [{"ref": "f0:e40", "pairs": res["answer"]["pairs"]}]
     assert qs.answer_label(question, res["answer"]) == "Франция → Париж; Япония → Токио"
 
@@ -1274,7 +1276,7 @@ def test_moodle_fast_path_skips_llm_for_questions_and_next_and_scrolls_or_reload
     assert a4["action"] == {"tool": "page_scroll", "args": {"direction": "bottom"}}
     assert a5["action"] == {"tool": "tabs_reload", "args": {"bypass_cache": True}}
 
-    # Если кнопка «Следующая страница» отключена (disabled) — сначала один observe, затем обновление вкладки
+    # Если кнопка «Следующая страница» отключена (disabled) — паузы wait + page_observe, и только потом Ctrl+F5
     task2 = new_task("пройди тест")
     desk2 = Desk(task2)
     fake.solve = [solve_resp({"refs": ["f0:e12"]})]
@@ -1282,9 +1284,13 @@ def test_moodle_fast_path_skips_llm_for_questions_and_next_and_scrolls_or_reload
     asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled)))
     asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled),
                            last_result={**OK, "detail": {"questions": q}}))
-    a_wait = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
+    a_w1 = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
+    a_o1 = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
+    a_w2 = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
+    a_o2 = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
     a_reload = asyncio.run(desk2.step(observation=obs(url=url, elements=els_disabled), last_result=OK))
-    assert a_wait["action"]["tool"] == "page_observe"
+    assert a_w1["status"] == "wait" and a_o1["action"]["tool"] == "page_observe"
+    assert a_w2["status"] == "wait" and a_o2["action"]["tool"] == "page_observe"
     assert a_reload["action"] == {"tool": "tabs_reload", "args": {"bypass_cache": True}}
 
 
