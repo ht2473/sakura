@@ -698,6 +698,8 @@ describe("Moodle ЛК и расширенные типы вопросов", () =
   test("extractMoodle: quiz_view (балл и кнопка старта) и quiz_summary (модалка подтверждения)", () => {
     document.body.className = "path-mod-quiz";
     document.body.innerHTML = `<div id="page-mod-quiz-view">
+      <a href="/user/profile.php?id=101">Преподаватель</a>
+      <div class="usermenu"><a href="/user/profile.php?id=57">Мой профиль</a></div>
       <nav aria-label="Навигация"><ol class="breadcrumb">
         <li><a href="https://e.muiv.ru/course/view.php?id=42">Информатика</a></li>
       </ol></nav>
@@ -713,6 +715,7 @@ describe("Moodle ЛК и расширенные типы вопросов", () =
     </div>`;
     const obs = A.observe({ snapshot_id: "s1" });
     expect(obs.moodle.page).toBe("quiz_view");
+    expect(obs.moodle.account_id).toBe("57");
     expect(obs.moodle.course_title).toBe("Информатика");
     expect(obs.moodle.course_url).toBe("https://e.muiv.ru/course/view.php?id=42");
     expect(obs.moodle.quiz_title).toBe("Тест по теме 1");

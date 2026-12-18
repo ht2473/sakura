@@ -504,7 +504,7 @@ def form_errors(obs: dict) -> list[dict]:
 
 def _limit(task: bt.BrowserTask) -> str | None:
     max_steps = (getattr(config, "BROWSER_CAMPAIGN_MAX_STEPS", 3000)
-                 if task.campaign.get("active") else config.BROWSER_MAX_STEPS)
+                   if task.campaign.get("active") or task.campaign.get("read_only") else config.BROWSER_MAX_STEPS)
     if max_steps and task.step > max_steps:
         return f"лимит шагов ({max_steps})"
     if config.BROWSER_MAX_SECONDS and task.active_seconds() > config.BROWSER_MAX_SECONDS:
@@ -1044,8 +1044,10 @@ def unpause(task: bt.BrowserTask) -> None:
 
 
 async def _terminal(task: bt.BrowserTask, state: str, text: str) -> dict:
+    from sakura_core import study
     task.state = state
     task.finished_at = time.time()
+    await study.remember(task, text)
     log.info(f"[browser] {task.task_id}: {state} на шаге {task.step}")
     log.info(metrics_line(task))
     await orb(None)
@@ -1099,8 +1101,14 @@ async def on_device_registered(device_id: str | None) -> int:
         if task.device_id != device_id or (task.state == "paused" and task.pause_kind == "quota"):
             continue
         task.pending.pop("intake_step", None)        # desktop начнёт заново с step 0
-        if await _send_device(task, {"type": "browser.do", "task_id": task.task_id,
-                                     "goal": task.goal, "resume": True}):
+        msg = {"type": "browser.do", "task_id": task.task_id, "goal": task.goal, "resume": True}
+        if task.campaign.get("read_only"):
+            from sakura_core import study
+            target = task.campaign.get("next", {}).get("url", study.HOME)
+            if not any(study.url_for(page, target) for page in ("dashboard", "course", "quiz_view")):
+                continue
+            msg["start_url"] = target
+        if await _send_device(task, msg):
             sent += 1
             log.info(f"[browser] {task.task_id}: {device_id} переподключился — browser.do resume "
                      f"(шаг {task.step}, {task.state})")
@@ -1113,6 +1121,8 @@ async def cancel(task: bt.BrowserTask, reason: str) -> bool:
     await _send_device(task, {"type": "browser.cancel", "task_id": task.task_id})
     task.state = "cancelled"
     task.finished_at = time.time()
+    from sakura_core import study
+    await study.remember(task, reason)
     log.info(f"[browser] {task.task_id}: отменена на шаге {task.step}")
     log.info(metrics_line(task))
     await orb(None)
@@ -1164,6 +1174,29 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
         return await _pause(task, "captcha", "Реши капчу в окне агента и скажи «готово»")
     last_result = data.get("last_result")
     cur_url = str(obs.get("url") or "")
+    if task.campaign.get("read_only"):
+        from sakura_core import study
+        try:
+            action = await study.advance(task.campaign, obs)
+        except ValueError as exc:
+            return await _terminal(task, "fail", str(exc))
+        except Exception as exc:  # noqa: BLE001 - read-only mode must never fall back to the solver
+            log.warning("Moodle inventory stopped: %s", type(exc).__name__)
+            return await _terminal(task, "fail", "Сверка прервана. Часть данных может быть устаревшей.")
+        if not task.active:
+            return {"status": "fail", "reason": "Сверка остановлена"}
+        if action is None:
+            return await _terminal(task, "done", f"МУИВ, профиль {task.campaign['account']}. "
+                                   f"Проверено видимых тестов: {task.campaign['count']}. "
+                                   "Спроси «мои оценки МУИВ» или «отчёт МУИВ в Excel».")
+        task.record("tabs_navigate", "Сверка МУИВ без начала попытки")
+        return {"action": action}
+    if obs.get("moodle"):
+        from sakura_core import study
+        try:
+            await study.observe_card(obs, task)
+        except Exception as exc:  # noqa: BLE001 - an optional journal must not interrupt the browser
+            log.warning("Не удалось сохранить оценки МУИВ: %s", type(exc).__name__)
     mo.sync_attempt(task, cur_url)
     dead = _update_dead_clicks(task, cur_url, has_form_errors=bool(form_errors(obs)))
     try:
@@ -1296,6 +1329,9 @@ async def decide(task: bt.BrowserTask, data: dict, obs: dict, frames: list) -> d
         task.pending.pop("last_act", None)
     if submits(action["tool"], action["args"], obs):
         task.pending["submitted"] = obs.get("url") or "?"
+    if (obs.get("moodle") or {}).get("page") == "quiz_summary":
+        from sakura_core import study
+        study.track_submit(task, obs, action)
     task.record(action["tool"], action.get("note") or "—")
     task.last_url = obs.get("url") or task.last_url
     return {"action": {"tool": action["tool"], "args": action["args"]}}
@@ -1549,7 +1585,7 @@ def _v2_error(code: str, message: str):
 _URL_RE = re.compile(r"https?://\S+")
 
 
-async def start(goal: str, device_ws, device_id: str) -> tuple[str, bool]:
+async def start(goal: str, device_ws, device_id: str, *, inventory=False) -> tuple[str, bool]:
     """Капабилити browser.task: задача на сервере, browser.do на desktop."""
     from modules.ws_auth import is_master_device
     goal = (goal or "").strip()[:GOAL_MAX]
@@ -1557,8 +1593,17 @@ async def start(goal: str, device_ws, device_id: str) -> tuple[str, bool]:
         return "Что сделать в браузере?", False
     if device_ws is None or not is_master_device(device_id):
         return "Нет подключённого компьютера Мастера — браузер недоступен.", False
+    if inventory:
+        from sakura_core.study import HOME
+        if not config.BROWSER_AGENT:
+            return "Для сверки МУИВ нужно включить BROWSER_AGENT на сервере.", False
+        ensure_loaded()
+        if any(t.device_id == device_id for t in bt.active_tasks()):
+            return "Сейчас на ПК занята вкладка агента. Повтори сверку позже.", False
+        goal = "Сверка МУИВ " + HOME
     url = _URL_RE.search(goal)
-    task = bt.new_task(goal, device_id=device_id, start_url=url.group(0) if url else "")
+    task = bt.new_task(goal, device_id=device_id, start_url=url.group(0) if url else "",
+                       inventory=inventory)
     task.ws = device_ws
     msg = {"type": "browser.do", "task_id": task.task_id, "goal": task.goal}
     if task.start_url:

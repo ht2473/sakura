@@ -749,6 +749,12 @@
     const page = detectMoodlePage();
     if (!page) return null;
     const out = { page };
+    // Only the signed-in user's menu. A teacher/student link in the page is not identity.
+    const profile = document.querySelector('.usermenu a[href*="/user/profile.php"], #user-menu-dropdown a[href*="/user/profile.php"]');
+    if (profile && profile.origin === location.origin && profile.pathname === "/user/profile.php") {
+      const userId = new URLSearchParams(profile.search).get("id");
+      if (userId && /^[1-9]\d{0,15}$/.test(userId)) out.account_id = userId;
+    }
     // Хлебные крошки и заголовки курса/теста
     const bcLinks = Array.from(document.querySelectorAll(".breadcrumb a[href], nav[aria-label] a[href]"));
     const courseCrumb = bcLinks.find((a) => cleanCourseUrl(a.href));
@@ -822,7 +828,7 @@
       for (const tr of rows) {
         const t = textOf(tr);
         if (/(в\s+процессе|in\s+progress)/i.test(t)) info.has_in_progress = true;
-        if (/(завершен|finished|отправлен|submitted)/i.test(t)) {
+        if (/(заверш[её]н|finished|отправлен|submitted)/i.test(t)) {
           info.attempts_done += 1;
           const p = parseMoodlePct(t);
           if (p !== null) info.best_pct = info.best_pct === null ? p : Math.max(info.best_pct, p);

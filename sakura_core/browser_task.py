@@ -180,9 +180,11 @@ def checkpoint(task: BrowserTask) -> None:
         log.warning(f"[browser] {task.task_id}: чекпоинт не записан ({type(e).__name__})")
 
 
-def new_task(goal: str, device_id: str = "", start_url: str = "") -> BrowserTask:
+def new_task(goal: str, device_id: str = "", start_url: str = "", *, inventory=False) -> BrowserTask:
     task = BrowserTask(task_id=uuid.uuid4().hex[:16], goal=goal.strip(),
                        start_url=start_url or "", device_id=device_id or "")
+    if inventory:
+        task.campaign = {"read_only": True}
     _tasks[task.task_id] = task
     checkpoint(task)
     return task
