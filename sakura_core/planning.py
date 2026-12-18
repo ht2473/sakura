@@ -73,6 +73,14 @@ def _index(groups):
     return int(number) - 1 if number else _ORDINALS.index(word)
 
 
+_HANDOFF = re.compile(r"^(?:(передай|прими) (?:текущий )?план|(отмени) передачу плана)[.!? ]*$", re.I)
+
+
+def handoff(text):
+    match = _HANDOFF.fullmatch(text)
+    return (match[1] or match[2]).lower() if match else None
+
+
 def interpret(text):
     """Only whole, explicit progress statements may change a step locally."""
     clean = text.strip().rstrip(".!…").strip()

@@ -310,7 +310,8 @@ def test_telegram_draft_skips_device_commands(monkeypatch):
         monkeypatch.setattr(group_chat, fn, AsyncMock(return_value=False))
     chat = AsyncMock(return_value=DRAFT)
     monkeypatch.setattr(telegram, "ask_gemini", chat)
-    msg = Mock(reply_to_message=None, answer=AsyncMock(), message_id=1)
+    msg = Mock(reply_to_message=None, answer=AsyncMock(), message_id=1,
+               forward_date=None, forward_from=None, forward_from_chat=None, forward_origin=None)
     msg.from_user.id = msg.chat.id = 123456789
     msg.text = "Составь план, чтобы открыть браузер и включить музыку"
     asyncio.run(telegram.handle_message(msg))

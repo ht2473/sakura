@@ -393,6 +393,14 @@ class Router:
                     dialog: Optional[dict] = None, turn: DialogTurn | None = None) -> Decision:
         clean = self._strip_wake(text or "")
         owner = experience.trusted(source, turn)
+        transfer = planning.handoff(clean)
+        if transfer:
+            if not owner:
+                return Decision(None, "session", reply="Передача доступна только в личном диалоге владельца.")
+            if self.session.pending_for(source):
+                return Decision(None, "session", reply="Сначала закончи текущий запрос.")
+            reply = self.session.dialog.handoff(source, transfer, lambda s: experience.trusted(s, turn))
+            return Decision(None, "session", reply=reply)
         if turn and (event := experience.signal(clean)):
             if not owner:
                 # Never turn quoted feedback into a tool invocation.
@@ -432,7 +440,7 @@ class Router:
             return verdict
         memory = self.session.dialog
         private = turn is not None and turn.private
-        if private and planning.interpret(cleaned):
+        if turn and (private or turn.forwarded) and planning.interpret(cleaned):
             turn.advisory = True
             return Decision(None, "conversation")
         unresolved = None if private else memory.unresolved(source)

@@ -62,6 +62,12 @@ def vague_reference(text: str) -> bool:
     if not pronoun.search(text):
         return False
     tokens = words(pronoun.sub(" ", text))
+    # Oblique demonstratives can refer to an entire suspended topic. Avoid
+    # treating definitions ("что это такое") or a named noun as ellipsis.
+    if pronoun is _DEMONSTRATIVE and "что" in tokens:
+        return (bool(re.search(r"\b(?:с|со|по|об|из|насч[её]т|после|для|у)\s+эт", text, re.I))
+                and set(tokens) <= {"и", "а", "ну", "что", "там", "же", "у", "теперь", "тогда",
+                                    "с", "со", "по", "об", "из", "насчет", "насчёт", "после", "для"})
     if pronoun is _DEMONSTRATIVE and not any(
         w in {"как", "сколько", "почему", "зачем", "когда", "где", "откуда"} for w in tokens
     ):
@@ -214,6 +220,15 @@ class Choice:
     names: tuple[str, ...] = ()
     conflict: Conflict | None = None
     revision: int = 0
+    revisions: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class PlanOffer:
+    source: str
+    topic_id: str
+    revision: int
+    until: float
 
 
 class DialogContext:
@@ -227,9 +242,12 @@ class DialogContext:
         self.last_device_result: dict[str, tuple[str, Run]] = {}
         self.awaiting_goal: dict[str | None, float] = {}
         self._ids = count(1)
+        self.transfer: PlanOffer | None = None
 
     def _expire(self) -> None:
         now = time.monotonic()
+        if self.transfer and now >= self.transfer.until:
+            self.transfer = None
         for key, (_, run) in list(self.last_device_result.items()):
             if now >= run.until:
                 del self.last_device_result[key]
@@ -270,7 +288,8 @@ class DialogContext:
               query: str = "", *, cancel: bool = False, names: tuple[str, ...] = ()) -> str:
         self.pause(source)
         self._choices[source] = Choice(tuple(t.id for t in topics), query[:120], cancel,
-                                       time.monotonic() + 60, names)
+                                       time.monotonic() + 60, names,
+                                       revisions=tuple(t.revision for t in topics))
         if names:
             return "Ты про " + " или ".join(f"«{name}»" for name in names) + "?"
 
@@ -322,10 +341,14 @@ class DialogContext:
                 return None
             keys = _keys(label[1])
             matches = [t for t in self.topics(source) if t.id in ids and keys & t.terms()]
-            return (matches[0], choice) if len(matches) == 1 else None
+            if len(matches) != 1:
+                return None
+            index = ids.index(matches[0].id)
         # Нумерацию сохраняем даже при истечении срока одного из вариантов.
         selected = next((t for t in self.topics(source)
                          if index < len(ids) and t.id == ids[index]), None)
+        if selected and choice.revisions and selected.revision != choice.revisions[index]:
+            return None, choice
         if selected and choice.names:
             choice = Choice(ids, choice.query, False, choice.until, (choice.names[index],))
         return selected, choice
@@ -398,6 +421,47 @@ class DialogContext:
             if short_followup(text):
                 return []
         return items
+
+    def handoff(self, source, verb, trusted):
+        """One short-lived offer per owner. Move only a plan, never a tool call."""
+        active = self.current(source)
+        if verb == "отмени":
+            if self.transfer and self.transfer.source == source:
+                self.transfer = None
+                return "Передача плана отменена."
+            return "Здесь нет исходящей передачи."
+        if source in self._choices or self.awaiting_goal.get(source, 0) > time.monotonic():
+            return "Сначала закончи уточнение."
+        if verb == "передай":
+            if not active or not active.plan or not active.plan.items or active.plan.drafting:
+                return "Сначала открой готовый план."
+            if self.transfer and self.transfer.source != source:
+                return "Уже ожидается передача с другого устройства."
+            self.transfer = PlanOffer(source, active.id, active.revision, time.monotonic() + 120)
+            return "В течение двух минут скажи «прими план» на другом доверенном устройстве."
+        offer = self.transfer
+        if not offer or offer.source == source:
+            return "Нет входящей передачи плана."
+        topic = next((t for t in self.topics(offer.source) if t.id == offer.topic_id), None)
+        if (not trusted(offer.source) or not topic or topic.revision != offer.revision
+                or not topic.plan or topic.plan.drafting or self.transfer is None):
+            self.transfer = None
+            return "План изменился или недоступен. Передай его заново."
+        if len(self.topics(source)) >= MAX_TOPICS:
+            return "Здесь уже пять тем. Чтобы ничего не потерять, оставила план на прежнем устройстве."
+        plan = topic.plan
+        goal = topic.purpose.goal
+        title = goal or "Переданный план"
+        moved = Topic(f"t{next(self._ids)}", title, time.monotonic() + CHAT_TTL,
+                      keywords=_keys(title), plan=plan)
+        if goal:
+            moved.purpose = Purpose(goal=goal, inferred=topic.purpose.inferred,
+                                    limits=topic.purpose.limits, status=topic.purpose.status)
+        topic.plan = None
+        topic.revision += 1
+        self.transfer = None
+        self.focus(source, moved)
+        return "План перенесён. " + plan.summary()
 
     def manage_plan(self, source, text, edit, turn, selected=None):
         """Return None for unrelated chat, or (topic id, local response) for a plan turn."""

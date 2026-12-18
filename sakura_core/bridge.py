@@ -236,11 +236,11 @@ async def v3_fast_path(text, *, data, device_ws, device_id, register_command,
     """
     from modules.state import connected_devices, device_track
     from sakura_core.send import is_share_request
-    from sakura_core.planning import interpret
+    from sakura_core.planning import handoff, interpret
 
     from sakura_core.experience import signal, trusted
-    planning_turn = interpret(text) is not None or bool(turn and signal(
-        re.sub(r"^сакура[ ,.!:;-]+", "", text.strip(), flags=re.I)))
+    clean = re.sub(r"^сакура[ ,.!:;-]+", "", text.strip(), flags=re.I)
+    planning_turn = interpret(text) is not None or bool(handoff(clean) or turn and signal(clean))
     if not planning_turn and is_share_request(text):
         # «Скинь в телегу …» — явная просьба: мимо роутера и разговорного слоя
         # (страхи, шутки), её обрабатывает ветка отправки в Telegram вызывающего.
