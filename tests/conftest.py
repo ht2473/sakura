@@ -146,6 +146,18 @@ def isolated_secure_dir(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def isolate_device_connections():
+    """Keep imported aliases intact, but never leak a socket to the next test."""
+    from modules.state import connected_devices
+    before = connected_devices.copy()
+    try:
+        yield
+    finally:
+        connected_devices.clear()
+        connected_devices.update(before)
+
+
+@pytest.fixture(autouse=True)
 def clean_pending_power():
     """Висящий вопрос о выключении ПК не переживает тест."""
     import modules.state as st

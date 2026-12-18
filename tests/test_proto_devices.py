@@ -184,6 +184,10 @@ def test_devices_contract_stats_focus(server):
         phone = await connect(uri, "phone", proto_v=None,
                               system_info={"battery": 78, "plugged": False,
                                            "wifi": "Home", "signal": 3})
+        # A legacy socket has no registration ACK. Wait for its actual update
+        # before querying the registry over a different connection.
+        await m.wait(lambda msg: msg.get("type") == "device_update"
+                     and msg["device"]["id"] == "phone" and msg["device"]["online"])
         r = await m.request({"type": "devices_request"})
         return r
     r = run(sc)

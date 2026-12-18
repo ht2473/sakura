@@ -88,7 +88,7 @@ async function snapshot() {
   const mostech = vpsOnline ? devices.find((item) => item.id === 'mostech') : undefined;
   const laptop = vpsOnline ? devices.find((item) => item.id === 'laptop') : undefined;
   const phone = settings.telemetryEnabled ? devices.find(item => item.kind === 'phone') : undefined;
-  const watch = devices.find(item => item.id === 'watch' && item.online);
+  const watch = devices.find(item => item.online && (item.id === 'watch' || item.kind === 'watch'));
 
   const vpsPing = vpsOnline ? sakuraClient.getLatencyMs() : null;
   const headphones = isHeadphonesConnected();
@@ -289,7 +289,7 @@ async function handleContextEnvelopeFromWatch(
     },
     environment: {
       pc_online: Boolean(pc?.online),
-      pc_presence: String((pc?.online && pc.stats?.presence) || 'AWAY'),
+      pc_presence: String(stats?.presence || (pc?.online ? 'UNKNOWN' : 'AWAY')),
       pc_idle_seconds: stats?.idle_seconds ?? null,
       pc_active_window: stats?.active_window ?? null,
       pc_media_playing: Boolean(stats?.media_playing),

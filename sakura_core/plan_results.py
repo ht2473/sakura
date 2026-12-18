@@ -50,17 +50,28 @@ class Run:
             step.status = entry.get("plan_outcome", "sent")
 
 
+def outcome(data):
+    """A positive response requires consistent evidence, including on legacy clients."""
+    from modules import acks
+    status = data.get("status")
+    ok = data.get("ok")
+    if status is None and type(ok) is bool:
+        status = "done" if ok else "failed"
+    if not isinstance(status, str) or status not in acks.RESULT_STATUSES:
+        return "unknown"
+    if status == "done":
+        if ok is False or acks.detail_is_error(str(data.get("detail") or "")):
+            return "failed"
+        if "ok" in data and ok is not True:
+            return "unknown"
+    return status
+
+
 def check_result(entry, data):
     """Use only the registered ID's own device and explicit protocol evidence."""
-    from modules import acks
     if not entry or not entry.get("device") or entry["device"] != data.get("device_id"):
         return
-    status = data.get("status")
-    if status not in acks.RESULT_STATUSES:
-        ok = data.get("ok")
-        status = ("done" if ok else "failed") if type(ok) is bool and status is None else "unknown"
-    if status == "done" and acks.detail_is_error(str(data.get("detail") or "")):
-        status = "failed"
+    status = outcome(data)
     old = entry.get("plan_outcome")
     if old and old != status:
         # Conflicting receipts must not silently overwrite an earlier failure.

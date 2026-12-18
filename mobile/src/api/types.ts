@@ -5,7 +5,7 @@
 
 export type Role = 'user' | 'assistant' | 'system';
 export type Channel = 'voice' | 'text' | 'telegram';
-export type DeviceKind = 'pc' | 'phone' | 'tablet' | 'headphones' | 'other';
+export type DeviceKind = 'pc' | 'phone' | 'watch' | 'tablet' | 'headphones' | 'other';
 export type LinkState = 'disconnected' | 'connecting' | 'connected' | 'pairing_required' | 'error';
 export type SakuraState = 'idle' | 'listening' | 'thinking' | 'speaking';
 

@@ -17,10 +17,9 @@ export async function buildPhoneContextEnvelope(
 ): Promise<UserContextEnvelope> {
   const devices = useDevicesStore.getState().devices;
   const pc =
-    devices.find((d) => d.id === 'pc') ||
-    devices.find((d) => d.kind === 'pc' && d.online) ||
-    devices.find((d) => d.kind === 'pc');
-  const watch = devices.find((d) => d.id === 'watch' || d.kind === 'other');
+    devices.find((d) => d.id === 'pc' && d.kind === 'pc' && d.online) ||
+    devices.find((d) => d.kind === 'pc' && d.online);
+  const watch = devices.find((d) => d.online && (d.id === 'watch' || d.kind === 'watch'));
   const phoneTelemetry = await getDeviceTelemetry();
 
   const localNow = new Date();
@@ -46,7 +45,7 @@ export async function buildPhoneContextEnvelope(
     },
     environment: {
       pc_online: Boolean(pc?.online),
-      pc_presence: pc?.stats?.presence || (pc?.online ? 'AT_DESK' : 'AWAY'),
+      pc_presence: pc?.stats?.presence || (pc ? 'UNKNOWN' : 'AWAY'),
       pc_idle_seconds: pc?.stats?.idle_seconds ?? null,
       pc_active_window: pc?.stats?.active_window ?? null,
       pc_media_playing: Boolean(pc?.stats?.media_playing),

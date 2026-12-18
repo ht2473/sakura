@@ -470,6 +470,9 @@ async def handle_command_result(websocket, data, ctx) -> None:
     """Результат команды агента. Ответ на него — продолжение голосового
     хода, отправившего команду: его turn_id, вытеснен ход — без озвучки."""
     from sakura_core.proto_mobile import accept_mic_result
+    if (data.get("id") is not None and not isinstance(data["id"], str)
+            or "device_id" in data and not isinstance(data["device_id"], str)):
+        return
     if accept_mic_result(websocket, data):
         return
     _cmd = st._pending_commands.get(data.get("id") or "") or {}
@@ -504,16 +507,26 @@ async def _handle_command_result(websocket, data, ctx) -> None:
     from modules import acks
     # Контракт desktop: {ok, status: done|noop|failed|unsupported, detail};
     # status главнее ok — «Готово» только при done.
-    _status = data.get("status") if data.get("status") in acks.RESULT_STATUSES else None
+    from sakura_core.plan_results import check_result, outcome
+    evidence = outcome(data)
+    _status = evidence if "status" in data else None
     if _cmd_id_from_agent and _cmd_id_from_agent in st._pending_commands:
-        from sakura_core.plan_results import check_result
-        check_result(_pend_entry, data)
         if _pend_entry.get("device") and _pend_entry["device"] != dev_name:
             log.warning("[ws] результат команды от другого устройства")
             return
-        if "ok" in data or _status is not None:
-            _cmd_ok = (_status == "done") if _status is not None else data["ok"]
-            _cmd_detail = data.get("detail", "")
+        if websocket is not None and st.connected_devices.get(dev_name, websocket) is not websocket:
+            return
+        previous = _pend_entry.get("plan_outcome")
+        check_result(_pend_entry, data)
+        if previous:
+            if _pend_entry.get("plan_outcome") == "unknown":
+                _pend_entry["status"] = "unknown"
+            return  # Do not repeat speech, screenshots or LLM followups on retries.
+        if "ok" in data or _status is not None or not (result or screenshot or data.get("music") or data.get("ext")):
+            _cmd_ok = evidence == "done"
+            _cmd_detail = str(data.get("detail") or "")
+            if evidence == "unknown":
+                _status, _cmd_detail = "failed", "Не удалось подтвердить выполнение"
             st._pending_commands[_cmd_id_from_agent]["status"] = "executed" if _cmd_ok else "failed"
             st._pending_commands[_cmd_id_from_agent]["detail"] = _cmd_detail
         else:
@@ -555,7 +568,7 @@ async def _handle_command_result(websocket, data, ctx) -> None:
                 and not data.get("music") and not data.get("ext") and not screenshot):
             await bot.send_message(_tg_target, _cmd_detail)
             return
-    elif result:
+    elif result and not _cmd_id_from_agent:
         _cmd_detail = str(result)
         _cmd_ok = not any(t in _cmd_detail.lower() for t in
                           ("ошибка", "не нашла", "не найдено", "app_not_found", "оффлайн"))

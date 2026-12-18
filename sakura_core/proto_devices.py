@@ -55,9 +55,11 @@ _last_status: dict | None = None
 # ── устройство ─────────────────────────────────────────────────────
 
 def _kind(device_id: str, hint: str | None = None) -> str:
+    d = device_id.casefold()
+    if hint in ("watch", "wear") or d.startswith(("watch", "wear")):
+        return "watch"
     if hint in ("pc", "phone", "tablet", "headphones", "other"):
         return hint
-    d = device_id.lower()
     if "phone" in d or "tel" in d:
         return "phone"
     if "tab" in d or "pad" in d:

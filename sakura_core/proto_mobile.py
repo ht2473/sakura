@@ -37,18 +37,18 @@ _LEGACY_SYSTEM = {
 
 def _pick_target_pc(requested: str | None) -> tuple[str, object]:
     """Найти онлайн-устройство ПК (явный target или первый онлайн PC)."""
-    devs = proto_devices.devices()
     if requested and requested != "auto":
         ws = st.connected_devices.get(requested)
-        if ws is None:
+        if ws is None or proto_devices._bye(requested):
             raise V2Error("offline", f"Устройство {requested} не в сети")
         return requested, ws
+    devs = [d for d in proto_devices.devices() if d["online"] and d["kind"] == "pc"]
     for preferred in ("pc", "laptop"):
-        if preferred in st.connected_devices:
+        if any(d["id"] == preferred for d in devs):
             return preferred, st.connected_devices[preferred]
-    for d in devs:
-        if d.get("online") and d.get("kind") == "pc" and d["id"] in st.connected_devices:
-            return d["id"], st.connected_devices[d["id"]]
+    if devs:
+        device_id = devs[0]["id"]
+        return device_id, st.connected_devices[device_id]
     raise V2Error("offline", "Компьютер не в сети")
 
 
@@ -91,11 +91,12 @@ async def _finish_mic_request(websocket, rid, cid, target, result):
             ack = await asyncio.wait_for(result, timeout=_MIC_TIMEOUT)
         except asyncio.TimeoutError:
             ack = {}
-        if ack.get("status") == "done" and ack.get("ok") is not False:
+        from sakura_core.plan_results import outcome
+        if ack.get("status") == "done" and outcome(ack) == "done":
             reply = {"type": "remote_command_ok", "id": cid, "target": target,
                      "action": "voice.listen_now", "ok": True, "status": "done"}
         else:
-            rejected = ack.get("status") in ("noop", "failed", "unsupported")
+            rejected = outcome(ack) in ("noop", "failed", "unsupported")
             detail = str(ack.get("detail") or "ПК отклонил запрос")[:96]
             reply = {"type": "error", "code": "mic_rejected" if rejected else "mic_unconfirmed",
                      "message": detail if rejected else "ПК не подтвердил включение микрофона"}
@@ -117,7 +118,8 @@ async def _remote_command(websocket, data: dict, ctx: dict) -> dict | None:
     wait_mic = (wire_action == "voice.listen_now" and wire_arg == "watch_gesture"
                 and data.get("await_result") is True)
     if wait_mic:
-        if target_ws is websocket or target_id not in ("pc", "mostech", "laptop"):
+        if (target_ws is websocket or target_id not in ("pc", "mostech", "laptop")
+                or proto_devices.device(target_id)["kind"] != "pc"):
             raise V2Error("bad_request", "Нужен подключённый компьютер")
         if any(peer is target_ws for _, peer, _ in _mic_waiters.values()):
             raise V2Error("busy", "Уже ожидаю ответ ПК")
@@ -139,9 +141,11 @@ async def _remote_command(websocket, data: dict, ctx: dict) -> dict | None:
         msg = {"type": "command", "action": _LEGACY_SYSTEM[wire_action]}
 
     reg = ctx.get("_register_command") if isinstance(ctx, dict) else None
-    if callable(reg) and not wait_mic:
+    if callable(reg) and not wait_mic and "id" in msg:
         try:
-            reg(wire_action, target_id)
+            registered = reg(wire_action, target_id)
+            if isinstance(registered, str) and registered:
+                msg["id"] = cmd_id = registered
         except Exception:
             pass
     try:
@@ -157,7 +161,7 @@ async def _remote_command(websocket, data: dict, ctx: dict) -> dict | None:
         raise V2Error("offline", f"Не удалось отправить на {target_id}: {e}") from e
 
     st._last_command_ts = time.monotonic()
-    log.info(f"[mobile] remote_command {data.get('device_id')} → {target_id}: {wire_action} {wire_arg!r}")
+    log.info("[mobile] remote_command dispatched")
     if wait_mic:
         spawn(_finish_mic_request(websocket, data.get("request_id"), cmd_id, target_id, result),
               name="watch-mic-result")

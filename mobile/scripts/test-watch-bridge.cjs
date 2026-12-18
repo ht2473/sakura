@@ -20,6 +20,31 @@ function load(file, imports) {
   return exports;
 }
 
+test('phone envelope ignores stale computers and unrelated accessories', async () => {
+  const devices = [
+    { id: 'pc', kind: 'pc', online: false, stats: { presence: 'AT_DESK', active_window: 'old' } },
+    { id: 'speaker', kind: 'other', online: true, stats: { battery: 95 } },
+    { id: 'watch', kind: 'watch', online: false, stats: { steps: 99 } },
+    { id: 'laptop', kind: 'pc', online: true, stats: { active_window: 'editor' } },
+  ];
+  const { buildPhoneContextEnvelope } = load('src/utils/contextEnvelope.ts', {
+    '../../modules/sakura-wake': { isHeadphonesConnected: () => false },
+    '../services/telemetry': { getDeviceTelemetry: async () => ({}) },
+    '../stores/useDevicesStore': { useDevicesStore: { getState: () => ({ devices }) } },
+  });
+  const first = await buildPhoneContextEnvelope({});
+  assert.equal(first.environment.pc_active_window, 'editor');
+  assert.equal(first.environment.pc_presence, 'UNKNOWN');
+  assert.equal(first.environment.watch_battery, null);
+  assert.equal(first.user_state.steps_today, null);
+  devices.pop();
+  devices.push({ id: 'wear-4', kind: 'watch', online: true, stats: { battery: 34 } });
+  const next = await buildPhoneContextEnvelope({});
+  assert.equal(next.environment.pc_online, false);
+  assert.equal(next.environment.pc_active_window, null);
+  assert.equal(next.environment.watch_battery, 34);
+});
+
 function setup(t) {
   const events = {};
   const sent = [];

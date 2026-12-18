@@ -225,7 +225,11 @@ def is_pc(device_id: str) -> bool:
     except Exception:
         kind = None
     name = (device_id or "").casefold()
-    if name in {"phone", "watch", "wear"} or name.startswith(("watch-", "watch_", "phone-", "phone_")):
+    if name.startswith(("watch", "wear", "phone")):
+        return False
+    from sakura_core import proto_devices
+    if proto_devices._devices.get(device_id, {}).get("kind") in (
+            "phone", "watch", "wear", "tablet", "headphones", "other"):
         return False
     if kind:
         return kind not in {"phone", "watch", "wear"}
