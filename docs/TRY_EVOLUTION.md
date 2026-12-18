@@ -1,5 +1,7 @@
 # Sakura Evolution · как попробовать ветку отдельно
 
+Для проверки журнала работы, файлов и сверки кабинета см. [пошаговые сценарии](WORKFLOW.md). Нужны обновлённые серверные зависимости. Для сверки оценок обнови расширение на ПК.
+
 Ветка [dev/sakura-evolution](https://github.com/ht2473/sakura/tree/dev/sakura-evolution) объединяет изменения [PR №3](https://github.com/quandrant22/sakura/pull/3), предыдущую интеграцию Evolution и изменения `quandrant22/sakura:test/yandex-music` по `cdcbc42` включительно. Для проверки достаточно одной копии. [Итоговый отчёт и ограничения](EVOLUTION_INTEGRATION.md).
 
 ## 1. Скачать в новую папку
