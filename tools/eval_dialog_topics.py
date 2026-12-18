@@ -480,6 +480,62 @@ UNSEEN = [
 ]
 
 
+SUITE = CASES + CHECK + HOLDOUT + BLIND + TRANSFER + GENERALIZATION + EXTRA + RELATIONS + PARAPHRASES + UNSEEN
+
+# Written after freezing the routing changes. Keep this score separate from
+# the development suite and include failures in the report.
+FIELD = [
+    ([
+        ("Собираю витраж", "Для эскиза я выбрала геометрический узор."),
+        ("Беру уроки фехтования", "У тренера есть запасная маска."),
+        ("Развожу орхидеи", "Пока поставь их у восточного окна."),
+    ], [
+        ("Чем резать цветное стекло?", 0),
+        ("В чём разница между шпагой и рапирой?", 1),
+        ("Почему сохнут воздушные корни?", 2),
+        ("А что теперь со всем этим?", "ask"),
+        ("Зачем сове такие большие глаза?", "new"),
+        ("Сколько часовых поясов в России?", "new"),
+    ]),
+    ([
+        ("Планирую сплав на байдарках", "На маршруте два порога."),
+        ("Пеку хлеб на закваске", "Опара уже поднялась."),
+        ("Учусь снимать на плёнку", "Попробуй сначала чёрно-белую."),
+    ], [
+        ("Спасательный жилет брать напрокат?", 0),
+        ("Как добиться хрустящей корочки?", 1),
+        ("Где можно проявить негативы?", 2),
+        ("Ну и что с этим?", "ask"),
+        ("Почему у зебры полоски?", "new"),
+        ("Откуда берутся северные сияния?", "new"),
+    ]),
+    ([
+        ("Пишу диссертацию", "Введение уже готово."),
+        ("Реставрирую комод", "Сначала сними старые ручки."),
+        ("Собираюсь на балет", "Вечерний спектакль в субботу."),
+    ], [
+        ("Как оформить список литературы?", 0),
+        ("Чем покрывать дерево после шлифовки?", 1),
+        ("В партере хорошо видно сцену?", 2),
+        ("А что насчёт этого?", "ask"),
+        ("Как образуются алмазы?", "new"),
+        ("Сколько живёт крокодил?", "new"),
+    ]),
+    ([
+        ("Хочу открыть сыроварню", "Нужна отдельная камера созревания."),
+        ("Учу корейский язык", "Начни с алфавита."),
+        ("Осваиваю скалолазание", "В зале есть трассы для начинающих."),
+    ], [
+        ("Когда добавлять сычужный фермент?", 0),
+        ("Как читать хангыль?", 1),
+        ("Магнезию лучше жидкую или в порошке?", 2),
+        ("Что теперь с этим?", "ask"),
+        ("Чем отличается комета от астероида?", "new"),
+        ("Как устроен компас?", "new"),
+    ]),
+]
+
+
 async def evaluate(cases, pipeline=False, repeat=1, warmup=False):
     from sakura_core.dialog_context import DialogTurn
     from sakura_core.router import Router
@@ -528,7 +584,7 @@ async def evaluate(cases, pipeline=False, repeat=1, warmup=False):
                 if result.actions or (result.reply and result.source != "session"):
                     # EXTRA also measures diversions by other modules. Never
                     # execute an action or score a diversion as a new topic.
-                    if cases is EXTRA:
+                    if cases is EXTRA or cases is SUITE or cases is FIELD:
                         counts["diverted"] = counts.get("diverted", 0) + 1
                         print(f"{text}  expected={expected} actual=diverted source={result.source}")
                         continue
@@ -540,6 +596,8 @@ async def evaluate(cases, pipeline=False, repeat=1, warmup=False):
                 counts[outcome] += 1
                 print(f"{text}  expected={expected} actual={actual}")
         print(counts)
+        if engine:
+            print(f"search timeouts={engine.timeouts}")
         first, *warm = durations
         p95 = sorted(warm)[math.ceil(len(warm) * 0.95) - 1]
         print(f"route ms first={first:.2f} warm n={len(warm)} "
@@ -563,6 +621,8 @@ if __name__ == "__main__":
     group.add_argument("--blind", action="store_true")
     group.add_argument("--transfer", action="store_true")
     group.add_argument("--all", action="store_true")
+    group.add_argument("--suite", action="store_true", help="Run all 212 probes including transfer sets")
+    group.add_argument("--field", action="store_true", help="Score 24 additional questions separately")
     group.add_argument("--generalization", action="store_true")
     group.add_argument("--extra", action="store_true")
     group.add_argument("--relations", action="store_true")
@@ -572,7 +632,11 @@ if __name__ == "__main__":
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     cases = CHECK if args.check else HOLDOUT if args.holdout else CASES
-    if args.unseen:
+    if args.field:
+        cases = FIELD
+    elif args.suite:
+        cases = SUITE
+    elif args.unseen:
         cases = UNSEEN
     elif args.paraphrases:
         cases = PARAPHRASES

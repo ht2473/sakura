@@ -227,7 +227,16 @@ class Purpose:
             return norm(link.end if forward else link.start)
 
         key = norm(query)
-        node = next((origin(link) for link in reversed(self.links) if _contains(key, origin(link))), None)
+        named = {origin(link) for link in self.links if _contains(key, origin(link))}
+        # A more specific phrase includes its own shorter label. Two independent
+        # events in one question have no implicit priority based on mention order.
+        targets = {name for name in named if not any(
+            name != other and _contains(other, name) for other in named)}
+        if len(targets) > 1:
+            data["uncertainty"] = "multiple_targets"
+            data["targets"] = sorted(targets)
+            return data
+        node = next(iter(targets), None)
         if not node:
             if not followup(query) and not re.search(r"\b(?:это|этого|так)\b", key):
                 return data
@@ -247,9 +256,13 @@ class Purpose:
             node = destination(step)
             if node in visited:
                 data["uncertainty"] = "cycle"
+                path.clear()
                 break
             path.append(step.compact())
             visited.add(node)
+        else:
+            if any(origin(link) == node for link in self.links):
+                data["uncertainty"] = "depth_limit"
         if path:
             data["reported_path"] = path if forward else path[::-1]
         return data
@@ -260,5 +273,6 @@ GUIDANCE = (
     "possible_goal — предположение. Закрытую цель не возобновляй. Связи идут от первого события ко второму. "
     "reported — объяснение пользователя, sequence — только порядок, condition — условие, "
     "hypothesis — версия. Цепочка не доказывает причину. При uncertainty назови пробел и "
-    "предложи проверку. Для suggest_next_step предложи один шаг к цели, ничего не запускай.\n"
+    "предложи проверку. При multiple_targets раздели события или уточни, какое важно. "
+    "При depth_limit цепочка неполна. Для suggest_next_step предложи один шаг к цели, ничего не запускай.\n"
 )

@@ -65,12 +65,14 @@ class ConceptIndex:
         """One pass over the current candidates, also usable without E5."""
         query = self.encode(text)
         if query is None or len(topics) < 2 or any(value is None for value in topics.values()):
-            return {}, {}
+            return {}, {}, set()
         _, vectors, modifiers = query
         evidence = {}
         recipients = {}
-        implicit = (self._recipient is not None and modifiers.all()
-                    and float((vectors @ self._recipient).max()) >= .30)
+        roles = vectors @ self._recipient if self._recipient is not None else None
+        implicit = roles is not None and modifiers.all() and float(roles.max()) >= .30
+        explicit = roles is not None and float(roles[~modifiers].max(initial=0)) >= .30
+        incompatible = set()
         for key, (terms, other, length) in topics.items():
             pairs = vectors @ terms.T
             # At least one endpoint must be a noun. Similar generic verbs
@@ -80,6 +82,10 @@ class ConceptIndex:
             peak = float(pairs.max())
             coverage = float(pairs.max(axis=1).mean())
             title = float(pairs[:, :length].max(initial=0))
+            # A named participant cannot be inferred solely from another
+            # object's similar property. Only veto weak, unsupported links.
+            if explicit and peak < .35 and float((terms[~other] @ self._recipient).max(initial=0)) < .25:
+                incompatible.add(key)
             if implicit:
                 # Only a noun in the user's title can supply a missing participant.
                 nouns = terms[:length][~other[:length]]
@@ -90,11 +96,11 @@ class ConceptIndex:
                 flat.partition(-2)
                 second = float(flat[-2])
             evidence[key] = ((peak + coverage + title) / 3, peak, coverage, title, second)
-        return evidence, recipients
+        return evidence, recipients, incompatible
 
     def resolve(self, text, topics, relevance, winner):
-        evidence, recipients = self.compare(text, topics)
-        return select(evidence, relevance, winner, recipients=recipients)
+        evidence, recipients, incompatible = self.compare(text, topics)
+        return select(evidence, relevance, winner, recipients=recipients, incompatible=incompatible)
 
 
 def direct_match(evidence, recipients):
@@ -113,7 +119,14 @@ def direct_match(evidence, recipients):
     return None
 
 
-def select(evidence, relevance, winner, *, recipients=None, borderline=None):
+def select(evidence, relevance, winner, *, recipients=None, borderline=None, incompatible=()):
+    candidate = _select(evidence, relevance, winner, recipients=recipients, borderline=borderline)
+    if candidate in incompatible and relevance[candidate] < .82:
+        return None
+    return candidate
+
+
+def _select(evidence, relevance, winner, *, recipients, borderline):
     """Distinguish corroborating links from a single accidental match."""
     if (len(evidence) < 2 or evidence.keys() != relevance.keys()
             or winner is not None and relevance[winner] >= .82):

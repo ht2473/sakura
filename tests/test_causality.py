@@ -80,13 +80,31 @@ def test_multiple_causes_and_repair():
     assert p.explain("Почему?")["reported_path"] == [["поломка", "reported", "рейс отменили"]]
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+def test_two_effects_never_pick_the_most_recent_by_accident(reverse):
+    phrases = ["Задержали рейс, потому что туман.", "Отменили поезд, потому что авария."]
+    p = Purpose().observe(" ".join(phrases[::-1] if reverse else phrases))
+    result = p.explain("Почему задержали рейс и отменили поезд?")
+    assert result["uncertainty"] == "multiple_targets"
+    assert set(result["targets"]) == {"задержали рейс", "отменили поезд"}
+    assert "reported_path" not in result
+    assert p.explain("Почему отменили поезд?")["reported_path"][0][0] == "авария"
+
+
+def test_full_subject_outranks_substring():
+    p = Purpose().observe("Сбой питания, потому что гроза. Сбой, потому что перегрев.")
+    assert p.explain("Почему сбой питания?")["reported_path"][0][0] == "гроза"
+
+
 def test_bounded_cycle_and_path():
     p = Purpose().observe("простой вызвал сбой. сбой вызвал простой.")
     assert p.explain("Почему?")["uncertainty"] == "cycle"
+    assert "reported_path" not in p.explain("Почему?")
     for i in range(10):
         p = p.observe(f"этап {i}, поэтому этап {i+1}")
     assert len(p.links) == MAX_LINKS
     assert len(p.explain("Почему?")["reported_path"]) == MAX_DEPTH
+    assert p.explain("Почему?")["uncertainty"] == "depth_limit"
 
 
 def test_goal_constraint_and_shortcut_do_not_call_classifier_twice():

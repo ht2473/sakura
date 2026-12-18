@@ -144,6 +144,7 @@ class TopicSearch:
         self._model = None
         self._lock = threading.Lock()
         self._disabled = False
+        self.timeouts = 0
         self._previous = {}
         self._nouns = None
         self._noun_attempted = False
@@ -250,7 +251,7 @@ class TopicSearch:
             if self._concepts is not None and titles:
                 try:
                     from sakura_core.topic_concepts import direct_match, select
-                    evidence, recipients = self._compare(text, docs, titles)
+                    evidence, recipients, incompatible = self._compare(text, docs, titles)
                     direct = direct_match(evidence, recipients)
                     if direct is not None:
                         return direct
@@ -291,7 +292,7 @@ class TopicSearch:
                     try:
                         candidate = _borderline(relevance, pairs) if winner is None else None
                         return select(evidence, relevance, winner,
-                                      recipients=recipients, borderline=candidate)
+                                      recipients=recipients, borderline=candidate, incompatible=incompatible)
                     except Exception as exc:
                         self._concepts = None
                         self._concept_cache = {}
@@ -315,6 +316,7 @@ class TopicSearch:
                                     deadline=time.monotonic() + timeout)
             return await asyncio.wait_for(job, timeout=timeout)
         except asyncio.TimeoutError:
+            self.timeouts += 1
             return None
         except Exception as exc:
             self._disabled = True
