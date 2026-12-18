@@ -24,3 +24,11 @@ youtube-transcript-api==1.2.4
 noiseprotocol==0.3.1   # Noise для securechannel (MIT)
 cryptography>=42      # X25519, ChaCha20-Poly1305 (securechannel)
 qrcode[pil]==7.4.2      # QR спаривания /pair (BSD)
+
+# Локальные документы, импорт только при обращении
+openpyxl==3.1.5
+python-docx==1.2.0
+python-pptx==1.0.2
+pypdf==7.4.1
+reportlab==4.5.1
+defusedxml==0.7.1
