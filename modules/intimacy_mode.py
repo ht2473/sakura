@@ -287,29 +287,29 @@ def mark(text: str, channel: str) -> None:
 
     Порядок: стоп → ручная команда → сильный → два слабых → продление.
     """
-    _check_channel(channel)
+    ch = _check_channel(channel)
     now = _time.monotonic()
 
     if _is_stop(text):
-        _off(channel, "stop")
+        _off(ch, "stop")
         return
 
     kind = classify(text)
     if kind in ("manual", "strong", "weak2"):
-        _activate(channel, now, kind)
+        _activate(ch, now, kind)
         return
 
-    if not is_active(channel):
+    if not is_active(ch):
         return
 
-    until, last_marker = _state[channel]
+    until, last_marker = _state[ch]
     if kind == "weak1":
-        _activate(channel, now, "weak1")
+        _activate(ch, now, "weak1")
         return
     # Нейтральная реплика внутри режима: короткое продление с потолком.
     new_until = min(max(until, now + CONTINUATION_TTL), last_marker + CONTINUATION_CAP)
     if new_until > until:
-        _state[channel] = (new_until, last_marker)
+        _state[ch] = (new_until, last_marker)
 
 
 def is_active(channel: str | None = None) -> bool:
@@ -328,7 +328,12 @@ def active_channels() -> tuple[str, ...]:
 
 def deactivate(channel: str | None = None) -> None:
     """Явное выключение: в одном канале или во всех."""
-    for c in ([channel] if channel else list(_state)):
+    if channel is None:
+        targets = list(_state)
+    else:
+        norm = _normalize_channel(channel)
+        targets = [c for c in dict.fromkeys((norm, channel)) if c]
+    for c in targets:
         _off(c, "explicit")
 
 

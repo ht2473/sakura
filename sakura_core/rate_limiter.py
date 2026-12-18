@@ -19,10 +19,12 @@ America/Los_Angeles и хранится в data/gemma_quota.json (пережив
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -99,8 +101,11 @@ def next_reset(now: float) -> float:
 
 
 class RateLimiter:
+    _SAVE_DEBOUNCE_S = 0.5
+
     def __init__(self, rpm: int | None = None, rpd: int | None = None,
-                 path: Path | None = QUOTA_FILE, clock=time.time, tpm: int | None = None):
+                 path: Path | None = QUOTA_FILE, clock=None, tpm: int | None = None,
+                 mono_clock=None):
         self.rpm = max(1, int(rpm if rpm is not None else config.GEMMA_RPM))
         self.rpd = max(1, int(rpd if rpd is not None else config.GEMMA_RPD))
         # 0 — без лимита токенов; по умолчанию — config.GEMMA_TPM
@@ -109,16 +114,24 @@ class RateLimiter:
         self._tpm_refilled: dict[str, float] = {}
         self._costs: dict[str, list] = {}
         self.path = path
-        self.clock = clock
+        if clock is None:
+            self.clock = time.time
+            self.mono_clock = mono_clock or time.monotonic
+        else:
+            self.clock = clock
+            self.mono_clock = mono_clock or clock
         self._tokens: dict[str, float] = {}
         self._refilled: dict[str, float] = {}
-        self._day = pt_day(clock())
+        self._day = pt_day(self.clock())
         self._used: dict[str, int] = {}
-        self._blocked: dict[str, float] = {}        # model → до какого времени нельзя
-        self._exhausted: dict[str, float] = {}      # model → до какого времени исчерпана
+        self._blocked: dict[str, float] = {}        # model → monotonic ts до которого нельзя
+        self._exhausted: dict[str, float] = {}      # model → wall ts до которого исчерпана
         self._strikes: dict[str, int] = {}          # 429 подряд
         self._strikes_5xx: dict[str, int] = {}      # 500/503 подряд
         self._why: dict[str, str] = {}              # причина вывода: quota | unavailable
+        self._save_lock = threading.Lock()
+        self._save_task: asyncio.Task | None = None
+        self._dirty = False
         self._load()
 
     # ── RPD: персистентность ──────────────────────────────────────
@@ -136,16 +149,52 @@ class RateLimiter:
         if raw.get("day") == self._day:
             self._used = {str(k): int(v) for k, v in (raw.get("used") or {}).items()}
 
+    def _save_sync(self, payload: dict | None = None) -> None:
+        if self.path is None:
+            return
+        data = payload if payload is not None else {"day": self._day, "used": dict(self._used)}
+        with self._save_lock:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                os.replace(tmp, self.path)
+            except OSError as e:
+                log.warning(f"[quota] {self.path}: не сохранён ({type(e).__name__})")
+
+    def flush_sync(self) -> None:
+        """Принудительно сбрасывает несохранённое состояние квот на диск."""
+        if self._dirty:
+            self._dirty = False
+            self._save_sync()
+
     def _save(self) -> None:
         if self.path is None:
             return
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"day": self._day, "used": self._used}), encoding="utf-8")
-            os.replace(tmp, self.path)
-        except OSError as e:
-            log.warning(f"[quota] {self.path}: не сохранён ({type(e).__name__})")
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # Нет активного event loop (синхронные тесты / CLI) — сохраняем сразу.
+            self._save_sync()
+            return
+        self._dirty = True
+        if self._save_task is not None and not self._save_task.done():
+            return
+
+        async def _debounced_flush():
+            try:
+                while self._dirty:
+                    self._dirty = False
+                    snap = {"day": self._day, "used": dict(self._used)}
+                    await asyncio.to_thread(self._save_sync, snap)
+            except asyncio.CancelledError:
+                if self._dirty:
+                    self._dirty = False
+                    self._save_sync()
+            except Exception as e:
+                log.debug(f"[quota] async flush: {type(e).__name__}: {e}")
+
+        self._save_task = loop.create_task(_debounced_flush(), name="rate-limiter-save")
 
     def _roll_day(self, now: float) -> None:
         day = pt_day(now)
@@ -155,25 +204,27 @@ class RateLimiter:
             self._exhausted = {m: t for m, t in self._exhausted.items() if t > now}
             self._save()
 
-    # ── RPM: token bucket ─────────────────────────────────────────
+    # ── RPM: token bucket (monotonic) ─────────────────────────────
 
-    def _refill(self, model: str, now: float) -> float:
+    def _refill(self, model: str, mono_now: float) -> float:
         rate = self.rpm / 60.0
         tokens = self._tokens.get(model, float(self.rpm))
-        last = self._refilled.get(model, now)
-        tokens = min(float(self.rpm), tokens + (now - last) * rate)
+        last = self._refilled.get(model, mono_now)
+        elapsed = max(0.0, mono_now - last)
+        tokens = min(float(self.rpm), tokens + elapsed * rate)
         self._tokens[model] = tokens
-        self._refilled[model] = now
+        self._refilled[model] = mono_now
         return tokens
 
-    # ── TPM: бакет токенов ────────────────────────────────────────
+    # ── TPM: бакет токенов (monotonic) ────────────────────────────
 
-    def _tpm_refill(self, model: str, now: float) -> float:
+    def _tpm_refill(self, model: str, mono_now: float) -> float:
         level = self._tpm_level.get(model, float(self.tpm))
-        last = self._tpm_refilled.get(model, now)
-        level = min(float(self.tpm), level + (now - last) * self.tpm / 60.0)
+        last = self._tpm_refilled.get(model, mono_now)
+        elapsed = max(0.0, mono_now - last)
+        level = min(float(self.tpm), level + elapsed * self.tpm / 60.0)
         self._tpm_level[model] = level
-        self._tpm_refilled[model] = now
+        self._tpm_refilled[model] = mono_now
         return level
 
     def estimate(self, model: str) -> float:
@@ -186,9 +237,9 @@ class RateLimiter:
         """Поправить резерв по факту (0 — вызов не дошёл: резерв вернуть)."""
         if not self.tpm:
             return
-        now = self.clock()
+        mono_now = self.mono_clock()
         self._tpm_level[model] = min(float(self.tpm),
-                                     self._tpm_refill(model, now) + reserved - max(0, actual))
+                                     self._tpm_refill(model, mono_now) + reserved - max(0, actual))
         if actual > 0:
             hist = self._costs.setdefault(model, [])
             hist.append(int(actual))
@@ -201,7 +252,7 @@ class RateLimiter:
         return self._used.get(model, 0)
 
     def exhausted_until(self, model: str) -> float | None:
-        """До какого времени модель исчерпана (RPD или пять 429), иначе None."""
+        """До какого времени модель исчерпана (RPD или исчерпаны повторы 429/5xx), иначе None."""
         now = self.clock()
         self._roll_day(now)
         if self._used.get(model, 0) >= self.rpd:
@@ -221,13 +272,14 @@ class RateLimiter:
         now = self.clock()
         until = self.exhausted_until(model)
         if until is not None:
-            return until - now
-        wait = max(0.0, self._blocked.get(model, 0.0) - now)
-        tokens = self._refill(model, now)
+            return max(0.0, until - now)
+        mono_now = self.mono_clock()
+        wait = max(0.0, self._blocked.get(model, 0.0) - mono_now)
+        tokens = self._refill(model, mono_now)
         if tokens < 1.0:
             wait = max(wait, (1.0 - tokens) * 60.0 / self.rpm)
         if self.tpm:
-            need = self.estimate(model) - self._tpm_refill(model, now)
+            need = self.estimate(model) - self._tpm_refill(model, mono_now)
             if need > 0:
                 wait = max(wait, need * 60.0 / self.tpm)
         return wait
@@ -236,14 +288,15 @@ class RateLimiter:
         """Забрать токен RPM, единицу RPD и резерв TPM (вызов уходит в API).
         Возвращает резерв токенов — его поправит on_tokens."""
         now = self.clock()
+        mono_now = self.mono_clock()
         self._roll_day(now)
-        self._tokens[model] = self._refill(model, now) - 1.0
+        self._tokens[model] = self._refill(model, mono_now) - 1.0
         self._used[model] = self._used.get(model, 0) + 1
         self._save()
         if not self.tpm:
             return 0.0
         reserved = self.estimate(model)
-        self._tpm_level[model] = self._tpm_refill(model, now) - reserved
+        self._tpm_level[model] = self._tpm_refill(model, mono_now) - reserved
         return reserved
 
     def on_success(self, model: str) -> None:
@@ -255,14 +308,17 @@ class RateLimiter:
         """Учесть 500/503. True — повторить после wait(), False — модель
         выведена на SERVER_BLOCK_S (причина unavailable)."""
         now = self.clock()
+        mono_now = self.mono_clock()
         strikes = self._strikes_5xx.get(model, 0) + 1
         self._strikes_5xx[model] = strikes
         if strikes > MAX_5XX:
-            self._exhausted[model] = now + SERVER_BLOCK_S
+            self._exhausted[model] = max(self._exhausted.get(model, 0.0), now + SERVER_BLOCK_S)
             self._why[model] = "unavailable"
             self._strikes_5xx.pop(model, None)
             return False
-        self._blocked[model] = now + SERVER_BACKOFF_S[strikes - 1]
+        delay = SERVER_BACKOFF_S[min(strikes - 1, MAX_5XX - 1)]
+        # Не позволяем короткому 5xx-бэкофу затереть более длинный retry_delay от 429
+        self._blocked[model] = max(self._blocked.get(model, 0.0), mono_now + delay)
         return True
 
     def on_429(self, model: str, retry_delay: float | None = None,
@@ -270,20 +326,24 @@ class RateLimiter:
         """Учесть 429. True — модель можно повторить (после wait()),
         False — повторы исчерпаны, модель выведена до восстановления."""
         now = self.clock()
+        mono_now = self.mono_clock()
         strikes = self._strikes.get(model, 0) + 1
         self._strikes[model] = strikes
         if per_day:
-            self._exhausted[model] = next_reset(now)
+            self._exhausted[model] = max(self._exhausted.get(model, 0.0), next_reset(now))
             self._why[model] = "quota"
             self._strikes.pop(model, None)
             return False
         if strikes > MAX_429:
-            self._exhausted[model] = now + max(retry_delay or 0.0, MINUTE_BLOCK_S)
+            self._exhausted[model] = max(
+                self._exhausted.get(model, 0.0),
+                now + max(retry_delay or 0.0, MINUTE_BLOCK_S),
+            )
             self._why[model] = "quota"
             self._strikes.pop(model, None)
             return False
-        delay = retry_delay if retry_delay and retry_delay > 0 else BACKOFF_S[strikes - 1]
-        self._blocked[model] = now + delay
+        delay = retry_delay if retry_delay and retry_delay > 0 else BACKOFF_S[min(strikes - 1, MAX_429 - 1)]
+        self._blocked[model] = max(self._blocked.get(model, 0.0), mono_now + delay)
         return True
 
 

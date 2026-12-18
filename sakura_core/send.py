@@ -202,7 +202,14 @@ async def voice_to_tg(text: str, text_lower: str, payload: str,
                       "рисунок", "арт", "мем", "пикчу", "пикч"):
                 q = re.sub(rf"(?<!\w){re.escape(w)}(?!\w)", " ", q)
             q = " ".join(q.split()).strip()
-            q_en = await translate_en_fn(q)
+            if callable(translate_en_fn):
+                try:
+                    q_en = await translate_en_fn(q)
+                except Exception:
+                    q_en = q
+            else:
+                q_en = q
+            q_en = (q_en or q).strip()
             urls = await search_image_fn(q_en, count=1)
             img = await download_bytes_fn(urls[0]) if urls else None
             if img:

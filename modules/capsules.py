@@ -31,26 +31,29 @@ log = logging.getLogger("sakura.capsules")
 # ── Таблицы ───────────────────────────────────────────────────────────
 
 def _ensure_table():
-    from memory.db import _conn
-    conn = _conn()
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS capsules (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            text        TEXT    NOT NULL,
-            open_date   TEXT    NOT NULL,
-            created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
-            opened      INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE TABLE IF NOT EXISTS sakura_capsules (
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            observation   TEXT    NOT NULL,
-            context       TEXT,
-            open_date     TEXT    NOT NULL,
-            created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
-            opened        INTEGER NOT NULL DEFAULT 0
-        );
-    """)
-    conn.commit()
+    from memory.db import run_schema_once
+
+    def _init(conn):
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS capsules (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                text        TEXT    NOT NULL,
+                open_date   TEXT    NOT NULL,
+                created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+                opened      INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS sakura_capsules (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                observation   TEXT    NOT NULL,
+                context       TEXT,
+                open_date     TEXT    NOT NULL,
+                created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+                opened        INTEGER NOT NULL DEFAULT 0
+            );
+        """)
+        conn.commit()
+
+    run_schema_once("capsules", _init)
 
 
 # ── Парсинг даты вскрытия из запроса ─────────────────────────────────
@@ -197,15 +200,18 @@ def get_all_capsules(include_opened: bool = False) -> list:
 # ── CRUD — капсулы Сакуры (двусторонние) ─────────────────────────────
 
 # Триггеры, при которых Сакура решает спрятать наблюдение.
-# Проверяются в should_create_sakura_capsule().
+# Проверяются в should_create_sakura_capsule() по строгим границам слов только в user_message.
 _SAKURA_TRIGGERS = [
-    # Незавершённые проекты
-    ("займусь", 30), ("доделаю", 21), ("потом", 14),
-    ("допишу", 21),  ("разберусь", 30), ("позже", 14),
-    # Намерения
-    ("собираюсь", 30), ("планирую", 30), ("буду", 21),
+    # Незавершённые проекты (без бытовых «потом» / «позже» / «буду»)
+    ("займусь", 30), ("доделаю", 21), ("допишу", 21), ("разберусь", 30),
+    # Явные планы
+    ("собираюсь", 30), ("планирую", 30),
     # Эмоционально значимое
     ("первый раз", 60), ("впервые", 60), ("никогда не", 45),
+]
+_SAKURA_TRIGGER_RES = [
+    (kw, days, re.compile(rf"(?<!\w){re.escape(kw)}(?!\w)", re.IGNORECASE))
+    for kw, days in _SAKURA_TRIGGERS
 ]
 
 
@@ -213,17 +219,16 @@ def should_create_sakura_capsule(user_message: str, reply: str) -> Optional[dict
     """
     Проверяет, стоит ли Сакуре спрятать наблюдение в капсулу.
     Возвращает {"observation": str, "days": int} или None.
-
-    Вызывать из extract_and_remember — не создаёт капсулу сама,
-    только сигнализирует, что стоит. Финальное решение — в main.py.
     """
-    combined = (user_message + " " + reply).lower()
-    for keyword, days in _SAKURA_TRIGGERS:
-        if keyword in combined:
+    text = (user_message or "").strip()
+    if len(text) < 12:
+        return None
+    for keyword, days, rx in _SAKURA_TRIGGER_RES:
+        if rx.search(text):
             # Ограничиваем: не чаще одной капсулы Сакуры в 3 дня
             if _sakura_capsule_recent():
                 return None
-            observation = user_message[:120].strip()
+            observation = text[:120].strip()
             return {"observation": observation, "days": days, "trigger": keyword}
     return None
 

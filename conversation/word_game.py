@@ -11,6 +11,7 @@ from modules.word_game import (
     end_game,
     find_word,
     format_word_of_the_day,
+    format_word_quiz,
     format_word_teach,
     get_random_word,
     get_score,
@@ -22,27 +23,33 @@ from modules.word_game import (
 
 from . import Reply
 
+_EXIT_PHRASES = (
+    "хватит играть", "стоп игра", "закончим игру",
+    "выход из игры", "закончи игру", "выйти из игры",
+)
+
 
 def try_handle(text: str, ctx: dict) -> "Reply | None":
     req = is_word_game_request(text)
     if req:
         if req["action"] == "start_game":
-            reply = start_game() + "\n\n" + format_word_teach(get_random_word())
+            reply = start_game() + "\n\n" + format_word_quiz(get_random_word())
         else:
             reply = format_word_teach(get_random_word())
         return Reply(text=reply)
 
-    tl = text.lower()
+    tl = text.lower().strip()
     if any(w in tl for w in ("слово дня", "какое слово сегодня")):
         return Reply(text=format_word_of_the_day())
     if any(w in tl for w in ("счёт слов", "сколько слов", "результат игры")):
         return Reply(text=get_score())
-    if any(w in tl for w in ("хватит играть", "стоп игра",
-                             "закончим игру", "выход из игры")):
+    if any(w in tl for w in _EXIT_PHRASES):
         return Reply(text=end_game())
 
-    # Игра активна — реплика Мастера считается ответом
+    # Игра активна — проверяем явный стоп, иначе реплика Мастера считается ответом
     if is_game_active():
+        if tl.rstrip(".!?,") in ("стоп", "выход", "хватит", "отмена"):
+            return Reply(text=end_game())
         session = {}
         path = "memory/word_game_session.json"
         if os.path.exists(path):
@@ -58,11 +65,10 @@ def try_handle(text: str, ctx: dict) -> "Reply | None":
                 correct = check_answer(text, last)
                 record_score(correct)
                 nxt = get_random_word()
+                quiz_q = format_word_quiz(nxt)
                 if correct:
                     return Reply(text=(f"Правильно! {last['jp']} — {last['ru']}. "
-                                       f"{last['note']}\n\nСледующее: {nxt['jp']} "
-                                       f"({nxt['romaji']}) — {nxt['ru']}"))
+                                       f"{last['note']}\n\nСледующее:\n{quiz_q}"))
                 return Reply(text=(f"Не совсем. Правильно: {last['jp']} — {last['ru']}. "
-                                   f"{last['note']}\n\nСледующее: {nxt['jp']} "
-                                   f"({nxt['romaji']}) — {nxt['ru']}"))
+                                   f"{last['note']}\n\nСледующее:\n{quiz_q}"))
     return None

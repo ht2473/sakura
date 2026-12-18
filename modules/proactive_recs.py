@@ -23,23 +23,26 @@ _MIN_DATA_POINTS = 3   # минимум наблюдений для паттер
 
 
 def _ensure_table():
-    from memory.db import _conn
-    conn = _conn()
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS behavior_patterns (
-            weekday   INTEGER NOT NULL,  -- 0=пн, 6=вс
-            hour      INTEGER NOT NULL,
-            activity  TEXT    NOT NULL,  -- "gaming", "working", "browsing", "music"
-            count     INTEGER NOT NULL DEFAULT 1,
-            PRIMARY KEY (weekday, hour, activity)
-        );
-        CREATE TABLE IF NOT EXISTS rec_history (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            rec_type   TEXT NOT NULL,
-            sent_at    TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-    """)
-    conn.commit()
+    from memory.db import run_schema_once
+
+    def _init(conn):
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS behavior_patterns (
+                weekday   INTEGER NOT NULL,  -- 0=пн, 6=вс
+                hour      INTEGER NOT NULL,
+                activity  TEXT    NOT NULL,  -- "gaming", "working", "browsing", "music"
+                count     INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY (weekday, hour, activity)
+            );
+            CREATE TABLE IF NOT EXISTS rec_history (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                rec_type   TEXT NOT NULL,
+                sent_at    TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+        """)
+        conn.commit()
+
+    run_schema_once("proactive_recs", _init)
 
 
 def track_activity(active_window: str):

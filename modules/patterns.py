@@ -155,20 +155,35 @@ def _extract_music_patterns(tracks: list) -> list:
         return []
 
     patterns = []
-    # Группируем по исполнителю
-    by_artist = {}
+    # Группируем по исполнителю (get_top_tracks возвращает list[tuple[str, int]],
+    # где первый элемент — "Artist — Title", но также поддерживаем dict).
+    by_artist: dict[str, int] = {}
     for t in tracks:
-        artist = t.get("artist", "")
+        artist = ""
+        weight = 1
+        if isinstance(t, dict):
+            artist = (t.get("artist") or "").strip()
+            weight = int(t.get("count", 1) or 1)
+        elif isinstance(t, (tuple, list)) and t:
+            label = str(t[0] or "")
+            if " — " in label:
+                artist = label.split(" — ", 1)[0].strip()
+            elif " - " in label:
+                artist = label.split(" - ", 1)[0].strip()
+            else:
+                artist = label.strip()
+            if len(t) > 1 and isinstance(t[1], (int, float)):
+                weight = int(t[1])
         if artist:
-            by_artist.setdefault(artist, []).append(t)
+            by_artist[artist] = by_artist.get(artist, 0) + max(1, weight)
 
-    for artist, group in by_artist.items():
-        if len(group) >= 3:
+    for artist, count in sorted(by_artist.items(), key=lambda x: x[1], reverse=True):
+        if count >= 3:
             patterns.append({
                 "type": "music_habit",
                 "artist": artist[:40],
-                "count": len(group),
-                "hint": f"Любит音乐 от {artist}",
+                "count": count,
+                "hint": f"Любит музыку от {artist}",
             })
 
     return patterns

@@ -40,23 +40,26 @@ WEEKDAY_ACTIVITY = {
 
 
 def _ensure_table():
-    from memory.db import _conn
-    conn = _conn()
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS app_usage (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            app_name    TEXT    NOT NULL,
-            hour        INTEGER NOT NULL,
-            weekday     INTEGER NOT NULL,
-            count       INTEGER DEFAULT 1,
-            last_used   TEXT    DEFAULT (datetime('now'))
-        )
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_app_usage_time
-        ON app_usage(app_name, hour, weekday)
-    """)
-    conn.commit()
+    from memory.db import run_schema_once
+
+    def _init(conn):
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS app_usage (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                app_name    TEXT    NOT NULL,
+                hour        INTEGER NOT NULL,
+                weekday     INTEGER NOT NULL,
+                count       INTEGER DEFAULT 1,
+                last_used   TEXT    DEFAULT (datetime('now'))
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_app_usage_time
+            ON app_usage(app_name, hour, weekday)
+        """)
+        conn.commit()
+
+    run_schema_once("app_launcher", _init)
 
 
 def record_launch(app_name: str):

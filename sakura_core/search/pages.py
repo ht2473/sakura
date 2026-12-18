@@ -111,12 +111,13 @@ def client():
 
 async def read(url: str) -> tuple[str, str | None]:
     """(основной текст, адрес главной картинки) страницы."""
+    import asyncio
     async with client() as c:
         html = await get(c, url, PAGE_MAX_BYTES)
     if not html:
         return "", None
     decoded = html.decode("utf-8", "ignore")
-    txt = page_text(decoded)
+    txt = await asyncio.to_thread(page_text, decoded)
     if txt:
         from sakura_core.web_safety import wrap_untrusted_web_data
         txt = wrap_untrusted_web_data(txt)

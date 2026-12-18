@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import re
+
 from modules.rules import apply_rule, detect_rule
 
 from . import Reply
@@ -12,7 +14,7 @@ from . import Reply
 def try_handle(text: str, ctx: dict) -> "Reply | None":
     if text.lower().startswith("запомни ") and "=" in text:
         parts = text.split("=", 1)
-        name = parts[0].replace("запомни", "").strip().lower()
+        name = re.sub(r"(?i)^\s*запомни\s+", "", parts[0]).strip().lower()
         path = parts[1].strip()
         if name and path:
             return Reply(

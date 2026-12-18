@@ -96,6 +96,21 @@ _PRIORITY = ["notes", "facts", "patterns", "preferences", "interests", "events",
 _local = threading.local()
 _connections: set[sqlite3.Connection] = set()
 _connections_lock = threading.Lock()
+_initialized_schemas: set[tuple[str, str, int]] = set()
+_schema_lock = threading.Lock()
+
+
+def run_schema_once(module_name: str, init_fn) -> None:
+    """Выполняет DDL-инициализацию модуля один раз на (DB_PATH, conn) за жизнь процесса."""
+    conn = _conn()
+    key = (module_name, str(DB_PATH), id(conn))
+    if key in _initialized_schemas:
+        return
+    with _schema_lock:
+        if key in _initialized_schemas:
+            return
+        init_fn(conn)
+        _initialized_schemas.add(key)
 
 
 def _conn() -> sqlite3.Connection:
@@ -122,6 +137,8 @@ def close() -> None:
             log.warning("[db] SQLite close failed: %s", error)
     _local.conn = None
     _local.snapshot = None
+    with _schema_lock:
+        _initialized_schemas.clear()
     _cache_clear()
 
 

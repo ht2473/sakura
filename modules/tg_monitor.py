@@ -103,8 +103,8 @@ def handle_whitelist_command(text: str) -> str | None:
         lines = [f"• {cid}" for cid in wl]
         return f"Белый список ({len(wl)} чатов):\n" + "\n".join(lines)
 
-    # "мониторь <ID>" — добавить чат
-    m = re.match(r"(?:монитор|мониторь|добавь монитор)\s+(\d+)", tl)
+    # "мониторь <ID>" — добавить чат (поддерживает отрицательные ID групп/каналов, например -100...)
+    m = re.match(r"(?:монитор|мониторь|добавь монитор)\s+(-?\d+)", tl)
     if m:
         cid = m.group(1)
         if add_to_whitelist(cid):
@@ -112,7 +112,7 @@ def handle_whitelist_command(text: str) -> str | None:
         return f"Чат {cid} уже в белом списке."
 
     # "убери монитор <ID>" — удалить чат
-    m = re.match(r"убери монитор\s+(\d+)", tl)
+    m = re.match(r"убери монитор\s+(-?\d+)", tl)
     if m:
         cid = m.group(1)
         if remove_from_whitelist(cid):
@@ -129,6 +129,7 @@ class TGMonitor:
         self._client = None
         self._running = False
         self._callback = None
+        self._me_id = None
 
     def set_callback(self, cb):
         self._callback = cb
@@ -153,6 +154,7 @@ class TGMonitor:
                 return
 
             me = await self._client.get_me()
+            self._me_id = getattr(me, "id", None)
             log.info(f"[tg_monitor] Авторизован как: {me.first_name} (ID: {me.id})")
 
             self._running = True
@@ -192,9 +194,11 @@ class TGMonitor:
                     await event.reply(reply)
                 return
 
-            # Пропускаем свои сообщения
-            me = await self._client.get_me()
-            if event.sender_id == me.id:
+            # Пропускаем свои сообщения (кэшированный me_id без RPC на каждом сообщении)
+            if self._me_id is None and self._client is not None:
+                me = await self._client.get_me()
+                self._me_id = getattr(me, "id", None)
+            if self._me_id is not None and event.sender_id == self._me_id:
                 return
 
             # Инфо о чате

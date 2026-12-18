@@ -94,8 +94,11 @@ async def fetch_direct(client: httpx.AsyncClient | None = None) -> Fetched | Blo
         if not js_p:
             return res
 
-        code = int(js_p.split(",")[0])
-        jhash = _get_jhash(code)
+        try:
+            code = int(js_p.split(",")[0])
+        except ValueError:
+            return FetchError("bad_js_cookie")
+        jhash = await asyncio.to_thread(_get_jhash, code)
         await asyncio.sleep(1.2)
 
         cookie_hdr = f"__js_p_={js_p}; __jhash_={jhash}; __jua_={_encode_ua(USER_AGENT)}"

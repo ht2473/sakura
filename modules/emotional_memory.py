@@ -29,25 +29,28 @@ log = logging.getLogger("sakura.emotional_memory")
 # ── Таблицы ──────────────────────────────────────────────────────────
 
 def _ensure_tables():
-    from memory.db import _conn
-    conn = _conn()
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS topic_reactions (
-            topic       TEXT    PRIMARY KEY,
-            count       INTEGER NOT NULL DEFAULT 1,
-            last_seen   TEXT    NOT NULL DEFAULT (datetime('now')),
-            reaction    TEXT    NOT NULL DEFAULT 'neutral',
-            fatigue     REAL    NOT NULL DEFAULT 0.0
-        );
-        CREATE TABLE IF NOT EXISTS joke_debt (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            joke        TEXT    NOT NULL,
-            about       TEXT    NOT NULL DEFAULT 'sakura',
-            created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
-            revenged    INTEGER NOT NULL DEFAULT 0
-        );
-    """)
-    conn.commit()
+    from memory.db import run_schema_once
+
+    def _init(conn):
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS topic_reactions (
+                topic       TEXT    PRIMARY KEY,
+                count       INTEGER NOT NULL DEFAULT 1,
+                last_seen   TEXT    NOT NULL DEFAULT (datetime('now')),
+                reaction    TEXT    NOT NULL DEFAULT 'neutral',
+                fatigue     REAL    NOT NULL DEFAULT 0.0
+            );
+            CREATE TABLE IF NOT EXISTS joke_debt (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                joke        TEXT    NOT NULL,
+                about       TEXT    NOT NULL DEFAULT 'sakura',
+                created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+                revenged    INTEGER NOT NULL DEFAULT 0
+            );
+        """)
+        conn.commit()
+
+    run_schema_once("emotional_memory", _init)
 
 
 # ── №7: Эмоциональные триггеры ───────────────────────────────────────
