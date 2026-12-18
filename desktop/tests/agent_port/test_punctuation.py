@@ -6,7 +6,7 @@ import pytest
 
 AGENT_ROOT = Path(__file__).resolve().parents[2]
 if str(AGENT_ROOT) not in sys.path:
-    sys.path.insert(0, str(AGENT_ROOT))
+    sys.path.append(str(AGENT_ROOT))
 
 from desktop.core import hearing  # noqa: E402
 

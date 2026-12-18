@@ -156,11 +156,19 @@ class SakuraWakeModule : Module() {
     }
 
     AsyncFunction("sendWatchTelemetry") { json: String ->
-      SakuraWatchBridge.sendTelemetry(ctx, json)
+      SakuraWatchBridge.sendJsTelemetry(ctx, json)
     }
 
     AsyncFunction("sendWatchReply") { text: String ->
       SakuraWatchBridge.sendReply(text)
+    }
+
+    AsyncFunction("sendWatchAlert") { text: String ->
+      SakuraWatchBridge.sendReply(text, "alert")
+    }
+
+    AsyncFunction("sendWatchListening") { reqId: String ->
+      SakuraLinkServer.sendAck(reqId, "listening")
     }
 
     AsyncFunction("sendWatchError") { reqId: String?, message: String ->
@@ -169,7 +177,6 @@ class SakuraWakeModule : Module() {
 
     Function("ackWatchRequest") { reqId: String ->
       SakuraWatchBridge.ackFromJs(reqId)
-      true
     }
 
     Function("syncTransportConfig") { config: Map<String, Any?> ->

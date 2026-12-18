@@ -414,7 +414,16 @@ def _scan_desktop() -> dict:
     return apps
 
 
+from threading import Lock
+_scan_lock = Lock()
+
+
 def scan_apps(force: bool = False) -> dict:
+    with _scan_lock:
+        return _scan_apps_locked(force)
+
+
+def _scan_apps_locked(force: bool) -> dict:
     """Собирает все источники. Более «играбельные» переопределяют общие, ручные — поверх всех.
     При force=False сначала пытается загрузить свежий кэш с диска (TTL ~6 часов).
     """
@@ -540,21 +549,19 @@ def open_app(name: str) -> str:
     Честный отказ вместо fallback'a в ОС для неизвестных имён приложений.
     """
     name = name.strip()
-    low = name.lower()
-    if any(k in low for k in ("яндекс музыка", "яндекс.музыка", "yandex music", "yandex_music", "музыка", "музыку", "яндекс")):
-        from desktop.core.app_launch import AppLauncher
-        from desktop.core import yamusic_app as _ym
+    if not name:
+        return "не указано приложение"
+    from desktop.core.app_launch import AppLauncher, app_key
+    if app_key(name) == "yandex_music":
+        from desktop.core import yamusic_app as ym
         launcher = AppLauncher()
-        st = launcher.state("yandex_music")
-        if not st.get("running"):
-            res = launcher.launch("yandex_music")
-            time.sleep(1.0)
-            _ym.open_wave()
-            return "запустила Яндекс.Музыку и включила «Мою волну»"
-        else:
-            if not _ym.play_pause():
-                _ym.open_wave()
-            return "включила Яндекс.Музыку"
+        if not launcher.state("yandex_music").get("running"):
+            result = launcher.launch("yandex_music")
+            if not result.get("ok"):
+                return "не удалось открыть Яндекс.Музыку"
+            return result["detail"]
+        hwnd = ym._find_yamusic_hwnd()
+        return "открыла Яндекс.Музыку" if hwnd and _activate_hwnd(hwnd) else "не удалось показать окно Яндекс.Музыки"
 
     if _is_target(name):
         return f"открыл {name}" if _launch(name) else f"app_not_found:{name}"
@@ -814,7 +821,7 @@ def execute_command(action: str) -> dict:
     if verb == "open_app":      return {"result": open_app(arg)}
     if verb == "switch_to_app":
         r = switch_to_app(arg)
-        return {"result": r.get("detail", "")}
+        return {**r, "result": r.get("detail", "")}
     if verb == "rescan_apps":
         scan_apps(force=True)
         return {"result": "пересканировала приложения"}
@@ -903,6 +910,10 @@ def execute_command(action: str) -> dict:
             music_volume_up,
             music_wave,
         )
+        if arg in ("pause", "play"):
+            from desktop.core import yamusic_app
+            ok = yamusic_app.pause() if arg == "pause" else yamusic_app.play()
+            return {"ok": ok, "result": arg if ok else "нет активного плеера"}
         if arg == "play_pause":    return {"result": music_play_pause()}
         if arg == "next":          return {"result": music_next()}
         if arg == "prev":          return {"result": music_prev()}

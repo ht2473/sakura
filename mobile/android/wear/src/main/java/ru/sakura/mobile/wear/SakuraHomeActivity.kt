@@ -55,6 +55,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   private var coreState: CoreState = CoreState.IDLE
   private var micRouteMode: MicRouteMode = MicRouteMode.AUTO
+  private var remoteWakeId: String? = null
   private var activeMicTarget: String? = null
   private var replyText: String = ""
   private var isSystemAmbient = false
@@ -93,7 +94,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   private val pinchReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      if (intent.action == SakuraLinkClient.ACTION_DOUBLE_PINCH) {
+      if (isForegroundActive && intent.action == SakuraLinkClient.ACTION_DOUBLE_PINCH) {
         handlePinchOrTap("imu_pinch")
       }
     }
@@ -156,7 +157,11 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
-        handleBottomButtonPress()
+        if (coreState == CoreState.IDLE && replyText.isBlank()) {
+          moveTaskToBack(true)
+        } else {
+          handleBottomButtonPress()
+        }
       }
     })
 
@@ -164,7 +169,6 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     requestMissingPermissions()
 
     SakuraLinkService.start(applicationContext)
-    SakuraPinchSensorService.sync(applicationContext)
 
     lifecycleScope.launch {
       while (isActive) {
@@ -179,9 +183,6 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     resetInactivityTimer()
     renderState()
 
-    if (intent?.getBooleanExtra(EXTRA_PINCH_WAKE, false) == true) {
-      handlePinchOrTap("intent_pinch")
-    }
   }
 
   private fun buildUiHierarchy() {
@@ -203,7 +204,13 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       isFocusableInTouchMode = true
       isClickable = true
       defaultFocusHighlightEnabled = false
-      contentDescription = "Sakura Orb"
+      contentDescription = "Сакура. Удерживайте для жестов, телефона и приложений"
+      setOnLongClickListener {
+        if (coreState == CoreState.IDLE || coreState == CoreState.WAITING) {
+          startActivity(Intent(this@SakuraHomeActivity, PinchSettingsActivity::class.java))
+        }
+        true
+      }
       setOnClickListener {
         handlePinchOrTap("orb_click")
       }
@@ -251,9 +258,6 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     setIntent(intent)
     wakeFromSoftAod()
     ensureOrbFocus("onNewIntent")
-    if (intent.getBooleanExtra(EXTRA_PINCH_WAKE, false)) {
-      handlePinchOrTap("new_intent_pinch")
-    }
   }
 
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -304,7 +308,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     }
 
     // 3. Second pinch during speaking / reply card -> barge-in (stop TTS on phone) & return to IDLE
-    if (coreState == CoreState.SPEAKING || (coreState != CoreState.ALERT && replyText.isNotBlank())) {
+    if (coreState == CoreState.SPEAKING || replyText.isNotBlank()) {
       SakuraGestureDispatcher.vibrateShort(this, 25L)
       val wasSpeaking = coreState == CoreState.SPEAKING
       turnSeq++
@@ -320,7 +324,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       return
     }
 
-    // 4. Idle / Waiting / Alert -> 0ms transition to LISTENING & route mic by Smart Presence
+    // Remote capture has two phases: the phone receives the request, then the selected device confirms.
     SakuraGestureDispatcher.vibrateShort(this, 35L)
     val myTurn = ++turnSeq
     val telemetry = SakuraLinkClient.latestTelemetry
@@ -334,8 +338,9 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     listeningTimeoutJob?.cancel()
     replyDismissJob?.cancel()
     replyText = ""
+    val routeMode = micRouteMode
     activeMicTarget = effectiveMic
-    setCoreState(CoreState.LISTENING)
+    setCoreState(if (effectiveMic == "watch") CoreState.LISTENING else CoreState.THINKING)
 
     when (effectiveMic) {
       "pc", "phone" -> {
@@ -345,20 +350,16 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
           preferredReplyDevice = effectiveMic
         )
         val reqId = SakuraLinkClient.nextRequestId("pinch")
+        remoteWakeId = reqId
         lifecycleScope.launch {
           val acked = withContext(Dispatchers.IO) {
-            SakuraLinkClient.sendPinchWakeWithAck("watch_pinch", effectiveMic, env, reqId, 3_500L)
+            SakuraLinkClient.sendPinchWakeWithAck("watch_pinch", effectiveMic, routeMode, env, reqId, 3_500L)
           }
           if (turnSeq != myTurn) return@launch
           if (!acked) {
-            Log.w(TAG, "No ACK from A34 for $effectiveMic mic; falling back to local Watch mic")
-            if (coreState == CoreState.LISTENING) {
-              activeMicTarget = "watch"
-              renderState()
-              startLocalWatchMic()
-            }
-          } else if (coreState == CoreState.LISTENING) {
-            scheduleListeningSafetyTimeout(14_000L, "VPS не ответил")
+            if (remoteWakeId == reqId && coreState == CoreState.THINKING) showErrorFeedback("Нет подтверждения от телефона")
+          } else if (remoteWakeId == reqId && coreState == CoreState.THINKING) {
+            scheduleListeningSafetyTimeout(8_000L, "Нет подтверждения микрофона")
           }
         }
       }
@@ -412,7 +413,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       }
       if (turnSeq != myTurn) return@launch
       if (!acked) {
-        showErrorFeedback("Нет связи с телефоном")
+        if (coreState != CoreState.ALERT) showErrorFeedback("Нет связи с телефоном")
       } else {
         Log.i(TAG, "Watch UserContextEnvelope ACKed by A34 (audio ${b64.length} chars, req=$reqId)")
         scheduleListeningSafetyTimeout(20_000L, "VPS не ответил")
@@ -487,7 +488,8 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   private fun setCoreState(next: CoreState) {
     coreState = next
-    if (next != CoreState.LISTENING) {
+    if (next != CoreState.LISTENING && next != CoreState.THINKING) {
+      remoteWakeId = null
       activeMicTarget = null
     }
     if (next != CoreState.IDLE && next != CoreState.WAITING) {
@@ -563,6 +565,13 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   private fun renderState() {
     val ambientNow = isSystemAmbient || isSoftAod
+    val visible = isForegroundActive && !ambientNow && replyText.isBlank() &&
+      !SakuraPinchSensorService.configuring
+    SakuraLinkClient.cards.take(SystemClock.elapsedRealtime(), visible, coreState)?.let {
+      coreState = CoreState.ALERT
+      replyText = it
+      scheduleReplyDismiss(10_000L)
+    }
     val visualState = if (ambientNow) CoreState.AOD else coreState
     glView.renderer.setCoreState(visualState)
     hudOverlay.render(
@@ -582,7 +591,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   override fun onTelemetryUpdated(telemetry: ClanTelemetry, remoteState: String?) {
     runOnUiThread {
-      if (coreState !in setOf(CoreState.LISTENING, CoreState.THINKING, CoreState.SPEAKING) && !remoteState.isNullOrBlank()) {
+      if (replyText.isBlank() && coreState !in setOf(CoreState.LISTENING, CoreState.THINKING, CoreState.SPEAKING) && !remoteState.isNullOrBlank()) {
         val mapped = when (remoteState.lowercase(Locale.ROOT)) {
           "listening" -> CoreState.LISTENING
           "thinking" -> CoreState.THINKING
@@ -601,9 +610,15 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   override fun onReplyReceived(text: String, state: String?) {
     runOnUiThread {
+      if (state == "alert") {
+        renderState()
+        return@runOnUiThread
+      }
       listeningTimeoutJob?.cancel()
       wakeFromSoftAod()
       replyText = text
+      remoteWakeId = null
+      activeMicTarget = null
       coreState = CoreState.SPEAKING
       renderState()
       scheduleReplyDismiss(10_000L)
@@ -616,8 +631,18 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     }
   }
 
+  override fun onAckReceived(reqId: String?, status: String) {
+    if (status != "listening" || reqId == null) return
+    runOnUiThread {
+      if (remoteWakeId != reqId || coreState != CoreState.THINKING) return@runOnUiThread
+      setCoreState(CoreState.LISTENING)
+      scheduleListeningSafetyTimeout(14_000L, "VPS не ответил")
+    }
+  }
+
   override fun onErrorReceived(reqId: String?, message: String) {
     runOnUiThread {
+      if (reqId?.startsWith("pinch_") == true && reqId != remoteWakeId) return@runOnUiThread
       showErrorFeedback(message)
     }
   }
@@ -732,6 +757,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       needed.add(Manifest.permission.BLUETOOTH_CONNECT)
       needed.add(Manifest.permission.BLUETOOTH_SCAN)
     }
+    if (android.os.Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
     val missing = needed.filter {
       ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
     }
@@ -755,6 +781,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
   override fun onResume() {
     super.onResume()
     isForegroundActive = true
+    if (!SakuraPinchSensorService.configuring) SakuraPinchSensorService.sync(applicationContext)
     glView.onResume()
     glView.renderer.resetFrameClock()
     if (!isSystemAmbient) {
@@ -800,7 +827,6 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     private const val TAG = "SakuraOS"
     private const val REQ_PERMS = 2001
     private const val INACTIVITY_AOD_MS = 12_000L
-    const val EXTRA_PINCH_WAKE = "extra_pinch_wake"
 
     @Volatile
     var isForegroundActive: Boolean = false

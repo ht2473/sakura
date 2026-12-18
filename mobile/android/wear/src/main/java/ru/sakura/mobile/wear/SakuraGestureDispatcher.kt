@@ -1,5 +1,9 @@
 package ru.sakura.mobile.wear
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -16,6 +20,7 @@ import java.util.Locale
  * Shared haptic & UserContextEnvelope / RFCOMM dispatcher for SakuraOS Watch.
  */
 object SakuraGestureDispatcher {
+  const val ONLY_IN_APP = "pinch_foreground_only"
   private val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
 
   fun vibrateShort(context: Context, durationMs: Long = 35L) {
@@ -82,11 +87,13 @@ object SakuraGestureDispatcher {
   }
 
   fun dispatchImuDoublePinch(context: Context) {
-    vibrateShort(context, 35L)
-    val broadcast = Intent(SakuraLinkClient.ACTION_DOUBLE_PINCH).setPackage(context.packageName)
-    context.sendBroadcast(broadcast)
-
-    if (!SakuraHomeActivity.isForegroundActive) {
+    if (SakuraPinchSensorService.configuring || !SakuraLinkClient.latestTelemetry.watchGestureEnabled) return
+    if (SakuraHomeActivity.isForegroundActive) {
+      context.sendBroadcast(Intent(SakuraLinkClient.ACTION_DOUBLE_PINCH).setPackage(context.packageName))
+    } else {
+      if (context.getSharedPreferences(SakuraLinkClient.PREFS_NAME, Context.MODE_PRIVATE)
+          .getBoolean(ONLY_IN_APP, false)) return
+      vibrateShort(context, 35L)
       val appCtx = context.applicationContext
       val t = SakuraLinkClient.latestTelemetry
       val routeMode = MicRouteMode.fromPref(
@@ -97,18 +104,9 @@ object SakuraGestureDispatcher {
       if (mic == "pc" || mic == "phone") {
         val env = buildUserContextEnvelope(t, "pinch_gesture", preferredReplyDevice = mic)
         Thread({
-          if (SakuraLinkClient.sendPinchWake("watch_pinch_bg", mic, env)) {
-            Log.i("SakuraWatch", "Background IMU pinch routed directly to $mic via SakuraLink")
-          } else {
-            val wake = Intent(appCtx, SakuraHomeActivity::class.java).apply {
-              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-              putExtra(SakuraHomeActivity.EXTRA_PINCH_WAKE, true)
-            }
-            try {
-              appCtx.startActivity(wake)
-            } catch (e: Exception) {
-              Log.w("SakuraWatch", "Failed to launch home activity fallback: ${e.message}")
-            }
+          if (!SakuraLinkClient.sendPinchWakeWithAck("watch_pinch_bg", mic, routeMode, env)) {
+            // A missing receipt is ambiguous. Never open a second microphone.
+            vibrateError(appCtx)
           }
         }, "SakuraBgPinchDispatch").apply {
           isDaemon = true
@@ -116,14 +114,25 @@ object SakuraGestureDispatcher {
         }
         return
       }
-      val wake = Intent(appCtx, SakuraHomeActivity::class.java).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        putExtra(SakuraHomeActivity.EXTRA_PINCH_WAKE, true)
-      }
+      // Never replace another app or start the watch microphone from the background.
       try {
-        appCtx.startActivity(wake)
+        val manager = appCtx.getSystemService(NotificationManager::class.java) ?: return
+        if (!manager.areNotificationsEnabled()) {
+          vibrateError(appCtx)
+          return
+        }
+        val channel = "sakura_pinch"
+        manager.createNotificationChannel(NotificationChannel(channel, "Жест Сакуры", NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(appCtx, 314, Intent(appCtx, SakuraHomeActivity::class.java),
+          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        manager.notify(7314, Notification.Builder(appCtx, channel)
+          .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+          .setContentTitle("Сакура")
+          .setContentText("Откройте и коснитесь сферы для записи")
+          .setContentIntent(open).setAutoCancel(true).setTimeoutAfter(15_000L).build())
       } catch (e: Exception) {
-        Log.w("SakuraWatch", "Failed to launch home activity: ${e.message}")
+        Log.w("SakuraWatch", "Gesture notification unavailable", e)
+        vibrateError(appCtx)
       }
     }
   }

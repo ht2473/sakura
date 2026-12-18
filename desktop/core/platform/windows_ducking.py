@@ -14,7 +14,6 @@ import atexit
 import logging
 import os
 import threading
-import time
 from typing import Dict, Optional, Tuple
 
 log = logging.getLogger("sakura.ducking")
@@ -39,8 +38,8 @@ class WindowsAudioDucker:
     def __init__(self):
         self._enabled = os.name == "nt"
         self._lock = threading.Lock()
-        self._orig_volumes: Dict[int, float] = {}  # pid -> исходная громкость (0.0..1.0)
-        self._current_factors: Dict[int, float] = {}  # pid -> текущий множитель
+        self._orig_volumes: Dict[tuple, float] = {}  # (pid, session) -> исходная громкость (0.0..1.0)
+        self._current_factors: Dict[tuple, float] = {}  # (pid, session) -> текущий множитель
         self._target_ducked = False
         self._worker_thread: Optional[threading.Thread] = None
         self._wake_event = threading.Event()
@@ -84,8 +83,8 @@ class WindowsAudioDucker:
                 from pycaw.pycaw import AudioUtilities
                 sessions = AudioUtilities.GetAllSessions()
                 for s in sessions:
-                    pid = s.ProcessId
-                    if pid and pid in self._orig_volumes and s.SimpleAudioVolume:
+                    pid = self._session_key(s)
+                    if pid in self._orig_volumes and s.SimpleAudioVolume:
                         try:
                             s.SimpleAudioVolume.SetMasterVolume(self._orig_volumes[pid], None)
                         except Exception:
@@ -138,23 +137,32 @@ class WindowsAudioDucker:
 
     def _ramp_loop(self):
         """Фоновый цикл плавного изменения громкости (атака / возврат)."""
-        import comtypes
         try:
+            import comtypes
+            import pycaw.pycaw  # verify the optional backend before entering the loop
             comtypes.CoInitialize()
-        except Exception:
-            pass
+        except Exception as exc:
+            self._enabled = False
+            log.warning("Windows audio ducking unavailable: %s", type(exc).__name__)
+            return
+        try:
+            while not self._stop_event.is_set():
+                self._wake_event.wait(timeout=0.25)
+                self._wake_event.clear()
+                with self._lock:
+                    target = self._target_ducked
+                    if not target and not self._orig_volumes:
+                        continue
+                try:
+                    self._process_ramp(target)
+                except Exception as exc:
+                    log.debug("Audio session update failed: %s", type(exc).__name__)
+        finally:
+            comtypes.CoUninitialize()
 
-        while not self._stop_event.is_set():
-            self._wake_event.wait(timeout=0.25)
-            self._wake_event.clear()
-
-            with self._lock:
-                target_duck = self._target_ducked
-
-            try:
-                self._process_ramp(target_duck)
-            except Exception as e:
-                log.debug(f"[ducking] Ошибка в цикле приглушения: {e}")
+    @staticmethod
+    def _session_key(session):
+        return session.ProcessId, getattr(session, "InstanceIdentifier", None)
 
     def _process_ramp(self, target_duck: bool):
         from desktop.core import config
@@ -178,72 +186,56 @@ class WindowsAudioDucker:
                 except Exception:
                     proc_names[pid] = ""
 
-        # Собираем целевые множители для сессий
-        target_factors: Dict[int, float] = {}
-        target_sessions = []
-
-        for s in sessions:
-            pid = s.ProcessId
-            if not pid or not s.SimpleAudioVolume:
-                continue
-            pname = proc_names.get(pid, "")
-            cls = self._classify_session(pid, pname, fg_pid, fg_pname, exclude_set)
-            if cls is not None:
-                category, factor = cls
-                target_factors[pid] = factor if target_duck else 1.0
-                target_sessions.append((pid, pname, s.SimpleAudioVolume, category))
-
-        if not target_sessions and not self._orig_volumes:
+        # Keep each session separate even when a player owns multiple streams.
+        # Release follows the original session, including after a focus change.
+        ramps = []
+        active = set()
+        with self._lock:
+            if self._target_ducked != target_duck:
+                return
+            for session in sessions:
+                pid = session.ProcessId
+                if not pid or not session.SimpleAudioVolume:
+                    continue
+                key = self._session_key(session)
+                active.add(key)
+                category = self._classify_session(pid, proc_names.get(pid, ""), fg_pid, fg_pname, exclude_set)
+                end = category[1] if target_duck and category else 1.0
+                volume = session.SimpleAudioVolume
+                if key not in self._orig_volumes:
+                    if end == 1.0:
+                        continue
+                    try:
+                        self._orig_volumes[key] = volume.GetMasterVolume()
+                    except Exception:
+                        continue
+                start = self._current_factors.get(key, 1.0)
+                if start != end:
+                    ramps.append((key, volume, start, end))
+            for key in self._orig_volumes.keys() - active:
+                self._orig_volumes.pop(key, None)
+                self._current_factors.pop(key, None)
+        if not ramps:
             return
 
-        with self._lock:
-            # Сохраняем исходную громкость новых сессий ДО приглушения
-            for pid, pname, sav, cat in target_sessions:
-                if pid not in self._orig_volumes:
-                    try:
-                        cur_v = sav.GetMasterVolume()
-                        self._orig_volumes[pid] = cur_v
-                        self._current_factors[pid] = 1.0
-                    except Exception:
-                        pass
-
-        # Параметры рампы
-        attack_ms = getattr(config, "DUCK_ATTACK_MS", 120)
-        release_ms = getattr(config, "DUCK_RELEASE_MS", 450)
-        total_time_ms = attack_ms if target_duck else release_ms
-        steps = max(3, total_time_ms // 30)
-        step_dt = (total_time_ms / steps) / 1000.0
-
+        duration = getattr(config, "DUCK_ATTACK_MS", 120) if target_duck else getattr(config, "DUCK_RELEASE_MS", 450)
+        steps = max(3, int(duration // 30))
         for step in range(1, steps + 1):
-            alpha = step / float(steps)
             with self._lock:
                 if self._target_ducked != target_duck:
-                    # Состояние изменилось посреди рампы — прерываемся и перенацеливаемся
-                    break
-
-                for pid, pname, sav, cat in target_sessions:
-                    if pid not in self._orig_volumes:
+                    return
+                for key, volume, start, end in ramps:
+                    if key not in self._orig_volumes:
                         continue
-                    orig_v = self._orig_volumes[pid]
-                    start_f = self._current_factors.get(pid, 1.0)
-                    end_f = target_factors.get(pid, 1.0)
-                    cur_f = start_f + (end_f - start_f) * alpha
-                    self._current_factors[pid] = cur_f
-                    new_vol = max(0.0, min(1.0, orig_v * cur_f))
+                    factor = end if step == steps else start + (end - start) * step / steps
                     try:
-                        sav.SetMasterVolume(new_vol, None)
+                        volume.SetMasterVolume(max(0.0, min(1.0, self._orig_volumes[key] * factor)), None)
                     except Exception:
-                        pass
-            time.sleep(step_dt)
-
-        with self._lock:
-            if not target_duck and self._target_ducked == target_duck:
-                # Полный возврат к 100% завершён — гарантированно восстанавливаем orig_vol и очищаем
-                for pid, pname, sav, cat in target_sessions:
-                    if pid in self._orig_volumes:
-                        try:
-                            sav.SetMasterVolume(self._orig_volumes[pid], None)
-                        except Exception:
-                            pass
-                self._orig_volumes.clear()
-                self._current_factors.clear()
+                        continue
+                    if step == steps and end == 1.0:
+                        self._orig_volumes.pop(key)
+                        self._current_factors.pop(key, None)
+                    else:
+                        self._current_factors[key] = factor
+            if step < steps and self._wake_event.wait(duration / steps / 1000):
+                return

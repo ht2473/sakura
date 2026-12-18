@@ -189,6 +189,7 @@ async def _build_system(
     blocks_out: list[str] | None = None,
     profile: str = "full",
     channel: str | None = None,
+    situation=None,
 ) -> str:
     """Строит системный промпт. Кэшируется для повторных вызовов без query.
 
@@ -204,18 +205,22 @@ async def _build_system(
     import time as _t
 
     from modules.state import prompt_track
-    _current_track = prompt_track()
-    from modules.state_arbiter import get_current_emotion
-
-    # Кэшируем только типичный случай (Telegram, без calendar, без query)
-    _track_sig = f"{(_current_track or {}).get('title', '')}|{(_current_track or {}).get('status', '')}"
-    _emotion_sig = get_current_emotion()
-    _hour_sig = __import__('datetime').datetime.now().hour
+    _current_track = None if situation else prompt_track()
+    if situation:
+        active_window = situation.window or None
     persona_mode = _persona_mode(channel)
-    from sakura_core import persona as _persona
-    _raw_key = f"{persona_mode}:{_persona.version()}:{profile}:{include_calendar}:{_window_category(active_window)}:{bool(query)}:{tuple(sorted(_get_online_devices()))}:{_track_sig}:{_emotion_sig}:{_hour_sig}"
-    cache_key = hashlib.md5(_raw_key.encode("utf-8")).hexdigest()
-    if not query:
+    if not query and not situation:
+        # Only the reusable path needs a cache key and a device-file lookup.
+        from memory.db import memory_revision
+        from modules.state_arbiter import get_current_emotion
+        from sakura_core import persona as _persona
+        signature = (
+            persona_mode, _persona.version(), profile, include_calendar, _window_category(active_window),
+            tuple(sorted(_get_online_devices())), (_current_track or {}).get("title"),
+            (_current_track or {}).get("status"), get_current_emotion(),
+            __import__('datetime').datetime.now().hour, memory_revision(),
+        )
+        cache_key = hashlib.md5(repr(signature).encode("utf-8")).hexdigest()
         with _build_system_lock:
             entry = _build_system_cache.get(cache_key)
             if entry and _t.monotonic() < entry[1]:
@@ -224,6 +229,8 @@ async def _build_system(
     _bs_t0 = _t.monotonic()
     context_query = query or ""
     rag_query = context_query if should_run_semantic_rag(context_query) else ""
+    if rag_query and situation and situation.anchor and situation.anchor.casefold() not in context_query.casefold():
+        rag_query = f"{situation.anchor} {context_query}"
     # Классификация пути — на входе: embed, посчитанный этой сборкой,
     # попадает в кэш и исказил бы тип пути после сборки.
     _kind, _budget = _path_budget(context_query)
@@ -281,9 +288,13 @@ async def _build_system(
 
     def _ctx_block():
         from modules.context import build_context_block
+        if situation:
+            return build_context_block(active_window, live_snapshot=True)
         return build_context_block(active_window)
 
     def _devices():
+        if situation:
+            return situation.block()
         from modules.device_manager import get_device_context
         return get_device_context()
 
@@ -293,7 +304,7 @@ async def _build_system(
         from memory.db import get_memory_context as db_get_memory_context
         from modules.memory_honesty import enrich_memory_context
         raw_mem = db_get_memory_context(rag_query)
-        return enrich_memory_context(raw_mem, context_query) if raw_mem else ""
+        return enrich_memory_context(raw_mem, rag_query) if raw_mem else ""
 
     def _graph():
         from modules.graph import get_graph_context
@@ -307,14 +318,20 @@ async def _build_system(
         return get_threads_context()
 
     def _focus():
+        if situation:
+            return ""  # already captured for this exact device and window
         from modules.context import get_focus_context
         return get_focus_context()
 
     def _screen():
+        if situation:
+            return situation.screen
         from modules.context import get_screen_context
         return get_screen_context()
 
     def _timeline():
+        if situation and situation.events:
+            return ""  # already included with the turn's evidence
         from modules.timeline import get_timeline_context
         return get_timeline_context(days=2, limit=5)
 
@@ -583,7 +600,7 @@ async def _build_system(
             f"{k}={v}" for k, v in sorted(sizes.items(), key=lambda kv: -kv[1])))
     _build_system_warm = True
 
-    if not query:
+    if not query and not situation:
         with _build_system_lock:
             _build_system_cache[cache_key] = (result, _t.monotonic() + _BUILD_SYSTEM_TTL)
             # Очищаем старые ключи

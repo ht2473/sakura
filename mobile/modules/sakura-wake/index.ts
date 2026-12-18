@@ -73,6 +73,7 @@ export interface NativeTransportConfigPayload {
   notificationsEnabled?: boolean;
   watchGestureEnabled?: boolean;
   micRoutingMode?: string;
+  telemetryEnabled?: boolean;
 }
 
 export interface NativeMediaStatePayload {
@@ -95,6 +96,8 @@ interface SakuraWakeNative {
   stop(): Promise<boolean>;
   sendWatchTelemetry(json: string): Promise<boolean>;
   sendWatchReply(text: string): Promise<boolean>;
+  sendWatchAlert?(text: string): Promise<boolean>;
+  sendWatchListening?(reqId: string): Promise<boolean>;
   sendWatchError(reqId: string | null, message: string): Promise<boolean>;
   ackWatchRequest(reqId: string): boolean;
   syncTransportConfig(config: NativeTransportConfigPayload): boolean;
@@ -215,6 +218,15 @@ export async function sendWatchTelemetry(payload: Record<string, unknown>): Prom
 export async function sendWatchReply(text: string): Promise<boolean> {
   if (!nativeWake) return false;
   return nativeWake.sendWatchReply(text);
+}
+
+export async function sendWatchAlert(text: string): Promise<boolean> {
+  if (!nativeWake?.sendWatchAlert || !text.trim()) return false;
+  return nativeWake.sendWatchAlert(text.trim().slice(0, 600));
+}
+
+export async function sendWatchListening(reqId: string): Promise<boolean> {
+  return nativeWake?.sendWatchListening?.(reqId) ?? false;
 }
 
 export async function sendWatchError(reqId: string | null, message: string): Promise<boolean> {

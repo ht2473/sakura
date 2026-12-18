@@ -16,6 +16,14 @@ interface DevicesState {
   updateDevice: (device: Device) => void;
 }
 
+// Only the latest list from the current socket may replace live device presence.
+let revision = 0;
+const duringFetch = new Map<string, Device>();
+const withLocalWatch = (devices: Device[], previous: Device[]) => {
+  const watch = previous.find(device => device.id === 'watch');
+  return watch ? [...devices.filter(device => device.id !== 'watch'), watch] : devices;
+};
+
 export const useDevicesStore = create<DevicesState>((set, get) => ({
   devices: [],
   isLoading: false,
@@ -25,20 +33,30 @@ export const useDevicesStore = create<DevicesState>((set, get) => ({
     if (get().bound) return;
 
     sakuraClient.on<any>('device_update', (payload) => {
-      if (payload?.device) {
+      if (payload?.device && sakuraClient.getStatus() === 'connected') {
+        if (get().isLoading) duringFetch.set(payload.device.id, payload.device);
         get().updateDevice(payload.device);
       }
     });
 
     sakuraClient.on<any>('devices', (payload) => {
-      if (Array.isArray(payload?.devices)) {
-        set({ devices: payload.devices });
+      if (Array.isArray(payload?.devices) && sakuraClient.getStatus() === 'connected') {
+        revision++;
+        duringFetch.clear();
+        set(state => ({ devices: withLocalWatch(payload.devices, state.devices), isLoading: false }));
       }
     });
 
+    let online = false;
     sakuraClient.onLinkState((state) => {
+      if (online === (state === 'connected')) return;
+      online = state === 'connected';
       if (state === 'connected') {
-        get().fetchDevices();
+        void get().fetchDevices();
+      } else {
+        revision++;
+        duringFetch.clear();
+        set(state => ({ devices: withLocalWatch([], state.devices), isLoading: false }));
       }
     });
 
@@ -46,12 +64,19 @@ export const useDevicesStore = create<DevicesState>((set, get) => ({
   },
 
   fetchDevices: async () => {
+    const seq = ++revision;
+    duringFetch.clear();
     set({ isLoading: true });
     try {
       const list = await sakuraClient.getDevices();
-      set({ devices: list, isLoading: false });
+      if (seq === revision && sakuraClient.getStatus() === 'connected') {
+        const merged = new Map(list.map(device => [device.id, device]));
+        for (const [id, device] of duringFetch) merged.set(id, { ...merged.get(id), ...device });
+        duringFetch.clear();
+        set(state => ({ devices: withLocalWatch([...merged.values()], state.devices), isLoading: false }));
+      }
     } catch {
-      set({ isLoading: false });
+      if (seq === revision) set({ isLoading: false });
     }
   },
 

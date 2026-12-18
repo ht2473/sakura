@@ -87,7 +87,7 @@ export function AppWindowWidget({ item }: Partial<WidgetProps>) {
   const [loading, setLoading] = useState(false);
   const [browserUrl, setBrowserUrl] = useState<string | null>(null);
   const [inputUrl, setInputUrl] = useState("");
-  const webviewRef = useRef<any>(null);
+  const webviewRef = useRef<HTMLElement & { goBack?(): void; goForward?(): void; reload?(): void }>(null);
 
   const openBrowser = (url: string) => {
     setBrowserUrl(url);

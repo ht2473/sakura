@@ -5,7 +5,7 @@ from pathlib import Path
 
 AGENT_DIR = Path(__file__).resolve().parents[2]
 if str(AGENT_DIR) not in sys.path:
-    sys.path.insert(0, str(AGENT_DIR))
+    sys.path.append(str(AGENT_DIR))
 
 from desktop.core.commands import CommandRegistry, load_builtin_commands
 

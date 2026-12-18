@@ -154,6 +154,12 @@ async def graceful_shutdown(dispatcher, websocket_server, discord_bot) -> None:
     for task, result in zip(close_tasks, results):
         if isinstance(result, BaseException):
             log.error("[shutdown] %s failed: %s", task.get_name(), result)
+    # Give the last partial batch a chance to persist before closing clients.
+    from sakura_core.memory_tasks import flush_memory_batch
+    try:
+        await asyncio.wait_for(flush_memory_batch(), timeout=4.0)
+    except asyncio.TimeoutError:
+        log.warning("[shutdown] memory batch did not finish in time")
     log.info("[shutdown] cancelling spawned tasks")
     pending = await cancel_all(timeout=5.0)
     if pending:
@@ -330,7 +336,6 @@ async def main(*, lifecycle=None, stop_event=None):
     from modules.vps_monitor import start_monitor
     from modules.mem_cache import apply_all_patches
     from modules.tts_server import stream_tts_to_device, warmup_cache
-    from modules.relationship import check_milestone
     from modules.intimacy_mode import reset_reflection_flag
     from modules.reminders import set_callback as set_reminder_callback, check_loop as reminder_check_loop
     from modules.discord_bot import bot as discord_bot, start_bot as discord_start_bot
@@ -362,6 +367,8 @@ async def main(*, lifecycle=None, stop_event=None):
     from sakura_core.bridge import get_router
     get_router()  # Load handlers and validate reachability before starting services.
     validate_secret_on_startup()
+    from sakura_core import spending
+    await asyncio.to_thread(spending.configure)
     await asyncio.to_thread(ensure_ready)
     spawn(ensure_narrative(), name="ensure-narrative")
     spawn(init_japanese_vocab(), name="init-japanese-vocab")
@@ -370,16 +377,8 @@ async def main(*, lifecycle=None, stop_event=None):
     await start_monitor()
     apply_all_patches()
 
-    milestone = await asyncio.to_thread(check_milestone)
-    if milestone:
-        async def _send_milestone():
-            await asyncio.sleep(30)
-            reply = await ask_gemini(milestone["prompt"], save_history=False)
-            if reply:
-                await send_to_master(reply)
-        spawn(_send_milestone(), name="send-milestone")
-
     tts_server.start()
+    spawn(get_router().warmup_topics(), name="warmup-topics")
     spawn(warmup_cache(), name="warmup-tts-cache")
 
     set_reminder_callback(await make_reminder_cb(_get_active_ws, stream_tts_to_device, send_to_master, get_current_emotion))

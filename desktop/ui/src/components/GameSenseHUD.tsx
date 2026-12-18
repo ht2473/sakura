@@ -18,12 +18,13 @@ export function GameSenseHUD() {
     let alertTimer: ReturnType<typeof setTimeout> | null = null;
     let clipTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const unreg = client.onEvent((ev: any) => {
+    const unreg = client.onEvent((ev) => {
       if (ev.type === "gamesense_event") {
         const kind = ev.kind as GameSenseAlert["kind"];
-        const msg = ev.message || "Игровое событие";
-        setAlert({ kind, message: msg, strength: ev.strength });
+        const msg = typeof ev.message === "string" && ev.message || "Игровое событие";
+        setAlert({ kind, message: msg, strength: typeof ev.strength === "number" ? ev.strength : undefined });
 
+        setEffectClass("");
         if (kind === "hurt") {
           setEffectClass("shadow-[inset_0_0_100px_rgba(255,0,50,0.6)] border-red-500/50");
         } else if (kind === "flash") {
@@ -38,7 +39,7 @@ export function GameSenseHUD() {
           setEffectClass("");
         }, 3200);
       } else if (ev.type === "clip_saved") {
-        setClipPath(ev.path || "Видео сохранено");
+        setClipPath(typeof ev.path === "string" && ev.path || "Видео сохранено");
         if (clipTimer) clearTimeout(clipTimer);
         clipTimer = setTimeout(() => {
           setClipPath(null);

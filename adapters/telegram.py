@@ -200,7 +200,7 @@ def _register_commands():
     """Register all TG command handlers as thin wrappers."""
     from adapters.commands import (
         cmd_help_impl, cmd_health_impl, cmd_restart_impl, cmd_start_impl,
-        cmd_status_impl, cmd_memory_impl, cmd_tasks_impl, cmd_clear_impl,
+        cmd_status_impl, cmd_budget_impl, cmd_memory_impl, cmd_tasks_impl, cmd_clear_impl,
         cmd_clean_slate_impl, cmd_guests_impl, cmd_vip_impl, cmd_trusted_impl,
         cmd_users_impl, cmd_unvip_impl, cmd_block_impl,
         cmd_pair_impl, cmd_devices_impl, cmd_revoke_impl,
@@ -211,6 +211,7 @@ def _register_commands():
     dp.message(Command("health"))(_master_only(cmd_health_impl))
     dp.message(Command("restart"))(_master_only(cmd_restart_impl))
     dp.message(CommandStart())(_master_only(cmd_start_impl, ask_gemini=ask_gemini))
+    dp.message(Command("budget"))(_master_only(cmd_budget_impl))
     dp.message(Command("status"))(_master_only(cmd_status_impl))
     dp.message(Command("memory"))(_master_only(cmd_memory_impl))
     dp.message(Command("tasks"))(_master_only(cmd_tasks_impl))
@@ -554,6 +555,10 @@ async def handle_message(message: Message):
             request_chain=MODEL_CHAIN,
         )
 
+    from sakura_core.dialog_context import DialogTurn
+    _tg_forwarded = any(getattr(message, attr, None) for attr in (
+        "forward_date", "forward_from", "forward_from_chat", "forward_origin"))
+    dialog_turn = DialogTurn(private=_now_im_tg, forwarded=_tg_forwarded)
     if not _skip_v3_for_im:
         try:
             from sakura_core.bridge import v3_fast_path
@@ -563,7 +568,8 @@ async def handle_message(message: Message):
                 # о сделанном модель узнаёт из sakura_core/action_note.
                 from config import CHAT_HISTORY_LIMIT
                 _hybrid = await ask_gemini(chat_text, history_limit=CHAT_HISTORY_LIMIT,
-                                           channel="tg_private")
+                                           channel="tg_private",
+                                           **({"situation": dialog_turn.situation} if dialog_turn.situation else {}))
                 if _im_is_active("tg_private"):
                     await _send_im_reply(message.chat.id, _hybrid)
                 else:
@@ -574,14 +580,14 @@ async def handle_message(message: Message):
                                   device_ws=_laptop_ws, device_id=_laptop_dev,
                                   register_command=_tg_register_command, ack=message.answer,
                                   resolve_reply=_tg_resolve_reply, on_chat=_v3_chat,
-                                  source="telegram"):
+                                  source="telegram", turn=dialog_turn):
                 return
         except Exception as _v3_err:
             log.debug(f"[v3] быстрый путь: {type(_v3_err).__name__}: {_v3_err}")
 
     reply_ctx = _get_reply_context(message)
 
-    if await handle_reply_to_notification(
+    if not dialog_turn.advisory and await handle_reply_to_notification(
         message, text, ask_gemini, send_as_conversation, bot,
         detect_relation_from_text=detect_relation_from_text,
         set_relation=set_relation,
@@ -590,7 +596,7 @@ async def handle_message(message: Message):
 
     asked   = parse_device_from_text(text)
     dev_id  = asked or next(iter(get_online_devices()), None) or "laptop"
-    if not _skip_v3_for_im and await handle_device_command(
+    if not dialog_turn.advisory and not _skip_v3_for_im and await handle_device_command(
         message, text, dev_id, connected_devices,
         stream_tts_to_device=stream_tts_to_device,
         get_current_emotion=get_current_emotion,
@@ -603,16 +609,14 @@ async def handle_message(message: Message):
 
     _t0 = __import__("time").monotonic()
     from config import CHAT_HISTORY_LIMIT
-    _tg_forwarded = bool(
-        getattr(message, "forward_date", None)
-        or getattr(message, "forward_from", None)
-        or getattr(message, "forward_from_chat", None)
-        or getattr(message, "forward_origin", None)
-    )
     reply = await ask_gemini(
         _text_raw + reply_ctx, history_limit=CHAT_HISTORY_LIMIT,
         channel="tg_private", is_forwarded=_tg_forwarded,
+        **({"advisory": True} if dialog_turn.advisory else {}),
+        **({"situation": dialog_turn.situation} if dialog_turn.situation else {}),
+        **({"extra_system": dialog_turn.hint} if dialog_turn.hint else {}),
     )
+    dialog_turn.remember(reply)
     log.info(f"[ответ] {__import__('time').monotonic()-_t0:.1f}с | {_im_redact(reply, 'tg_private')}")
     if _im_is_active("tg_private"):
         await _send_im_reply(message.chat.id, reply)

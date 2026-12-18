@@ -13,6 +13,7 @@ modules/reflection.py — Ночная рефлексия и утреннее р
 """
 
 import asyncio
+from sakura_core.proactive import one_at_a_time
 import inspect
 import json
 import logging
@@ -433,12 +434,17 @@ def get_time_feeling_hint() -> str:
 
 # ── Утреннее резюме ──────────────────────────────────────────────────
 
+@one_at_a_time
 async def run_morning_summary(bot, master_id: int, load_session_summary_fn):
     """
     Утреннее резюме в 07:00 — «как будто после сна» (бэклог №5).
     Сакура сама начинает день, не ждёт вопроса.
     """
 
+    from sakura_core.proactive import optional_allowed
+    from modules.proactive import mark_sent
+    if not await optional_allowed("morning"):
+        return
     summary = await asyncio.to_thread(load_session_summary_fn)
     if not summary:
         state = await asyncio.to_thread(load_reflection_state)
@@ -469,9 +475,12 @@ async def run_morning_summary(bot, master_id: int, load_session_summary_fn):
         reply = await _llm_generate(prompt, model=MAIN_MODEL, safety=False,
                         thinking=False, chain=BACKGROUND_MODEL_CHAIN)
 
-        if reply:
-            await bot.send_message(master_id, reply)
-            log.info("[Рефлексия] Утреннее резюме отправлено.")
+        if not reply or not await optional_allowed("morning"):
+            return
+        if not await bot.send_message(master_id, reply):
+            return
+        await asyncio.to_thread(mark_sent, "morning", text=reply)
+        log.info("[Рефлексия] Утреннее резюме отправлено.")
 
         state = await asyncio.to_thread(load_reflection_state)
         state["last_morning"] = datetime.now().strftime("%Y-%m-%d")

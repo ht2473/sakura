@@ -152,3 +152,9 @@ def test_command_rejects_bad_input(pdir):
     assert "нет" in run("группа").text
     assert "Не приняла" in run("обычный", document_text="мало").text
     assert persona.origin("master") == "default"
+
+def test_invalid_utf8_falls_back_to_matching_mode(pdir):
+    pdir.mkdir()
+    (pdir / "guest.md").write_bytes(b"\xff\xfe" * 64)
+    assert persona.origin("guest") == "default"
+    assert persona.get("guest") == persona.get_default("guest")

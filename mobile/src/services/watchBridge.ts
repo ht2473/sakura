@@ -2,10 +2,12 @@ import * as Battery from 'expo-battery';
 import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import { sakuraClient } from '../api/client';
 import type { UserContextEnvelope } from '../api/types';
+import * as Haptics from 'expo-haptics';
+import { useVoiceRecorderStore } from '../hooks/useVoiceRecorder';
 import { useWakeControlStore } from '../hooks/useWakeControlStore';
 import { useConnectionStore } from '../stores/useConnectionStore';
 import { useDevicesStore } from '../stores/useDevicesStore';
-import { usePhoneSettingsStore, type WatchGestureTarget } from '../stores/usePhoneSettingsStore';
+import { usePhoneSettingsStore } from '../stores/usePhoneSettingsStore';
 import {
   ackWatchRequest,
   addNfcTapListener,
@@ -16,6 +18,8 @@ import {
   isHeadphonesConnected,
   isWatchBluetoothConnected,
   sendWatchError,
+  sendWatchListening,
+  sendWatchAlert,
   sendWatchReply,
   sendWatchTelemetry,
   setJsForegroundActive,
@@ -29,6 +33,7 @@ let started = false;
 let interval: ReturnType<typeof setInterval> | null = null;
 let unsubscribeRequest: { remove: () => void } | null = null;
 let unsubscribeChat: (() => void) | null = null;
+let unsubscribeNotification: (() => void) | null = null;
 let unsubscribeReply: (() => void) | null = null;
 let unsubscribeTelemetry: { remove: () => void } | null = null;
 let unsubscribeNfc: { remove: () => void } | null = null;
@@ -41,7 +46,10 @@ let unsubscribeBatteryLevel: { remove: () => void } | null = null;
 let unsubscribeBatteryState: { remove: () => void } | null = null;
 let coreState = 'idle';
 let lastJson = '';
-let pendingJson = '';
+let snapshotSeq = 0;
+let unsubscribeMic: (() => void) | null = null;
+let gesturePending = false;
+let lastBattery: { level: number; at: number } | null = null;
 
 async function ensureBluetoothConnectPermission(): Promise<void> {
   if (Platform.OS !== 'android' || Number(Platform.Version) < 31) return;
@@ -66,49 +74,30 @@ function statusText(state: string, vpsOnline: boolean) {
 }
 
 function pickPrimaryPc(devices: ReturnType<typeof useDevicesStore.getState>['devices']) {
-  return (
-    devices.find((item) => item.id === 'pc') ||
-    devices.find((item) => item.kind === 'pc' && item.online) ||
-    devices.find((item) => item.kind === 'pc')
-  );
-}
-
-function resolveGestureDesktopTarget(
-  devices: ReturnType<typeof useDevicesStore.getState>['devices'],
-  target: string
-): 'pc' | 'mostech' | 'laptop' | null {
-  if (target === 'pc' || target === 'mostech') {
-    const dev = devices.find((item) => item.id === target);
-    return dev?.online ? target : null;
-  }
-  const order = ['pc', 'mostech', 'laptop'] as const;
-  for (const id of order) {
-    if (devices.find((item) => item.id === id && item.online)) {
-      return id;
-    }
-  }
-  const anyOnlinePc = devices.find((item) => item.kind === 'pc' && item.online);
-  return anyOnlinePc ? (anyOnlinePc.id as 'pc' | 'mostech' | 'laptop') : null;
+  return devices.find(item => item.id === 'pc');
 }
 
 async function snapshot() {
+  const phoneTelemetry = await getDeviceTelemetry();
+  if (typeof phoneTelemetry.battery === 'number') lastBattery = { level: phoneTelemetry.battery, at: Date.now() };
+  const link = useConnectionStore.getState().linkInfo;
+  const vpsOnline = link.state === 'connected';
   const devices = useDevicesStore.getState().devices;
   const settings = usePhoneSettingsStore.getState();
-  const pc = pickPrimaryPc(devices);
-  const mostech = devices.find((item) => item.id === 'mostech');
-  const laptop = devices.find((item) => item.id === 'laptop');
-  const phone = devices.find((item) => item.kind === 'phone');
-  const watch = devices.find((item) => item.id === 'watch' || item.kind === 'other');
-  const link = useConnectionStore.getState().linkInfo;
-  const phoneTelemetry = await getDeviceTelemetry();
-  const vpsOnline = link.state === 'connected';
+  const pc = vpsOnline ? pickPrimaryPc(devices) : undefined;
+  const mostech = vpsOnline ? devices.find((item) => item.id === 'mostech') : undefined;
+  const laptop = vpsOnline ? devices.find((item) => item.id === 'laptop') : undefined;
+  const phone = settings.telemetryEnabled ? devices.find(item => item.kind === 'phone') : undefined;
+  const watch = devices.find(item => item.id === 'watch' && item.online);
+
   const vpsPing = vpsOnline ? sakuraClient.getLatencyMs() : null;
   const headphones = isHeadphonesConnected();
-  const pcPresence = pc?.stats?.presence || (pc?.online ? 'AT_DESK' : 'AWAY');
+  const pcPresence = (pc?.online && pc.stats?.presence) || 'AWAY';
 
   return {
     a34: 'ON',
     a34Battery: phoneTelemetry.battery ?? phone?.stats?.battery ?? null,
+    phoneMicReady: vpsOnline && AppState.currentState === 'active' && !useWakeControlStore.getState().micBusy,
     headphonesConnected: headphones,
     watchBtConnected: isWatchBluetoothConnected(),
     watchGestureEnabled: settings.watch_gesture_enabled,
@@ -205,95 +194,66 @@ async function snapshot() {
 }
 
 async function push(force = false) {
-  let json = '';
+  const seq = ++snapshotSeq;
   try {
     const data = await snapshot();
-    json = JSON.stringify(data);
-    if (json === pendingJson || (!force && json === lastJson)) return;
-    pendingJson = json;
-    await sendWatchTelemetry(data);
-    lastJson = json;
+    if (!started || seq !== snapshotSeq) return;
+    const json = JSON.stringify(data);
+    if (!force && json === lastJson) return;
+    if (await sendWatchTelemetry(data) && seq === snapshotSeq) lastJson = json;
   } catch (error: unknown) {
     console.error('[SakuraWatch] Failed to publish telemetry', error);
-  } finally {
-    if (pendingJson === json) pendingJson = '';
   }
 }
 
 async function handleGestureWake(request: Record<string, unknown>) {
   const settings = usePhoneSettingsStore.getState();
-  if (!settings.watch_gesture_enabled) {
-    console.info('[SakuraWatch] Watch gesture_wake ignored (watch_gesture_enabled=false)');
-    coreState = 'idle';
-    void push(true);
-    return;
-  }
-  const requestedMic = typeof request.targetMic === 'string' ? request.targetMic : '';
-  const target: WatchGestureTarget =
-    requestedMic === 'pc' || requestedMic === 'phone' || requestedMic === 'watch' || requestedMic === 'mostech'
-      ? requestedMic
-      : settings.mic_routing_mode || settings.watch_gesture_target || 'auto';
-
-  const devices = useDevicesStore.getState().devices;
-  const pc = pickPrimaryPc(devices);
-  const pcAtDesk = Boolean(pc?.online) && (pc?.stats?.presence || 'AT_DESK') === 'AT_DESK';
-  const resolvedDesktop =
-    target === 'phone' || target === 'watch'
-      ? null
-      : resolveGestureDesktopTarget(devices, target === 'auto' ? 'pc' : target);
-
-  const routeToDesktop =
-    target === 'pc' ||
-    target === 'mostech' ||
-    (target === 'auto' && resolvedDesktop !== null && pcAtDesk);
-
-  const desktopDeviceId =
-    target === 'mostech'
-      ? 'mostech'
-      : target === 'pc'
-      ? 'pc'
-      : resolvedDesktop || 'pc';
-
-  console.info('[SakuraWatch] Handling gesture_wake', {
-    source: request.source || 'watch',
-    target,
-    resolvedDesktop,
-    pcAtDesk,
-    routeToDesktop,
-    desktopDeviceId,
-  });
-
-  if (routeToDesktop) {
-    try {
-      await sakuraClient.sendRemoteCommand(
-        desktopDeviceId,
-        'voice.listen_now',
-        'watch_gesture',
-        true
-      );
-      coreState = 'listening';
-      void push(true);
-      return;
-    } catch (error: unknown) {
-      console.warn('[SakuraWatch] Failed to route gesture_wake to desktop', error);
-      if (target === 'pc' || target === 'mostech') {
-        coreState = 'idle';
-        void push(true);
-        return;
+  const reqId = typeof request.req_id === 'string' ? request.req_id : null;
+  const fail = (message: string) => sendWatchError(reqId, message);
+  if (!settings.watch_gesture_enabled) return fail('Жест отключён на телефоне');
+  if (gesturePending || useWakeControlStore.getState().micBusy) return fail('Микрофон занят');
+  if (sakuraClient.getStatus() !== 'connected') return fail('Нет связи с VPS');
+  const mode = settings.mic_routing_mode || settings.watch_gesture_target || 'auto';
+  const pc = pickPrimaryPc(useDevicesStore.getState().devices);
+  const atDesk = pc?.online && pc.stats?.presence?.toUpperCase() === 'AT_DESK';
+  const target = request.targetMic || (mode === 'auto' ? (atDesk ? 'pc' : 'phone') : mode);
+  const explicit = request.routeMode === target;
+  if (!explicit && mode !== 'auto' && mode !== target) return fail('Изменился выбор микрофона');
+  gesturePending = true;
+  try {
+    if (target === 'pc' || target === 'mostech') {
+      const device = useDevicesStore.getState().devices.find(d => d.id === target);
+      if (!device?.online) return fail('Компьютер не в сети');
+      if (!explicit && mode === 'auto' && (target !== 'pc' || !atDesk)) return fail('Присутствие за ПК не подтверждено');
+      // Bypass the generic remote's text/LLM fallback. A missing ACK is ambiguous.
+      const res = await sakuraClient.call('remote_command', {
+        target, action: 'voice.listen_now', arg: 'watch_gesture', confirmed: true, await_result: true,
+      }, 6000);
+      if (res.type !== 'remote_command_ok' || res.target !== target || res.status !== 'done' || res.ok !== true) {
+        return fail('ПК не подтвердил включение микрофона');
       }
+    } else if (target === 'phone') {
+      if (AppState.currentState !== 'active') return fail('Откройте Сакуру на телефоне');
+      const recorder = useVoiceRecorderStore.getState();
+      await recorder.recordWithAutoSilence(undefined, undefined, () =>
+        started && AppState.currentState === 'active' && sakuraClient.getStatus() === 'connected' &&
+        usePhoneSettingsStore.getState().watch_gesture_enabled
+      );
+      const state = useVoiceRecorderStore.getState();
+      if (!state.isRecording) return fail(state.micError || 'Микрофон телефона недоступен');
+      if (settings.hapticsEnabled) void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } else {
+      return fail('Выберите микрофон на часах');
     }
+    // Listening is a one-shot event. It must not be replayed as periodic telemetry after reconnect.
+    if (reqId) await sendWatchListening(reqId);
+  } catch (error: unknown) {
+    const err = error as { code?: string; message?: string } | null;
+    const known = ['offline', 'mic_rejected', 'mic_unconfirmed', 'busy'].includes(err?.code ?? '');
+    return fail(known && err?.message ? err.message.slice(0, 96) : 'Нет подтверждения от устройства');
+  } finally {
+    gesturePending = false;
   }
-
-  useWakeControlStore.getState().requestGestureWake();
-  coreState = 'listening';
-  void push(true);
-}
-
-/** Reset Watch orb/mic status to idle if A34 failed to acquire its local mic. */
-export function resetWatchGestureListening() {
-  if (coreState !== 'listening') return;
-  coreState = 'idle';
-  void push(true);
 }
 
 async function handleContextEnvelopeFromWatch(
@@ -302,7 +262,9 @@ async function handleContextEnvelopeFromWatch(
 ) {
   const devices = useDevicesStore.getState().devices;
   const pc = pickPrimaryPc(devices);
-  const phoneTelemetry = await getDeviceTelemetry();
+  const stats = pc?.online ? pc.stats : null;
+  // A voice request must not wait for Android battery or network reads.
+  const battery = lastBattery && Date.now() - lastBattery.at < 60_000 ? lastBattery.level : null;
   const speak = usePhoneSettingsStore.getState().voiceRepliesEnabled;
 
   const input = (rawEnvelope.input as Record<string, unknown>) || {};
@@ -326,12 +288,12 @@ async function handleContextEnvelopeFromWatch(
       local_time: String(userState.local_time || new Date().toISOString()),
     },
     environment: {
-      pc_online: Boolean(pc?.online ?? env.pc_online),
-      pc_presence: String(pc?.stats?.presence || env.pc_presence || (pc?.online ? 'AT_DESK' : 'AWAY')),
-      pc_idle_seconds: pc?.stats?.idle_seconds ?? (env.pc_idle_seconds as number | null) ?? null,
-      pc_active_window: pc?.stats?.active_window ?? (env.pc_active_window as string | null) ?? null,
-      pc_media_playing: Boolean(pc?.stats?.media_playing ?? env.pc_media_playing),
-      phone_battery: phoneTelemetry.battery ?? (env.phone_battery as number | null) ?? null,
+      pc_online: Boolean(pc?.online),
+      pc_presence: String((pc?.online && pc.stats?.presence) || 'AWAY'),
+      pc_idle_seconds: stats?.idle_seconds ?? null,
+      pc_active_window: stats?.active_window ?? null,
+      pc_media_playing: Boolean(stats?.media_playing),
+      phone_battery: usePhoneSettingsStore.getState().telemetryEnabled ? battery : null,
       watch_battery: (env.watch_battery as number | null) ?? null,
       headphones_connected: isHeadphonesConnected(),
     },
@@ -391,6 +353,7 @@ function syncSettingsToNative() {
     notificationsEnabled: s.notificationsEnabled,
     watchGestureEnabled: s.watch_gesture_enabled,
     micRoutingMode: s.mic_routing_mode,
+    telemetryEnabled: s.telemetryEnabled,
   });
 }
 
@@ -432,7 +395,7 @@ export function startWatchBridge() {
       }
       // Claim command from native 500ms fallback watchdog only if JS WS is actually connected
       if (reqId && sakuraClient.getStatus() === 'connected') {
-        ackWatchRequest(reqId);
+        if (!ackWatchRequest(reqId)) return;
       } else if (reqId) {
         // Let SakuraNativeTransport handle this command directly when JS WS is offline
         console.info('[SakuraWatch] JS WS offline — yielding watch command to SakuraNativeTransport');
@@ -465,9 +428,24 @@ export function startWatchBridge() {
     }
   });
 
+  const syncWatchLink = () => {
+    const store = useDevicesStore.getState();
+    const watch = store.devices.find(d => d.id === 'watch');
+    const online = isWatchBluetoothConnected();
+    if (watch?.online === online || (!online && !watch)) return;
+    store.updateDevice({
+      id: 'watch', name: 'Galaxy Watch 4', kind: 'other', online, focus: false,
+      last_seen: online ? Date.now() : watch?.last_seen ?? Date.now(), stats: {},
+    });
+  };
+  syncWatchLink();
   unsubscribeTelemetry = addWatchTelemetryListener((event) => {
     try {
       const data = JSON.parse(event.json);
+      if (data.type === 'watch_link' || !isWatchBluetoothConnected()) {
+        syncWatchLink();
+        return;
+      }
       useDevicesStore.getState().updateDevice({
         id: 'watch',
         name: 'Galaxy Watch 4',
@@ -494,7 +472,14 @@ export function startWatchBridge() {
     }
   });
 
+  unsubscribeMic = useWakeControlStore.subscribe((state, previous) => {
+    if (state.micBusy === previous.micBusy) return;
+    if (!state.micBusy && coreState === 'listening') coreState = 'idle';
+    void push(true);
+  });
   unsubscribeAppState = AppState.addEventListener('change', () => {
+    syncWatchLink();
+    void push(true);
     syncNfcReaderState();
   });
 
@@ -506,12 +491,14 @@ export function startWatchBridge() {
       state.voiceRepliesEnabled !== previous.voiceRepliesEnabled ||
       state.ttsSpeed !== previous.ttsSpeed ||
       state.notificationsEnabled !== previous.notificationsEnabled ||
+      state.telemetryEnabled !== previous.telemetryEnabled ||
       state.watch_gesture_enabled !== previous.watch_gesture_enabled ||
       state.mic_routing_mode !== previous.mic_routing_mode
     ) {
       syncSettingsToNative();
     }
     if (
+      state.telemetryEnabled !== previous.telemetryEnabled ||
       state.watch_gesture_enabled !== previous.watch_gesture_enabled ||
       state.wake_word_enabled !== previous.wake_word_enabled ||
       state.mic_routing_mode !== previous.mic_routing_mode
@@ -521,9 +508,24 @@ export function startWatchBridge() {
   });
   syncNfcReaderState();
 
+  function alertWatch(text: string) {
+    if (!sakuraClient.isUsingNativeTransport() && usePhoneSettingsStore.getState().notificationsEnabled) {
+      void sendWatchAlert(text).catch(() => {});
+    }
+  }
+
+  unsubscribeNotification = sakuraClient.on('notification', (payload) => {
+    const body = payload?.body || payload?.text || payload?.message;
+    if (typeof body === 'string') alertWatch(body);
+  });
+
   unsubscribeChat = sakuraClient.on('chat_message', (payload) => {
     const message = payload?.message;
     if (message?.role === 'assistant' && typeof message.text === 'string') {
+      if (message.kind === 'proactive' || message.channel === 'proactive') {
+        alertWatch(message.text);
+        return;
+      }
       coreState = 'speaking';
       void push();
       if (!sakuraClient.isUsingNativeTransport()) {
@@ -536,6 +538,10 @@ export function startWatchBridge() {
 
   unsubscribeReply = sakuraClient.on('reply', (payload) => {
     if (typeof payload?.text === 'string' && payload.text.trim()) {
+      if (payload.kind === 'proactive') {
+        alertWatch(payload.text);
+        return;
+      }
       coreState = 'speaking';
       void push();
       if (!sakuraClient.isUsingNativeTransport()) {
@@ -559,6 +565,7 @@ export function startWatchBridge() {
       state.linkInfo.state !== previous.linkInfo.state ||
       state.linkInfo.secure !== previous.linkInfo.secure
     ) {
+      if (state.linkInfo.state !== 'connected') coreState = 'idle';
       void push(true);
     }
   });
@@ -581,12 +588,16 @@ export function stopWatchBridge() {
   unsubscribeTelemetry = null;
   unsubscribeNfc?.remove();
   unsubscribeNfc = null;
+  unsubscribeMic?.();
+  unsubscribeMic = null;
   unsubscribeAppState?.remove();
   unsubscribeAppState = null;
   unsubscribeSettings?.();
   unsubscribeSettings = null;
   unsubscribeChat?.();
   unsubscribeChat = null;
+  unsubscribeNotification?.();
+  unsubscribeNotification = null;
   unsubscribeReply?.();
   unsubscribeReply = null;
   unsubscribeStatus?.();
@@ -606,4 +617,7 @@ export function stopWatchBridge() {
     setJsForegroundActive(false);
   }
   started = false;
+  lastBattery = null;
+  lastJson = '';
+  snapshotSeq++;
 }

@@ -1,31 +1,14 @@
-"""
-modules/mem_cache.py — кэш в памяти для всех файловых чтений.
+"""Кэш чтения JSON и контекста.
 
-Проблема: каждое сообщение вызывает 12+ синхронных json.load,
-включая long_term.json (4.8 МБ) который парсится дважды.
-На VPS это ~50-150мс накладных расходов на чтение файлов.
-
-Решение: держим последнее значение каждого файла в памяти с TTL.
-Файл читается один раз, затем отдаётся из памяти пока не устареет
-или пока не будет явно инвалидирован после записи.
-
-Интеграция: автоматическая через monkey-patch при старте.
-Или явная: вместо json.load(f) → cache.get_json(path).
-
-TTL по типу данных:
-  memory/mood_vector.json   — 5с  (меняется часто, эмоции)
-  memory/rules.json         — 60с (меняется редко)
-  memory/tasks.json         — 10с (может измениться после команды)
-  memory/long_term.json     — 30с (меняется при записи воспоминания)
-  memory/timeline.json      — 30с
-  memory/session_summary.json — 30с
-  memory/devices.json       — 5с  (онлайн-статус устройств)
-  memory/mood.json          — 5с
-  memory/rituals.json       — 10с
-  memory/proactive.json     — 10с
+Правила, задачи и события получают независимые коллекции через
+read_collection. Для них кэшируется содержимое файла до изменения
+его метаданных. Для сводки контекста при старте включается короткий
+кэш по окну. Старый интерфейс get_json сохраняет кэш по TTL.
 """
 
+import copy
 import json
+from functools import lru_cache
 import logging
 import os
 import tempfile
@@ -181,45 +164,29 @@ def patch_memory_module():
         log.warning(f"[cache] patch_memory_module: {e}")
 
 
-def patch_small_modules():
-    """
-    Патчит мелкие модули: rules, tasks, timeline, mood, context.
-    Каждый получает кэшированное чтение.
-    """
-    patches = [
-        ("modules.rules",    "RULES_FILE",    "_load_rules",    "_save_rules"),
-        ("modules.tasks",    "TASKS_FILE",    "_load_tasks",    None),
-        ("modules.timeline", "TIMELINE_FILE", "_load_timeline", "_save_timeline"),
-    ]
+# Cache the immutable input, not a mutable task or rule object. Parsing a
+# cached string preserves the original read-modify-save contract.
+@lru_cache(maxsize=12)
+def _json_text(path, stamp):
+    with open(path, encoding="utf-8") as stream:
+        return stream.read()
 
-    for mod_name, file_attr, load_fn, save_fn in patches:
-        try:
-            import importlib
-            mod  = importlib.import_module(mod_name)
-            path = getattr(mod, file_attr, None)
-            if not path:
-                continue
 
-            orig_load = getattr(mod, load_fn, None)
-            if orig_load:
-                def make_cached(p, fn):
-                    def cached(*args, **kwargs):
-                        return get_json(p, {})
-                    return cached
-                setattr(mod, load_fn, make_cached(path, orig_load))
-
-            if save_fn:
-                orig_save = getattr(mod, save_fn, None)
-                if orig_save:
-                    def make_save(p, fn):
-                        def cached_save(data):
-                            set_json(p, data)
-                        return cached_save
-                    setattr(mod, save_fn, make_save(path, orig_save))
-
-            log.debug(f"[cache] {mod_name} патчен")
-        except Exception as e:
-            log.debug(f"[cache] {mod_name} skip: {e}")
+def read_collection(path, expected):
+    try:
+        path = os.path.abspath(path)
+        st = os.stat(path)
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if st.st_size <= 512 * 1024:
+            result = json.loads(_json_text(path, stamp))
+        else:
+            with open(path, encoding="utf-8") as stream:
+                result = json.load(stream)
+        if isinstance(result, expected):
+            return result
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
 
 
 def patch_context_module():
@@ -236,23 +203,29 @@ def patch_context_module():
 
         orig_get_full_context = ctx_mod.get_full_context
 
+        if getattr(orig_get_full_context, "_sakura_cached", False):
+            return
+
         def cached_get_full_context(active_window_override=None):
-            key = str(active_window_override)
+            key = active_window_override
             now = _time.monotonic()
             with _ctx_lock:
                 entry = _ctx_cache.get(key)
                 if entry and now < entry[1]:
-                    return entry[0]
+                    return copy.deepcopy(entry[0])
             result = orig_get_full_context(active_window_override)
             with _ctx_lock:
-                _ctx_cache[key] = (result, now + 3.0)
+                _ctx_cache[key] = (copy.deepcopy(result), now + 3.0)
                 # Чистим старые ключи
                 if len(_ctx_cache) > 20:
                     expired = [k for k, (_, exp) in _ctx_cache.items() if exp < now]
                     for k in expired:
                         del _ctx_cache[k]
+                    if len(_ctx_cache) > 20:
+                        del _ctx_cache[next(iter(_ctx_cache))]
             return result
 
+        cached_get_full_context._sakura_cached = True
         ctx_mod.get_full_context = cached_get_full_context
         log.info("[cache] context.get_full_context кэшируется 3с")
     except Exception as e:
@@ -261,6 +234,5 @@ def patch_context_module():
 
 def apply_all_patches():
     """Вызывать из main() один раз при старте."""
-    patch_small_modules()
     patch_context_module()
     log.info("[cache] Все патчи применены.")

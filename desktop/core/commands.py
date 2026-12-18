@@ -29,9 +29,12 @@ from typing import Any, Callable, Optional
 log = logging.getLogger("sakura.commands")
 
 try:
-    import toml
-except ImportError:
-    toml = None
+    import tomllib as toml
+except ImportError:  # Python 3.10
+    try:
+        import toml
+    except ImportError:
+        toml = None
 
 
 @dataclass
@@ -133,7 +136,7 @@ class CommandRegistry:
     def _load_toml(self, toml_path: Path, cmd_dir: Path):
         """Load a single command.toml file."""
         with open(toml_path, "r", encoding="utf-8") as f:
-            data = toml.load(f)
+            data = toml.loads(f.read())
 
         for cmd_data in data.get("commands", []):
             cmd = self._parse_command(cmd_data, cmd_dir)
@@ -202,6 +205,9 @@ class CommandRegistry:
             for cmd in sorted_cmds:
                 result = self._match_command(cmd, text_lower, lang)
                 if result and result.confidence > best_score:
+                    if cmd.action == "music" and result.args == "play_pause":
+                        from sakura_core.playback_intent import playback_direction
+                        result.args = playback_direction(text_lower) or result.args
                     best_match = result
                     best_score = result.confidence
                     # Perfect match → return immediately
@@ -706,4 +712,5 @@ def load_builtin_commands(registry: CommandRegistry):
             registry._commands.append(cmd)
             registry._by_id[cmd.id] = cmd
 
+    registry._compute_hash()
     log.info(f"Loaded {len(registry._commands)} built-in commands")

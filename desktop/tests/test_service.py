@@ -111,6 +111,10 @@ def test_commands():
         assert r["ok"] and svc.agent.player.interrupted == 1 and svc.agent.states == ["idle"]
         r = await _call(ws, {"type": "list_apps", "request_id": "5"})
         assert r["result"]["apps"] == [{"name": "Steam"}, {"name": "Telegram"}]
+        svc.agent.vision.capture = lambda msg: {"status": "skipped", "reason": "private_window"}
+        blocked = await _call(ws, {"type": "quick_action", "request_id": "private", "id": "screenshot"})
+        assert blocked["error"]["code"] == "failed" and "result" not in blocked
+        svc.agent.vision.capture = lambda msg: {"status": "ok", "image": "QUJD"}
         r = await _call(ws, {"type": "quick_action", "request_id": "6", "id": "screenshot"})
         assert r["result"] == {"image": "QUJD"}
         r = await _call(ws, {"type": "quick_action", "request_id": "7", "id": "open_app", "arg": "Telegram"})

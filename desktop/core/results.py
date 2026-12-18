@@ -62,11 +62,16 @@ def from_legacy(value, detail_key: str = "detail") -> dict:
     """
     if isinstance(value, dict):
         if value.get("status") in STATUSES:
-            return result(value["status"], str(value.get("detail", "")))
+            status = value["status"]
+            if status == DONE and (value.get("ok") is False or value.get("error")):
+                status = FAILED
+            return result(status, str(value.get("detail") or value.get("error") or ""))
         text = str(value.get(detail_key) or value.get("result") or value.get("error") or "")
         if value.get("ok") is False or value.get("error"):
             status = classify_text(text)
             return result(FAILED if status == DONE else status, text or "не удалось")
+        if not text and value.get("ok") is not True:
+            return failed("пустой результат")
         return result(classify_text(text) if text else DONE, text or "выполнено")
     text = "" if value is None else str(value)
     return result(classify_text(text), text or "пустой результат")

@@ -20,7 +20,6 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
-import kotlin.math.sqrt
 
 enum class PinchWakeMode(val prefValue: String, val badge: String) {
   OFF("off", "PINCH OFF"),
@@ -39,114 +38,6 @@ enum class PinchWakeMode(val prefValue: String, val badge: String) {
   }
 }
 
-/**
- * Pure state machine detecting a crisp double-pinch micro-impulse sequence
- * on Linear Acceleration (m/s^2) while rejecting wrist rotation via Gyroscope (rad/s).
- */
-class DoublePinchDetector(
-  private val logger: (String) -> Unit = {},
-  private val onDoublePinch: () -> Unit
-) {
-  private enum class Phase {
-    IDLE,
-    IN_FIRST_PEAK,
-    WAIT_SECOND,
-    IN_SECOND_PEAK
-  }
-
-  private var phase = Phase.IDLE
-  private var prevAccelMag = 0f
-  private var gyroMag = 0f
-  private var gyroSuppressUntilMs = 0L
-  private var phaseStartMs = 0L
-  private var firstPeakEndMs = 0L
-  private var cooldownUntilMs = 0L
-
-  fun onGyro(gx: Float, gy: Float, gz: Float, nowMs: Long) {
-    gyroMag = sqrt(gx * gx + gy * gy + gz * gz)
-    if (gyroMag > MAX_GYRO_RAD_S) {
-      gyroSuppressUntilMs = nowMs + GYRO_SUPPRESS_MS
-      if (phase != Phase.IDLE) {
-        phase = Phase.IDLE
-      }
-    }
-  }
-
-  fun onLinearAccel(ax: Float, ay: Float, az: Float, nowMs: Long) {
-    val mag = sqrt(ax * ax + ay * ay + az * az)
-    val delta = mag - prevAccelMag
-    prevAccelMag = mag
-
-    if (nowMs < cooldownUntilMs || nowMs < gyroSuppressUntilMs) {
-      phase = Phase.IDLE
-      return
-    }
-    if (mag > MAX_PINCH_ACCEL_MS2) {
-      phase = Phase.IDLE
-      return
-    }
-
-    when (phase) {
-      Phase.IDLE -> {
-        if (isImpulseStart(mag, delta)) {
-          phase = Phase.IN_FIRST_PEAK
-          phaseStartMs = nowMs
-          logger("Peak1 start mag=${"%.2f".format(mag)} gyro=${"%.2f".format(gyroMag)}")
-        }
-      }
-
-      Phase.IN_FIRST_PEAK -> {
-        if (nowMs - phaseStartMs > MAX_IMPULSE_MS) {
-          phase = Phase.IDLE
-        } else if (mag < SETTLE_ACCEL_MS2) {
-          phase = Phase.WAIT_SECOND
-          firstPeakEndMs = nowMs
-          logger("Peak1 settled in ${nowMs - phaseStartMs}ms")
-        }
-      }
-
-      Phase.WAIT_SECOND -> {
-        val gap = nowMs - firstPeakEndMs
-        if (gap > MAX_GAP_MS) {
-          phase = Phase.IDLE
-        } else if (gap >= MIN_GAP_MS && isImpulseStart(mag, delta)) {
-          phase = Phase.IN_SECOND_PEAK
-          phaseStartMs = nowMs
-          logger("Peak2 start gap=${gap}ms mag=${"%.2f".format(mag)}")
-        }
-      }
-
-      Phase.IN_SECOND_PEAK -> {
-        if (nowMs - phaseStartMs > MAX_IMPULSE_MS) {
-          phase = Phase.IDLE
-        } else if (mag < SETTLE_ACCEL_MS2) {
-          phase = Phase.IDLE
-          cooldownUntilMs = nowMs + COOLDOWN_MS
-          logger("Double Pinch detected via IMU! (gyro=${"%.2f".format(gyroMag)})")
-          onDoublePinch()
-        }
-      }
-    }
-  }
-
-  private fun isImpulseStart(mag: Float, delta: Float): Boolean =
-    (mag >= START_ACCEL_MS2 && delta >= MIN_JERK_MS2) || mag >= STRONG_ACCEL_MS2
-
-  companion object {
-    private const val START_ACCEL_MS2 = 1.65f
-    private const val STRONG_ACCEL_MS2 = 2.25f
-    private const val MIN_JERK_MS2 = 0.70f
-    private const val SETTLE_ACCEL_MS2 = 0.75f
-    private const val MAX_PINCH_ACCEL_MS2 = 11.5f
-    private const val MAX_GYRO_RAD_S = 1.9f
-    private const val GYRO_SUPPRESS_MS = 350L
-    private const val MAX_IMPULSE_MS = 180L
-    private const val MIN_GAP_MS = 110L
-    private const val MAX_GAP_MS = 560L
-    private const val COOLDOWN_MS = 2800L
-  }
-}
-
 class SakuraPinchSensorService : Service(), SensorEventListener {
   private var sensorManager: SensorManager? = null
   private var linearAccel: Sensor? = null
@@ -155,12 +46,7 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
   private var sensorsRegistered = false
   private var screenReceiverRegistered = false
 
-  private val detector = DoublePinchDetector(
-    logger = { msg -> Log.d("SakuraPinch", msg) },
-    onDoublePinch = {
-      SakuraGestureDispatcher.dispatchImuDoublePinch(applicationContext)
-    }
-  )
+  private var detector: DoublePinchDetector? = null
 
   private val screenReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -174,6 +60,7 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
 
   override fun onCreate() {
     super.onCreate()
+    SakuraLinkClient.hydrateFromPrefs(applicationContext)
     ensureChannel()
     startForegroundCompat()
     sensorManager = getSystemService(SensorManager::class.java)
@@ -189,7 +76,8 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val mode = getMode(this)
-    if (intent?.action == ACTION_STOP || mode == PinchWakeMode.OFF) {
+    if (configuring || !SakuraLinkClient.latestTelemetry.watchGestureEnabled ||
+        intent?.action == ACTION_STOP || mode == PinchWakeMode.OFF) {
       stopSelfCleanly()
       return START_NOT_STICKY
     }
@@ -211,8 +99,8 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
         if (pm?.isInteractive == true) registerSensors() else unregisterSensors()
       }
       PinchWakeMode.ALWAYS -> {
-        acquireWakeLock()
         registerSensors()
+        if (sensorsRegistered) acquireWakeLock() else releaseWakeLock()
       }
     }
   }
@@ -236,27 +124,42 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
   private fun registerSensors() {
     if (sensorsRegistered) return
     val mgr = sensorManager ?: return
-    val accel = linearAccel ?: return
-    mgr.registerListener(this, accel, 10_000)
-    gyroscope?.let { mgr.registerListener(this, it, 10_000) }
+    val accel = linearAccel
+    val gyro = gyroscope
+    if (accel == null || gyro == null || !mgr.registerListener(this, gyro, 10_000) ||
+        !mgr.registerListener(this, accel, 10_000)) {
+      mgr.unregisterListener(this)
+      Log.w("SakuraWatch", "Pinch sensors unavailable")
+      stopSelfCleanly()
+      return
+    }
+    val raw = getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE).getString(PROFILE, null)
+    detector = DoublePinchDetector(PinchProfile.decode(raw) ?: PinchProfile(), requireGyro = true) {
+      if (!configuring && SakuraLinkClient.latestTelemetry.watchGestureEnabled) {
+        SakuraGestureDispatcher.dispatchImuDoublePinch(applicationContext)
+      }
+    }
     sensorsRegistered = true
-    Log.i("SakuraWatch", "Pinch IMU sensors registered (100Hz)")
   }
 
   private fun unregisterSensors() {
+    detector = null
     if (!sensorsRegistered) return
     sensorManager?.unregisterListener(this)
     sensorsRegistered = false
-    Log.i("SakuraWatch", "Pinch IMU sensors unregistered")
   }
 
   override fun onSensorChanged(event: SensorEvent) {
-    val nowMs = SystemClock.elapsedRealtime()
+    val active = detector ?: return
+    val ms = event.timestamp / 1_000_000L
+    if (configuring || SystemClock.elapsedRealtime() - ms > 500L) {
+      active.reset()
+      return
+    }
+    val v = event.values
     when (event.sensor.type) {
-      Sensor.TYPE_GYROSCOPE ->
-        detector.onGyro(event.values[0], event.values[1], event.values[2], nowMs)
-      Sensor.TYPE_LINEAR_ACCELERATION ->
-        detector.onLinearAccel(event.values[0], event.values[1], event.values[2], nowMs)
+      Sensor.TYPE_GYROSCOPE -> active.onGyro(v[0], v[1], v[2], ms)
+      Sensor.TYPE_LINEAR_ACCELERATION -> active.onLinearAccel(v[0], v[1], v[2], ms)
     }
   }
 
@@ -332,6 +235,8 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
   companion object {
     private const val CHANNEL_ID = "sakura_pinch_sensor_v1"
     private const val NOTIFICATION_ID = 4421
+    @Volatile var configuring = false
+    const val PROFILE = "pinch_profile_v1"
     const val PREF_PINCH_MODE = "pinch_wake_mode_v2"
     const val ACTION_STOP = "ru.sakura.mobile.wear.PINCH_SENSOR_STOP"
 
@@ -345,12 +250,12 @@ class SakuraPinchSensorService : Service(), SensorEventListener {
         .edit()
         .putString(PREF_PINCH_MODE, mode.prefValue)
         .apply()
-      sync(context)
+      if (!configuring) sync(context)
     }
 
     fun sync(context: Context) {
       val intent = Intent(context, SakuraPinchSensorService::class.java)
-      if (getMode(context) != PinchWakeMode.OFF) {
+      if (!configuring && SakuraLinkClient.latestTelemetry.watchGestureEnabled && getMode(context) != PinchWakeMode.OFF) {
         try {
           ContextCompat.startForegroundService(context, intent)
         } catch (_: Exception) {

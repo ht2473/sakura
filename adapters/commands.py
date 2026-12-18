@@ -64,6 +64,17 @@ async def cmd_status_impl(message: "Message"):
     await message.answer(get_device_status())
 
 
+async def cmd_budget_impl(message: "Message"):
+    import asyncio
+    from sakura_core import spending
+    if message.chat.type != "private" or not _is_master(message):
+        return
+    if spending.ledger is None:
+        await message.answer("Учёт расходов API не запущен.")
+        return
+    await message.answer(await asyncio.to_thread(spending.ledger.report))
+
+
 async def cmd_memory_impl(message: "Message"):
     from memory.db import get_memory_context as db_get_memory_context
     ctx = db_get_memory_context()

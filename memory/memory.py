@@ -83,11 +83,20 @@ def _embed(text: str, task: str) -> list[float] | None:
     for model_name in ["gemini-embedding-2", "text-embedding-004", "models/text-embedding-004"]:
         try:
             client = genai.Client(api_key=key)
+            from sakura_core.spending import reserve
+            charge = reserve(model_name, "embedding", text)
+            if not charge:
+                return None
             r = client.models.embed_content(
                 model=model_name,
                 contents=text,
-                config=types.EmbedContentConfig(output_dimensionality=EMBED_DIMS, task_type=task),
+                config=types.EmbedContentConfig(
+                    output_dimensionality=EMBED_DIMS, task_type=task,
+                    http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
+                ),
             )
+            charge.observe(r)
+            charge.settle()
             mark_key_used(key)
             return _normalize(list(r.embeddings[0].values))
         except Exception as e:

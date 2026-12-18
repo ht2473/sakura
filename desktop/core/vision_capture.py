@@ -105,7 +105,9 @@ class VisionCapture:
     def capture(self, msg: dict) -> dict:
         """vision.capture → тело vision.frame (без device_id/token)."""
         rid = msg.get("request_id")
-        purpose = msg.get("purpose") if msg.get("purpose") in PURPOSES else "ask"
+        purpose = msg.get("purpose")
+        if purpose not in PURPOSES:
+            return {"type": "vision.frame", "request_id": rid, "status": "skipped", "reason": "invalid_purpose"}
         t0 = time.monotonic()
         out = self._capture(purpose, msg)
         out = {"type": "vision.frame", "request_id": rid, **out}
@@ -123,8 +125,8 @@ class VisionCapture:
         try:
             win = self._foreground() or {}
         except Exception:
-            win = {}
-        title = str(win.get("title") or "")[:TITLE_MAX]
+            return {"status": "skipped", "reason": "foreground_unavailable"}
+        title = str(win.get("title") or "")
         process = str(win.get("process") or "")
         if is_private(title, process, self.private_list()) or self._password_focused():
             return {"status": "skipped", "reason": "private_window"}
@@ -144,15 +146,16 @@ class VisionCapture:
                 return {"status": "skipped", "reason": "no_display"}
             if msg.get("need_change") is True:
                 before = self._prints.get(purpose)
-                self._prints[purpose] = print_
                 if not changed(before, print_):
                     return {"status": "skipped", "reason": "unchanged"}
             data = self._jpeg(img, _clamp(msg.get("max_side"), *SIDE_RANGE, 1280),
                               _clamp(msg.get("quality"), *QUALITY_RANGE, 70))
             if data is None:
                 return {"status": "skipped", "reason": "capture_failed"}
+            if msg.get("need_change") is True:
+                self._prints[purpose] = print_
             return {"status": "ok", "image": data,
-                    "window": {"title": title, "process": process[:80]}, "changed": True}
+                    "window": {"title": title[:TITLE_MAX], "process": process[:80]}, "changed": True}
         finally:
             if purpose != "ask":
                 self._on_look(purpose, False)
@@ -170,6 +173,8 @@ class VisionCapture:
             img.save(buf, format="JPEG", quality=q)
             b64 = base64.b64encode(buf.getvalue()).decode()
             if len(b64) <= MAX_B64:
+                from desktop.core import screens
+                screens.note_shot_size(img.width, img.height)
                 return b64
             q -= 15
         return None

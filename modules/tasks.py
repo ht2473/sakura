@@ -1,5 +1,4 @@
 import json
-import os
 import re
 from datetime import datetime, date, timedelta
 
@@ -8,13 +7,10 @@ from modules.jsonio import save_json
 TASKS_FILE = "memory/tasks.json"
 
 def load_tasks() -> list:
-    if not os.path.exists(TASKS_FILE):
-        return []
-    try:
-        with open(TASKS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return []
+    from modules.mem_cache import read_collection
+    data = read_collection(TASKS_FILE, list)
+    return data if data is not None else []
+
 
 def save_tasks(tasks: list):
     save_json(TASKS_FILE, tasks)
@@ -22,7 +18,7 @@ def save_tasks(tasks: list):
 def add_task(text: str, due_date: str = None, due_time: str = None):
     tasks = load_tasks()
     task = {
-        "id": int(datetime.now().timestamp()),
+        "id": max(int(datetime.now().timestamp()), max((int(t["id"]) for t in tasks), default=0) + 1),
         "text": text,
         "due_date": due_date,
         "due_time": due_time,

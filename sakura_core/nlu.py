@@ -16,7 +16,9 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
-from sakura_core.registry import Declaration
+from sakura_core.registry import Declaration, unquoted
+from sakura_core.object_memory import Description
+from sakura_core.causality import Proposal
 
 # ── контракт LLM-разбора ────────────────────────────────────────────────
 
@@ -39,6 +41,10 @@ class IntentParse:
     actions: tuple[tuple[str, Optional[str]], ...] = ()
     chat: bool = False
     confidence: float = 1.0
+    topic: str | None = None  # id темы, new или ambiguous
+    answer: bool = False  # текущая реплика целиком отвечает на уточнение
+    objects: tuple[Description, ...] = ()
+    purpose: Proposal | None = None
 
 
 # ── разбиение на части ──────────────────────────────────────────────────
@@ -55,6 +61,62 @@ _SPLIT_RE = re.compile(
     re.IGNORECASE,
 )
 MAX_UNITS = 4
+
+_REPAIR = re.compile(
+    r"(?<!\w)(?:хотя\s+нет|а\s+нет|нет(?:\s+лучше)?|вернее|точнее|"
+    r"лучше\s+вместо\s+этого|вместо\s+этого|ой\s+нет|я\s+передумал[аи]?)(?!\w)",
+    re.IGNORECASE,
+)
+_CANCEL = re.compile(
+    r"(?:ну\s+)?(?:вс[её]\s+)?(?:отмен[аи]|отставить|отбой|не\s+(?:надо|нужно|стоит)|"
+    r"(?:я\s+)?передумал[аи]?|ничего\s+не\s+(?:делай|меняй)|"
+    r"оставь\s+(?:вс[её]\s+)?как\s+(?:есть|было)|забудь\s+об\s+этом)"
+    r"(?:[,\s]+пожалуйста)?", re.IGNORECASE,
+)
+_CANCEL_END = re.compile(r"(?<!\w)" + _CANCEL.pattern + r"$", re.IGNORECASE)
+_PUNCT = " \t\n.,;:!?…—–-"
+
+
+def is_cancellation(text: str) -> bool:
+    clean = text.strip(_PUNCT)
+    return clean.lower() in {"нет", "стоп"} or bool(_CANCEL.fullmatch(clean))
+
+
+@dataclass(frozen=True)
+class Revision:
+    original: str
+    replacement: str
+    # Без паузы одиночное «нет» двусмысленно. Нужна вторая команда.
+    weak: bool = False
+
+
+def revision_parts(text: str) -> Revision | None:
+    """Граница исправления и замена. Пустая замена означает отзыв просьбы.
+
+    Само наличие «нет» не доказывает коррекцию («добавь задачу проверить,
+    есть билет или нет»). Роутер проверяет левую часть по реестру.
+    """
+    visible = unquoted(text)
+    if _SPLIT_BLOCK_HEAD_RE.match(strip_polite(visible).strip()):
+        return None
+    for cue in reversed(list(_REPAIR.finditer(visible))):
+        left = text[:cue.start()].rstrip(_PUNCT)
+        if not left:
+            continue
+        right = text[cue.end():].strip(_PUNCT)
+        weak = (cue[0].lower() == "нет"
+                and not visible[:cue.start()].rstrip().endswith((",", "—", ".", ";"))
+                and not visible[cue.end():].lstrip().startswith((",", "—")))
+        if is_cancellation(right):
+            return Revision(left, "")
+        return Revision(left, right, weak)
+    # Отмена без вводной связки, в том числе в расшифровке без пунктуации.
+    cancel = _CANCEL_END.search(visible.rstrip(_PUNCT))
+    if cancel:
+        left = text[:cancel.start()].rstrip(_PUNCT)
+        if left:
+            return Revision(left, "")
+    return None
 
 
 _SPLIT_BLOCK_HEAD_RE = re.compile(
@@ -80,7 +142,7 @@ def split_units(text: str) -> list[tuple[str, str]]:
         return [(s, "")]
     units: list[tuple[str, str]] = []
     pos, sep = 0, ""
-    for m in _SPLIT_RE.finditer(s):
+    for m in _SPLIT_RE.finditer(unquoted(s)):
         if m.start() == 0 or m.end() >= len(s):
             continue
         part = s[pos:m.start()].strip(" ,.;!?")
@@ -219,13 +281,16 @@ class UnitGuard:
     def __init__(self, declarations: Iterable[Declaration],
                  free_tail: Iterable[str] = ()):
         self._vocab: dict[str, set[str]] = {}
+        self._literal: dict[str, set[str]] = {}
         self._free_tail = set(free_tail)
         for d in declarations:
             vocab = self._vocab.setdefault(self.domain(d.id), set())
+            literal = self._literal.setdefault(self.domain(d.id), set())
             for chunk in (*d.triggers, d.desc):
                 for w in words(chunk):
                     if len(w) >= 3:
                         vocab.add(_stem(w))
+                        literal.add(w)
             if d.param is not None:
                 self._free_tail.add(d.id)
 
@@ -244,6 +309,9 @@ class UnitGuard:
             return True
         if word.isdigit() or re.fullmatch(r"\d+[%°]?", word):
             return True
+        # У потенциального глагола мало первых четырёх букв («пере…»).
+        if _IMPERATIVE_RE.search(word):
+            return word in self._literal.get(domain, ())
         return _stem(word) in self._vocab.get(domain, ())
 
     def _span(self, text: str, trigger: str,
@@ -357,8 +425,17 @@ class UnitGuard:
         # Чужой глагол в повелительном наклонении перед триггером («скинь
         # следующий трек другу») — просьба о другом, не эта команда.
         domain = self.domain(decl.id)
+        # При перестановке слов чужой глагол может быть и после объекта.
+        # _span already removed supported place and time slots. An
+        # unconsumed qualifier must not silently turn into the default
+        # location or target just because the classifier is offline.
+        if (domain in _DOMAIN_SLOTS and not self.takes_free_tail(decl.id)
+                and any(not self._allowed(w, domain) for w in words(after))):
+            return False
+        outside = prefix if self.takes_free_tail(decl.id) else prefix + words(after)
         return not any(len(w) >= 4 and _IMPERATIVE_RE.search(w)
-                       and not self._allowed(w, domain) for w in prefix)
+                       and not w.endswith("-нибудь") and not self._allowed(w, domain)
+                       for w in outside)
 
 
 # ── отложенное время ────────────────────────────────────────────────────

@@ -267,7 +267,10 @@ async def on_result(cmd_id: str | None, ok: bool, detail: str | None = "",
         if p.pending_said or p.speaking:
             log.info(f"[ack] cmd={cmd_id}: успех после «Выполняю.» — молча")
             return True
-        phrase, kind = choose(p.action, p.device_id, p.param), "ack"
+        from modules.state import _pending_commands
+        run = _pending_commands.get(cmd_id, {}).get("plan_run")
+        phrase = run.summary() if run else choose(p.action, p.device_id, p.param)
+        kind = "ack"
     else:
         phrase = status_phrase(detail) if status is not None else error_phrase(detail)
         kind = "error"

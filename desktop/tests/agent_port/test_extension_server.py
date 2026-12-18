@@ -22,7 +22,7 @@ AGENT_DIR = Path(__file__).resolve().parents[2]
 
 def load_ext_server():
     """Загружает core/extension_server.py standalone (как agent.run)."""
-    sys.path.insert(0, str(AGENT_DIR))
+    sys.path.append(str(AGENT_DIR))
     spec = importlib.util.spec_from_file_location(
         "extension_server_under_test", AGENT_DIR / "core" / "extension_server.py")
     module = importlib.util.module_from_spec(spec)

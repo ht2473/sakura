@@ -15,7 +15,7 @@ from datetime import datetime
 import config
 from config import get_active_key, mark_key_used, MAIN_MODEL, BACKGROUND_MODEL_CHAIN  # noqa: F401 (compat for tests)
 from memory.memory import (
-    add_to_history, get_history, clear_history,
+    get_history, clear_history,
     needs_daily_analysis, mark_analysis_done,
     save_session_summary, clear_session_summary,
 )
@@ -41,7 +41,7 @@ _TRIVIAL_TURN_RE = re.compile(
 
 _buffer_lock = threading.Lock()
 _extract_buffer: list[tuple[str, str]] = []
-_idle_flush_task: asyncio.Task | None = None
+_idle_flush_timer: asyncio.TimerHandle | None = None
 
 
 def _parse_json_dict(raw: str) -> dict | None:
@@ -160,10 +160,12 @@ def _is_trivial_turn(user_message: str) -> bool:
 
 async def clean_slate():
     """Полный сброс памяти Сакуры."""
+    from sakura_core.bridge import get_router
+    get_router().session.cancel()
     clear_history()
     clear_session_summary()
     with _buffer_lock:
-        _extract_buffer.clear()
+        _take_buffer()
 
     from memory.memory import MEMORY_FILE, _atomic_write
     empty = {
@@ -201,7 +203,11 @@ async def _resolve_mem0_fact(cat: str, item: str, layer: str) -> str:
     """Mem0-разрешение конфликтов с существующей памятью: ADD | UPDATE(id) | DELETE(id) | NOOP."""
     from sakura_core.llm import generate as _llm_generate
     from google.genai import types
-    from modules.memory_validator import get_contradiction_candidates
+    from modules.memory_validator import get_contradiction_candidates, validate_fact
+    from modules.intimacy_mode import is_intimate_content
+
+    if not write_gate_open() or is_intimate_content(item) or not validate_fact(item, cat)[0]:
+        return ""
 
     candidates = await asyncio.to_thread(find_similar_candidates, cat, item, 0.78, 3)
     seen_ids = {c["id"] for c in candidates}
@@ -252,7 +258,8 @@ async def _resolve_mem0_fact(cat: str, item: str, layer: str) -> str:
 
     ops = (parsed or {}).get("ops") if isinstance(parsed, dict) else None
     if not isinstance(ops, list) or not ops:
-        ok = await asyncio.to_thread(db_add_to_category, cat, item, layer)
+        # A failed conflict check must not silently discard a new date or number.
+        ok = await asyncio.to_thread(db_add_to_category, cat, item, layer, semantic_merge=False)
         return f"ADD:{cat}" if ok is not False else ""
 
     actions_done: list[str] = []
@@ -263,17 +270,22 @@ async def _resolve_mem0_fact(cat: str, item: str, layer: str) -> str:
         op = str(entry.get("op") or "").strip().upper()
         target_id = entry.get("target_id")
         new_text = str(entry.get("text") or item).strip()
-        if op == "NOOP":
+        if not write_gate_open() or op == "NOOP":
             continue
-        if op == "UPDATE" and isinstance(target_id, int) and target_id in valid_ids:
-            res = await asyncio.to_thread(update_memory, target_id, new_text)
+        if op in ("UPDATE", "ADD") and (
+            not validate_fact(new_text, cat)[0] or is_intimate_content(new_text)
+        ):
+            continue
+        if op == "UPDATE" and type(target_id) is int and target_id in valid_ids:
+            res = await asyncio.to_thread(update_memory, target_id, new_text, layer=layer)
             if res:
                 actions_done.append(f"UPDATE#{target_id}:{cat}")
-        elif op == "DELETE" and isinstance(target_id, int) and target_id in valid_ids:
+        elif op == "DELETE" and type(target_id) is int and target_id in valid_ids:
             if await asyncio.to_thread(delete_memory, target_id):
                 actions_done.append(f"DELETE#{target_id}:{cat}")
         elif op == "ADD":
-            ok = await asyncio.to_thread(db_add_to_category, cat, new_text, layer)
+            # A resolved ADD is independent even if its vector is nearly identical.
+            ok = await asyncio.to_thread(db_add_to_category, cat, new_text, layer, semantic_merge=False)
             if ok is not False:
                 actions_done.append(f"ADD:{cat}")
     return ", ".join(actions_done)
@@ -395,40 +407,43 @@ async def _process_extract_batch(turns: list[tuple[str, str]]) -> None:
         log.error(f"Memory extraction error: {e}")
 
 
+def _take_buffer():
+    """Called under _buffer_lock. A scheduled timer never owns dialogue data."""
+    global _idle_flush_timer
+    if _idle_flush_timer is not None:
+        _idle_flush_timer.cancel()
+        _idle_flush_timer = None
+    turns = list(_extract_buffer)
+    _extract_buffer.clear()
+    return turns
+
+
 async def flush_memory_batch() -> None:
-    """Принудительно сбросить накопленный батч экстракции памяти."""
-    global _idle_flush_task
     with _buffer_lock:
-        turns = list(_extract_buffer)
-        _extract_buffer.clear()
-        task = _idle_flush_task
-        _idle_flush_task = None
-    if task is not None and task is not asyncio.current_task() and not task.done():
-        task.cancel()
+        turns = _take_buffer()
     if turns:
         await _process_extract_batch(turns)
 
 
 def _schedule_idle_flush() -> None:
-    global _idle_flush_task
+    global _idle_flush_timer
     idle_s = float(getattr(config, "MEMORY_EXTRACT_IDLE_S", 300.0) or 0.0)
+    if _idle_flush_timer is not None:
+        _idle_flush_timer.cancel()
     if idle_s <= 0:
         return
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    if _idle_flush_task is not None and not _idle_flush_task.done():
-        _idle_flush_task.cancel()
 
-    async def _wait_and_flush():
-        try:
-            await asyncio.sleep(idle_s)
-            await flush_memory_batch()
-        except asyncio.CancelledError:
-            pass
+    def fire():
+        from sakura_core.tasks import spawn
+        with _buffer_lock:
+            if _idle_flush_timer is not timer:
+                return
+            turns = _take_buffer()
+        if turns:
+            spawn(_process_extract_batch(turns), name="memory-batch-idle-flush")
 
-    _idle_flush_task = loop.create_task(_wait_and_flush(), name="memory-batch-idle-flush")
+    timer = asyncio.get_running_loop().call_later(idle_s, fire)
+    _idle_flush_timer = timer
 
 
 async def extract_and_remember(user_message: str, reply: str, *, force: bool = False):
@@ -447,12 +462,7 @@ async def extract_and_remember(user_message: str, reply: str, *, force: bool = F
     with _buffer_lock:
         _extract_buffer.append((user_message, reply))
         if force or explicit or len(_extract_buffer) >= batch_size:
-            ready_turns = list(_extract_buffer)
-            _extract_buffer.clear()
-            task = _idle_flush_task
-            globals()["_idle_flush_task"] = None
-            if task is not None and not task.done():
-                task.cancel()
+            ready_turns = _take_buffer()
         else:
             _schedule_idle_flush()
             return False

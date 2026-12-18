@@ -33,12 +33,22 @@ _lock = threading.Lock()
 _last_spoken: dict[str, float] = {}
 _current_level: dict[str, str] = {}  # device_id → уровень текущей игры (для window_watcher)
 _current_game_state: dict[str, dict] = {}  # device_id → GameState (от HUD/телеметрии)
+_received_at: dict[str, float] = {}
 
 
 def set_game_state(device: str, state: dict) -> None:
     """Сохраняет актуальный срез метрик HUD/телеметрии игры на устройстве."""
     if isinstance(state, dict):
         _current_game_state[device or "laptop"] = state
+        _received_at[device or "laptop"] = time.monotonic()
+
+
+def fresh_game_state(device: str) -> Optional[dict]:
+    """HUD sends a heartbeat every 12 s. Allow two missed updates."""
+    at = _received_at.get(device)
+    if at is not None and 0 <= time.monotonic() - at <= 36:
+        return _current_game_state.get(device)
+    return None
 
 
 def get_game_state(device: str = "laptop") -> Optional[dict]:
@@ -48,6 +58,7 @@ def get_game_state(device: str = "laptop") -> Optional[dict]:
 
 def clear_game_state(device: str = "laptop") -> None:
     _current_game_state.pop(device or "laptop", None)
+    _received_at.pop(device or "laptop", None)
 
 
 def _load(path: str = DATA_FILE) -> dict:

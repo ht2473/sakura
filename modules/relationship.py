@@ -114,13 +114,10 @@ def check_milestone() -> Optional[dict]:
     days      = get_relationship_age_days()
     notified  = set(_get("notified_milestones") or [])
 
-    for threshold, label in sorted(MILESTONES.items()):
+    for threshold, label in sorted(MILESTONES.items(), reverse=True):
         if days >= threshold and str(threshold) not in notified:
-            notified.add(str(threshold))
-            _set("notified_milestones", list(notified))
-
             prompt = (
-                f"Сегодня ровно {label} как Сакура запущена. {days} дней вместе. "
+                f"Мы вместе уже {days} дней. Пройден рубеж — {label}. "
                 "Отметь это — одной фразой, по-своему. "
                 "Не говори 'поздравляю' или 'ура'. "
                 "Просто оброни что-то тёплое и своё."
@@ -129,6 +126,13 @@ def check_milestone() -> Optional[dict]:
             return {"days": threshold, "actual_days": days, "label": label, "prompt": prompt}
 
     return None
+
+
+def mark_milestone(days):
+    # A late start should not trigger a backlog of obsolete anniversaries.
+    notified = set(_get("notified_milestones") or [])
+    notified.update(str(d) for d in MILESTONES if d <= days)
+    _set("notified_milestones", sorted(notified))
 
 
 # ── Органическая близость (№35) ───────────────────────────────────────

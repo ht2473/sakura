@@ -122,6 +122,8 @@ class MediaRouter:
 
     def plan(self, action: str, arg: str = "") -> Route | None:
         """None — действие не медиа. Иначе маршрут: встроенный плеер или внешний путь."""
+        if not arg and action in ("music.play", "music:play", "music.pause", "music:pause"):
+            return Route("builtin", "music", action[6:], None) if self.active("music") else Route("external")
         c = canonical(action)
         if c is None:
             return None

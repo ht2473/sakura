@@ -224,9 +224,12 @@ def is_pc(device_id: str) -> bool:
         kind = (KNOWN_DEVICES.get(device_id) or {}).get("type")
     except Exception:
         kind = None
+    name = (device_id or "").casefold()
+    if name in {"phone", "watch", "wear"} or name.startswith(("watch-", "watch_", "phone-", "phone_")):
+        return False
     if kind:
-        return kind != "phone"
-    return "phone" not in (device_id or "").lower()
+        return kind not in {"phone", "watch", "wear"}
+    return "phone" not in name
 
 
 def get_master_presence(connected=None) -> dict:

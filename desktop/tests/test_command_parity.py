@@ -67,6 +67,8 @@ def rec(monkeypatch):
     monkeypatch.setattr(music, "music_command", _async(calls, "music.music_command"))
     monkeypatch.setattr(browser, "youtube_player_cmd", _sync(calls, "browser.youtube_player_cmd", "ok"))
     monkeypatch.setattr(yamusic_app, "open_wave", _sync(calls, "yamusic_app.open_wave", True))
+    monkeypatch.setattr(yamusic_app, "play", _sync(calls, "yamusic_app.play", True))
+    monkeypatch.setattr(yamusic_app, "pause", _sync(calls, "yamusic_app.pause", True))
     monkeypatch.setattr(yamusic_app, "play_pause", _sync(calls, "yamusic_app.play_pause", True))
     monkeypatch.setattr(kettle, "kettle_command", _async(calls, "kettle.kettle_command"))
 
@@ -129,6 +131,7 @@ def _patch_hands_side_effects(monkeypatch) -> list:
 def _agent(calls):
     a = agent_module.Agent.__new__(agent_module.Agent)
     a._ws = FakeWS()
+    a.vision = SimpleNamespace(capture=_sync(calls, "vision.capture", {"status": "ok", "image": "QUJD"}))
     # game_mode исполняется событием шины (оверлей/интерфейс) — тоже записываем.
     a.bus = SimpleNamespace(emit=lambda ev, **k: calls.append(("bus." + ev, (k,))))
     a.server_link = None

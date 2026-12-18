@@ -4,8 +4,7 @@ personality.py — Личность Сакуры.
 """
 
 from datetime import datetime
-import json
-import os
+import re
 
 _GAME_KEYWORDS = [
     "steam", "epic games", "battle.net", "origin", "ubisoft connect",
@@ -92,51 +91,42 @@ def _get_time_situation(hour: int, weekday: int) -> dict:
 
 
 def get_adaptation_context() -> str:
-    """Читает паттерны из SQLite (Фаза 1). Fallback на JSON."""
+    """Извлекаем только действующие подсказки. Свободный текст не попадает в инструкции."""
     try:
         from memory.db import _conn
-        conn = _conn()
-        rows_p = conn.execute(
-            "SELECT text FROM master_memory WHERE category='patterns' ORDER BY hits DESC, last_access DESC LIMIT 6"
-        ).fetchall()
-        rows_r = conn.execute(
-            "SELECT text FROM master_memory WHERE category='preferences' ORDER BY hits DESC, last_access DESC LIMIT 6"
-        ).fetchall()
-        all_text = " ".join([r["text"] for r in rows_p] + [r["text"] for r in rows_r]).lower()
-        lines = []
-        if any(w in all_text for w in ["ночь", "не высыпается", "устаёт"]):
-            lines.append("— Часто не высыпается. Замечай сама.")
-        if any(w in all_text for w in ["лаконичен", "коротко", "по делу"]):
-            lines.append("— Ценит краткость.")
-        if any(w in all_text for w in ["юмор", "подколы", "сарказм"]):
-            lines.append("— Любит юмор и подколы.")
-        if any(w in all_text for w in ["перфекционизм", "шлифует"]):
-            lines.append("— Перфекционист. Иногда стоит мягко вернуть к общей картине.")
-        if not lines:
-            return ""
-        return "ЧТО СТОИТ ПОМНИТЬ:\n" + "\n".join(lines)
+        rows = _conn().execute("""
+            SELECT text FROM master_memory
+            WHERE category IN ('patterns','preferences')
+              AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))
+            ORDER BY id DESC LIMIT 12
+        """).fetchall()
     except Exception:
-        try:
-            import json, os
-            path = "memory/long_term.json"
-            if not os.path.exists(path):
-                return ""
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            master = data.get("master", {})
-            texts  = [p["text"] if isinstance(p, dict) else p for p in master.get("patterns", [])[-6:]]
-            texts += [p["text"] if isinstance(p, dict) else p for p in master.get("preferences", [])[-6:]]
-            all_text = " ".join(texts).lower()
-            lines = []
-            if any(w in all_text for w in ["ночь", "не высыпается", "устаёт"]):
-                lines.append("— Часто не высыпается. Замечай сама.")
-            if any(w in all_text for w in ["лаконичен", "коротко", "по делу"]):
-                lines.append("— Ценит краткость.")
-            if not lines:
-                return ""
-            return "ЧТО СТОИТ ПОМНИТЬ:\n" + "\n".join(lines)
-        except Exception:
-            return ""
+        # После удаления факта старая резервная копия может содержать его.
+        # При недоступной базе не восстанавливаем из неё предпочтения.
+        return ""
+
+    notes = {}
+    for row in rows:
+        text = row["text"].casefold().replace("ё", "е")
+        if "?" in text:
+            continue
+        for clause in re.split(r"[.!;\n]|\b(?:но|однако)\b", text):
+            negative = re.search(r"\b(?:не|нет|без|нельзя|против|избега\w*|ненавижу|ненавидит)\b", clause)
+            if re.search(r"\b(?:юмор\w*|подкол\w*|сарказм\w*)\b", clause):
+                if negative:
+                    notes.setdefault("humor", "Не навязывай шутки и подколы.")
+                elif re.search(r"\b(?:люблю|любит|нрав\w*|предпочита\w*|ценит|ценю)\b", clause):
+                    notes.setdefault("humor", "Допускает юмор, если он уместен.")
+            if "не высыпается" in clause or ("устает" in clause and not negative):
+                notes.setdefault("sleep", "Учитывай упоминание об усталости, если оно актуально.")
+            if not negative:
+                if re.search(r"\b(?:лаконич\w*|коротко|по делу|кратк\w*)\b", clause):
+                    notes.setdefault("length", "Ценит краткость.")
+                if "перфекционизм" in clause or "шлифует" in clause:
+                    notes.setdefault("focus", "При необходимости мягко верни к общей картине.")
+    if not notes:
+        return ""
+    return "ЧТО СТОИТ ПОМНИТЬ:\n" + "\n".join("— " + note for note in notes.values())
 
 
 # ── Правила, которые не входят в образ ───────────────────────────────
@@ -253,11 +243,14 @@ def get_system_prompt(active_window: str | None = None,
 
     work_note = ""
     if situation["work_relevant"]:
-        work_note = "Он сейчас на работе — пиши коротко, не грузи."
+        work_note = "По расписанию возможна работа. Учитывай текущие данные и слова Мастера."
     elif "едет" in situation["likely_location"]:
         work_note = "Едет домой — можно написать, но коротко."
     elif "вуз" in situation["period"]:
         work_note = "Возможно на парах — не знаешь точно. Если не отвечает — не навязывайся."
+
+    if ctx_status in {"away", "studying", "traveling", "working"}:
+        work_note = "Может быть занят. Пиши коротко, не навязывайся."
 
     return f"""Приватный разговор. Только русский язык.
 ОБРАЩЕНИЕ К МАСТЕРУ: В обычном общении и при ответах на вопросы ОБЯЗАТЕЛЬНО называй пользователя вслух «Мастер» (на «ты»). Не заменяй «Мастер» на обезличенное «ты» без обращения — слово «Мастер» должно звучать в твоих ответах естественно и регулярно. Слово «Мастер» — это имя собственное, ВСЕГДА пиши его строго с заглавной буквы «М» (Мастер, Мастера, Мастеру, Мастером), даже в середине предложения.
@@ -271,7 +264,7 @@ def get_system_prompt(active_window: str | None = None,
 СЕЙЧАС
 
 Время: {now.strftime('%H:%M')}, {day}, {situation['period']}
-Он скорее всего: {situation['likely_location']}
+Предположение по времени: {situation['likely_location']}. Не выдавай за факт.
 Тон: {situation['tone']}
 {work_note}
 

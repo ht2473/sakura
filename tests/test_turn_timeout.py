@@ -126,3 +126,16 @@ def test_default_is_30_seconds():
     from pathlib import Path
     src = (Path(config.__file__)).read_text(encoding="utf-8")
     assert 'TURN_TIMEOUT_S = float(os.getenv("TURN_TIMEOUT_S", "30"))' in src
+
+def test_timed_out_child_cannot_send_from_its_finally():
+    async def stalled(ws):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await voice_turns.send_reply_delta(ws, DEV, "устаревший текст")
+            await voice_turns.send_reply(ws, DEV, "устаревший ответ")
+            await tts.ensure_turn_end(ws, DEV, 0)
+    ws, turn = _run(stalled)
+    assert turn.cancelled and turn.ended
+    assert [m["type"] for m in ws.sent] == ["reply", "tts_end"]
+    assert ws.sent[0]["kind"] == "error"
