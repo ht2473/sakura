@@ -994,16 +994,16 @@ def _make_audio_sender(websocket, device_id: str):
     """Фабрика отправщиков аудио-пакетов на устройство."""
     async def send_audio(data: bytes):
         # Ход вытеснен новым запросом устройства — запоздавший пакет не уходит.
-        if voice_turns.is_cancelled():
+        if not data or not voice_turns.can_deliver(websocket, device_id):
             return
         from sakura_core import turn_timing
-        turn_timing.mark("first_audio")
         await websocket.send(json.dumps(voice_turns.tag({
             "type":        "tts_chunk",
             "device_id":   device_id,
             "audio":       base64.b64encode(data).decode(),
             "sample_rate": TTS_SAMPLE_RATE,
         })))
+        turn_timing.mark("first_audio")
     return send_audio
 
 

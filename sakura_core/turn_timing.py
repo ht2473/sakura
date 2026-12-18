@@ -24,7 +24,7 @@ import asyncio
 import logging
 import statistics
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 
 import config
 
@@ -35,6 +35,8 @@ STAGES = ("verdict", "first_token", "stage1_start", "first_audio", "llm_done", "
 REPORT_FALLBACK_S = 30.0
 
 _samples: list[tuple[str, dict[str, float]]] = []
+# Independent of the periodic log reset. Do not retain Turn, device or text.
+recent_audio: deque[tuple[bool, float | None]] = deque(maxlen=200)
 _summary_task: asyncio.Task | None = None
 
 
@@ -80,6 +82,7 @@ def maybe_report(t, force: bool = False) -> None:
     if not force and not (t.ended or t.cancelled):
         return
     t.reported = True
+    recent_audio.append((bool(t.cancelled), t.marks.get("first_audio")))
     log.info(line(t))
     if not t.cancelled:
         _samples.append((t.kind, dict(t.marks)))
@@ -112,6 +115,8 @@ def summary(samples=None) -> list[str]:
     out = []
     for kind in sorted(by_kind):
         stages = by_kind[kind]
+        if not stages:
+            continue
         n = max(len(v) for v in stages.values())
         parts = [f"{k} p50={statistics.median(stages[k]):.0f} p90={_pct(stages[k], 0.9):.0f}"
                  for k in STAGES if stages.get(k)]

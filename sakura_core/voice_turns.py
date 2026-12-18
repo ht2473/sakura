@@ -149,12 +149,22 @@ def reply_text(text: str) -> str:
 REPLY_KINDS = ("llm", "ack", "template", "error", "proactive", "confirm")
 
 
+def can_deliver(websocket, device_id):
+    """A reconnect must not inherit the previous socket's voice turn."""
+    from modules import state
+    turn = current()
+    if turn and (turn.cancelled or (turn.device_id == device_id and turn.ws is not None
+                                   and turn.ws is not websocket)):
+        return False
+    return websocket is not None and state.connected_devices.get(device_id, websocket) is websocket
+
+
 async def send_reply(websocket, device_id: str, text: str, kind: str = "llm") -> bool:
     """Текст ответа устройству (type=reply): {text, kind, turn_id, ts}.
 
     Только master-устройствам; вытесненный ход текст не шлёт. Ошибка
     отправки не ломает ход. True — сообщение ушло."""
-    if websocket is None or is_cancelled():
+    if not can_deliver(websocket, device_id):
         return False
     from modules.ws_auth import is_master_device
     if not is_master_device(device_id):
@@ -179,7 +189,7 @@ async def send_reply(websocket, device_id: str, text: str, kind: str = "llm") ->
 
 async def send_reply_delta(websocket, device_id: str, delta: str) -> bool:
     """Потоковый кусочек текста ответа (type=reply_chunk) для живого вывода в UI."""
-    if not delta or websocket is None or is_cancelled():
+    if not delta or not can_deliver(websocket, device_id):
         return False
     from modules.ws_auth import is_master_device
     if not is_master_device(device_id):
