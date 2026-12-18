@@ -200,7 +200,7 @@ def _register_commands():
     """Register all TG command handlers as thin wrappers."""
     from adapters.commands import (
         cmd_help_impl, cmd_health_impl, cmd_restart_impl, cmd_start_impl,
-        cmd_status_impl, cmd_budget_impl, cmd_memory_impl, cmd_tasks_impl, cmd_clear_impl,
+        cmd_status_impl, cmd_budget_impl, cmd_diagnostics_impl, cmd_memory_impl, cmd_tasks_impl, cmd_clear_impl,
         cmd_clean_slate_impl, cmd_guests_impl, cmd_vip_impl, cmd_trusted_impl,
         cmd_users_impl, cmd_unvip_impl, cmd_block_impl,
         cmd_pair_impl, cmd_devices_impl, cmd_revoke_impl,
@@ -212,6 +212,7 @@ def _register_commands():
     dp.message(Command("restart"))(_master_only(cmd_restart_impl))
     dp.message(CommandStart())(_master_only(cmd_start_impl, ask_gemini=ask_gemini))
     dp.message(Command("budget"))(_master_only(cmd_budget_impl))
+    dp.message(Command("diagnostics"))(_master_only(cmd_diagnostics_impl))
     dp.message(Command("status"))(_master_only(cmd_status_impl))
     dp.message(Command("memory"))(_master_only(cmd_memory_impl))
     dp.message(Command("tasks"))(_master_only(cmd_tasks_impl))

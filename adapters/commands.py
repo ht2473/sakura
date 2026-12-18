@@ -5,6 +5,7 @@ Thin @dp wrappers stay in telegram.py; logic lives here.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import time
@@ -29,13 +30,17 @@ async def cmd_help_impl(message: "Message"):
 
 
 async def cmd_health_impl(message: "Message"):
+    await message.answer(await asyncio.to_thread(_health_report))
+
+
+def _health_report():
     import psutil
     cpu  = psutil.cpu_percent(interval=0.5)
     ram  = psutil.virtual_memory()
     disk = psutil.disk_usage("/")
-    load = os.getloadavg()
+    load = psutil.getloadavg()
     up   = int(time.monotonic() - _get_start_time())
-    await message.answer(
+    return (
         f"Сервер:\n"
         f"CPU: {cpu:.0f}%  |  load: {load[0]:.2f} {load[1]:.2f} {load[2]:.2f}\n"
         f"RAM: {ram.percent:.0f}% ({ram.used >> 20} / {ram.total >> 20} МБ)\n"
@@ -64,8 +69,14 @@ async def cmd_status_impl(message: "Message"):
     await message.answer(get_device_status())
 
 
+async def cmd_diagnostics_impl(message: "Message"):
+    if message.chat.type != "private" or not _is_master(message):
+        return
+    from sakura_core.diagnostics import report
+    await message.answer(await report(), parse_mode=None)
+
+
 async def cmd_budget_impl(message: "Message"):
-    import asyncio
     from sakura_core import spending
     if message.chat.type != "private" or not _is_master(message):
         return

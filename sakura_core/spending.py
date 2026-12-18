@@ -173,6 +173,15 @@ class Ledger:
             self.db.execute("""UPDATE charges SET amount=amount+?,pending=pending-1
                 WHERE month=? AND route=? AND model=?""", (delta, *key))
 
+    def totals(self):
+        """Only numeric aggregates, including reservations, for diagnostics."""
+        period = month()
+        with self.lock:
+            amount, calls, pending = self.db.execute(
+                "SELECT SUM(amount), SUM(calls), SUM(pending) FROM charges WHERE month=?",
+                (period,)).fetchone()
+        return self.initial(period) + (amount or 0), self.limit, calls or 0, pending or 0
+
     def report(self):
         period = month()
         with self.lock:
