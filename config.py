@@ -52,8 +52,10 @@ VOICE_GATE_WAIT_S = float(os.getenv("VOICE_GATE_WAIT_S", "3.0"))
 # LLM-разбор намерений (sakura_core/llm.py parse_intent): дольше не ждём —
 # роутер переходит на локальный разбор. Держать меньше VOICE_GATE_WAIT_S.
 INTENT_TIMEOUT_S = float(os.getenv("INTENT_TIMEOUT_S", "2.5"))
-# Порог уверенности LLM-разбора: ниже — считаем реплику разговором.
+# Порог уверенности LLM-разбора: ниже INTENT_MIN_CONFIDENCE, но не ниже
+# INTENT_CLARIFY_MIN_CONFIDENCE — задаём короткий уточняющий вопрос вместо сброса в чат.
 INTENT_MIN_CONFIDENCE = float(os.getenv("INTENT_MIN_CONFIDENCE", "0.70"))
+INTENT_CLARIFY_MIN_CONFIDENCE = float(os.getenv("INTENT_CLARIFY_MIN_CONFIDENCE", "0.50"))
 # Стилизация справочного ответа команды (sakura_core/stylize.py): не успела —
 # звучит исходный текст.
 STYLIZE_TIMEOUT_S = float(os.getenv("STYLIZE_TIMEOUT_S", "0.8"))
@@ -120,6 +122,13 @@ MEMORY_EXTRACT_BATCH_SIZE = max(1, int(os.getenv("MEMORY_EXTRACT_BATCH_SIZE", "6
 MEMORY_EXTRACT_IDLE_S = float(os.getenv("MEMORY_EXTRACT_IDLE_S", "300"))
 # Предел длины голосового ответа (символов, по границе предложения); 0 — нет.
 VOICE_MAX_CHARS = max(0, int(os.getenv("VOICE_MAX_CHARS", "320") or 0))
+# Слой «души» в системном промпте (self_memory, narrative, identity_model,
+# secret_diary, relationship/closeness, mood_arc, revenge, return, version,
+# season, jp, fortune, habits, interests, style, trigger).
+# В коде по умолчанию "1" ради обратной совместимости; на проде ставится SOUL_LAYER=0.
+SOUL_LAYER = _flag("SOUL_LAYER", "1")
+# Контекстное кеширование статического префикса системного промпта Gemini API.
+GEMINI_CONTEXT_CACHE = _flag("GEMINI_CONTEXT_CACHE", "0")
 # Сводка [turn] p50/p90 — раз в столько секунд.
 TURN_STATS_PERIOD_S = float(os.getenv("TURN_STATS_PERIOD_S", "3600"))
 
@@ -424,3 +433,4 @@ def mark_key_exhausted(key: str):
 EPISODES_LOG_COMMANDS = os.getenv("EPISODES_LOG_COMMANDS", "0").strip().lower() in ("1", "true", "yes")
 PROFILE_PATH = os.getenv("PROFILE_PATH", "memory/profile_v2.json")
 SCENARIOS_PATH = os.getenv("SCENARIOS_PATH", "memory/scenarios.json")
+DIALOG_CONTEXT_PATH = os.getenv("DIALOG_CONTEXT_PATH", "memory/dialog_context.json")

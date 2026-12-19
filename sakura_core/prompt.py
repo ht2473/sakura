@@ -140,6 +140,13 @@ VOICE_LIGHT_DROP = frozenset({
     "graph", "vps", "threads", "focus", "screen", "timeline",
     "achievements", "patterns", "interests", "habits", "summary", "tasks",
 })
+# Блоки «слоя души», которые отключаются при SOUL_LAYER=0.
+# Память о Мастере, граф, задачи, резюме, контекст устройств/экрана, правила
+# и возможности остаются активными.
+SOUL_LAYER_DROP = frozenset({
+    "self", "narrative", "identity_model", "return", "version",
+    "habits", "jp", "fortune", "trigger", "style", "interests",
+})
 # Блоки лёгкого профиля, которые возвращаются, если запрос о них (регулярки
 # по тексту запроса, без учёта регистра; «ё» читается как «е»).
 _ON_DEMAND = (
@@ -261,7 +268,7 @@ async def _build_system(
         except Exception as e:
             log.debug(f"[prompt] identity: {type(e).__name__}: {e}")
         self_blk, session_blk = await asyncio.gather(
-            _block("self", _self_ctx),
+            _block("self", _self_ctx) if soul_on else asyncio.sleep(0, result=("self", "")),
             _block("session", _session_ctx),
         )
         return "identity", (persona, self_blk[1], session_blk[1])
@@ -414,18 +421,20 @@ async def _build_system(
         from modules.tasks import get_tasks_context
         return get_tasks_context()
 
-    # Лёгкий голосовой профиль: выброшенные блоки не собираются вовсе.
-    drop = frozenset()
+    # Лёгкий голосовой профиль и SOUL_LAYER: выброшенные блоки не собираются вовсе.
+    import config as _cfg
+    soul_on = bool(getattr(_cfg, "SOUL_LAYER", True))
+    drop = frozenset() if soul_on else SOUL_LAYER_DROP
     if persona_mode == "intimate":
         # В 18+ сохраняем правила и память о Мастере, а рабочие/инструментальные блоки
         # и граф убираем для экономии лимита 16K TPM на gemma-4-31b-it.
-        drop = frozenset({
+        drop = drop | frozenset({
             "caps", "tasks", "summary", "coding", "apps", "fortune",
             "ctx_block", "graph",
         })
     elif profile == "light":
         on_demand = light_blocks_for(query)
-        drop = VOICE_LIGHT_DROP - on_demand
+        drop = drop | (VOICE_LIGHT_DROP - on_demand)
         if on_demand:
             # В строке [turn] — какие блоки вернул запрос (вне хода — no-op).
             from sakura_core import turn_timing

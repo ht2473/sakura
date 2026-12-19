@@ -316,10 +316,16 @@ async def ws_handler(websocket):
                     "tg_message": handle_tg_message,
                     "voice_command": handle_voice_command,
                 }
+                _SPAWNED_V1_HANDLERS = frozenset({
+                    "apps_list", "screen_context", "command_result", "kettle_ready",
+                    "game_session_start", "game_event", "game_session_end",
+                    "notification", "tg_message",
+                })
                 handler = HANDLERS.get(msg_type)
                 from sakura_core import proto_v2
                 if proto_v2.is_v2(msg_type):
-                    await proto_v2.handle(websocket, data, _ctx)
+                    spawn(proto_v2.handle(websocket, data, _ctx),
+                          name=f"v2-{msg_type}-{dev_from_msg}")
                 elif msg_type == "vision_request":
                     # «Спросить про окно»: модель думает секунды — задачей,
                     # цикл сокета читает дальше.
@@ -357,7 +363,11 @@ async def ws_handler(websocket):
                         lambda d=data, c=_ctx: handler(websocket, d, c),
                         speak=data.get("speak") is not False)
                 elif handler:
-                    await handler(websocket, data, _ctx)
+                    if msg_type in _SPAWNED_V1_HANDLERS:
+                        spawn(handler(websocket, data, _ctx),
+                              name=f"v1-{msg_type}-{dev_from_msg}")
+                    else:
+                        await handler(websocket, data, _ctx)
                 else:
                     log.warning(f"unknown msg_type: {msg_type}")
 

@@ -576,16 +576,101 @@ def _compact_catalog_desc(d: Declaration) -> str:
     return desc
 
 
-def build_llm_catalog(declarations: Iterable[Declaration]) -> str:
-    """Компактный каталог для LLM из id + param + краткого описания."""
-    lines = []
-    for d in declarations:
-        desc = _compact_catalog_desc(d)
+_CORE_CATALOG_IDS = frozenset({
+    "music.pause", "music.play", "music.next", "music.prev", "music.info",
+    "system.volume", "system.volume_up", "system.volume_down", "system.mute",
+    "task.add", "task.list", "task.done", "reminder.add",
+    "weather.get", "app.open", "kettle.boil", "kettle.boil_heat",
+    "browser.open", "screen.describe", "timer.set",
+})
+_QUERY_TOKEN_RE = re.compile(r"[а-яёa-z0-9]{2,}", re.IGNORECASE)
+
+
+def _norm_stem(word: str) -> str:
+    w = (word or "").lower().replace("ё", "е")
+    return w[:4] if len(w) >= 5 else w
+
+
+def select_declarations(
+    declarations: Iterable[Declaration],
+    query: str,
+    context: Optional[str] = None,
+    limit: int = 25,
+) -> list[Declaration]:
+    """Двухэтапный отбор: возвращает top-N наиболее релевантных деклараций для запроса."""
+    decls = list(declarations)
+    if limit <= 0 or len(decls) <= limit:
+        return decls
+    q_low = (query or "").lower().replace("ё", "е").strip()
+    q_tokens = set(_QUERY_TOKEN_RE.findall(q_low))
+    q_stems = {_norm_stem(t) for t in q_tokens if len(t) >= 3}
+    ctx_low = (context or "").lower()
+
+    scored: list[tuple[float, int, Declaration]] = []
+    for idx, d in enumerate(decls):
+        score = 0.0
+        if d.id in _CORE_CATALOG_IDS:
+            score += 0.6
+        if d.context and ctx_low and any(c.lower() in ctx_low for c in d.context):
+            score += 1.5
+        hay_id = d.id.lower().replace(".", " ").replace("_", " ")
+        hay_desc = (d.desc or "").lower().replace("ё", "е")
+        hay_trig = " ".join(t.lower().replace("ё", "е") for t in d.triggers)
+        for tok in q_tokens:
+            if tok in hay_trig:
+                score += 3.0
+            if tok in hay_desc:
+                score += 1.5
+            if tok in hay_id:
+                score += 1.8
+        for st in q_stems:
+            if len(st) >= 4:
+                if st in hay_trig:
+                    score += 1.6
+                elif st in hay_desc:
+                    score += 0.9
+                elif st in hay_id:
+                    score += 0.8
+        if any(t.lower().replace("ё", "е") in q_low for t in d.triggers if len(t) >= 3):
+            score += 4.0
+        scored.append((score, -idx, d))
+
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [d for _, _, d in scored[:limit]]
+
+
+def _format_catalog_line(d: Declaration, *, full_desc: bool = False) -> str:
+    if full_desc:
+        desc = re.sub(r"\s{2,}", " ", (d.desc or "")).strip()
+        if len(desc) > 120:
+            desc = desc[:117].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
         if d.param is not None:
-            lines.append(f"- {d.id} (param: {d.param.name}): {desc}")
-        else:
-            lines.append(f"- {d.id}: {desc}")
-    return "\n".join(lines)
+            req = f", {d.param.required}" if getattr(d.param, "required", None) else ""
+            return f"- {d.id} (param: {d.param.name}{req}): {desc}"
+        return f"- {d.id}: {desc}"
+    desc = _compact_catalog_desc(d)
+    if d.param is not None:
+        return f"- {d.id} (param: {d.param.name}): {desc}"
+    return f"- {d.id}: {desc}"
+
+
+def build_llm_catalog(
+    declarations: Iterable[Declaration],
+    query: Optional[str] = None,
+    context: Optional[str] = None,
+    *,
+    limit: int = 25,
+    full_desc: bool = False,
+) -> str:
+    """Каталог для LLM.
+
+    Без query — компактный полный список всех id (обратная совместимость).
+    С query — двухэтапный отбор top-N релевантных действий с полным описанием.
+    """
+    if query is not None and str(query).strip():
+        selected = select_declarations(declarations, str(query), context=context, limit=limit)
+        return "\n".join(_format_catalog_line(d, full_desc=True) for d in selected)
+    return "\n".join(_format_catalog_line(d, full_desc=full_desc) for d in declarations)
 
 
 # ── followup по имени на проводе ────────────────────────────────────────

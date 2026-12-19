@@ -7,13 +7,14 @@ import re
 import time
 from dataclasses import dataclass, field, replace
 from itertools import count
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sakura_core.nlu import words
-from sakura_core.causality import GUIDANCE, Proposal, Purpose, followup
+from sakura_core.causality import GUIDANCE, Link, Proposal, Purpose, followup
 from sakura_core import planning
 from sakura_core.plan_results import Run
-from sakura_core.object_memory import Description, ObjectMemory, mentions
+from sakura_core.object_memory import Description, Entity, ObjectMemory, mentions
 from sakura_core.reasoning import Conflict, Review, norm, review, scalar
 
 if TYPE_CHECKING:
@@ -243,6 +244,237 @@ class DialogContext:
         self.awaiting_goal: dict[str | None, float] = {}
         self._ids = count(1)
         self.transfer: PlanOffer | None = None
+        self._persist_path: Path | None = None
+        self._last_id_num = 0
+
+    def bind_persistence(self, path: str | Path) -> None:
+        """Включить атомарное сохранение/восстановление тем (только для живого процесса)."""
+        self._persist_path = Path(path)
+        self.load(self._persist_path)
+
+    def _next_id(self) -> str:
+        n = next(self._ids)
+        if n > self._last_id_num:
+            self._last_id_num = n
+        return f"t{n}"
+
+    def _topic_to_dict(self, topic: Topic, mono_now: float, wall_now: float) -> dict | None:
+        if topic.question is not None:
+            return None
+        ttl = topic.until - mono_now
+        if ttl <= 0:
+            return None
+        try:
+            from modules.intimacy_mode import is_intimate_content
+            blob = " ".join((topic.title, topic.last, topic.reply, topic.purpose.goal))
+            if is_intimate_content(blob):
+                return None
+        except Exception:
+            pass
+        entities = {}
+        for k, ent in topic.objects.entities.items():
+            entities[k] = {
+                "name": ent.name,
+                "category": ent.category,
+                "traits": list(ent.traits),
+                "properties": {pk: [pv[0], pv[1]] for pk, pv in ent.properties.items()},
+                "evidence": dict(ent.evidence),
+                "alternatives": {ak: list(av) for ak, av in ent.alternatives.items()},
+            }
+        purpose_d = {
+            "goal": topic.purpose.goal,
+            "inferred": topic.purpose.inferred,
+            "limits": list(topic.purpose.limits),
+            "links": [[lk.start, lk.end, lk.kind] for lk in topic.purpose.links],
+            "status": topic.purpose.status,
+        }
+        plan_d = None
+        if topic.plan and topic.plan.items:
+            plan_d = {
+                "items": [[it.label, it.state, it.note] for it in topic.plan.items],
+                "origin": topic.plan.origin,
+                "review": topic.plan.review,
+                "drafting": topic.plan.drafting,
+                "paused": topic.plan.paused,
+            }
+        return {
+            "id": topic.id,
+            "title": topic.title,
+            "expires_at": wall_now + ttl,
+            "keywords": sorted(topic.keywords),
+            "last": topic.last,
+            "reply": topic.reply,
+            "revision": topic.revision,
+            "window_key": topic.window_key,
+            "history": [[a, b] for a, b in topic.history],
+            "objects": entities,
+            "purpose": purpose_d,
+            "plan": plan_d,
+            "ratable": topic.ratable,
+        }
+
+    def _topic_from_dict(self, data: dict, mono_now: float, wall_now: float) -> Topic | None:
+        try:
+            ttl = float(data.get("expires_at", 0.0)) - wall_now
+            if ttl <= 0:
+                return None
+            tid = str(data.get("id") or "")
+            if not tid:
+                return None
+            obj_mem = ObjectMemory()
+            for ek, ed in (data.get("objects") or {}).items():
+                if not isinstance(ed, dict) or not ed.get("name"):
+                    continue
+                obj_mem.entities[str(ek)] = Entity(
+                    name=str(ed["name"]),
+                    category=str(ed.get("category") or ""),
+                    traits=tuple(str(x) for x in (ed.get("traits") or ())),
+                    properties={
+                        str(pk): (str(pv[0]), str(pv[1]))
+                        for pk, pv in (ed.get("properties") or {}).items()
+                        if isinstance(pv, (list, tuple)) and len(pv) == 2
+                    },
+                    evidence={str(pk): str(pv) for pk, pv in (ed.get("evidence") or {}).items()},
+                    alternatives={
+                        str(ak): tuple(str(x) for x in av)
+                        for ak, av in (ed.get("alternatives") or {}).items()
+                        if isinstance(av, (list, tuple))
+                    },
+                )
+            pd = data.get("purpose") or {}
+            links = tuple(
+                Link(str(lk[0]), str(lk[1]), str(lk[2]))
+                for lk in (pd.get("links") or ())
+                if isinstance(lk, (list, tuple)) and len(lk) == 3
+            )
+            purpose = Purpose(
+                goal=str(pd.get("goal") or ""),
+                inferred=bool(pd.get("inferred", False)),
+                limits=tuple(str(x) for x in (pd.get("limits") or ())),
+                links=links,
+                status=str(pd.get("status") or ""),
+            )
+            plan = None
+            pld = data.get("plan")
+            if isinstance(pld, dict) and pld.get("items"):
+                items = tuple(
+                    planning.Item(str(it[0]), str(it[1]), str(it[2]))
+                    for it in pld["items"]
+                    if isinstance(it, (list, tuple)) and len(it) == 3
+                )
+                if items:
+                    plan = planning.Plan(
+                        items=items,
+                        origin=str(pld.get("origin") or ""),
+                        review=bool(pld.get("review", False)),
+                        drafting=bool(pld.get("drafting", False)),
+                        paused=bool(pld.get("paused", False)),
+                    )
+            return Topic(
+                id=tid,
+                title=str(data.get("title") or ""),
+                until=mono_now + ttl,
+                keywords={str(k) for k in (data.get("keywords") or ())},
+                last=str(data.get("last") or ""),
+                reply=str(data.get("reply") or ""),
+                revision=int(data.get("revision") or 0),
+                objects=obj_mem,
+                window_key=data.get("window_key"),
+                history=[
+                    (str(pair[0]), str(pair[1]))
+                    for pair in (data.get("history") or ())
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2
+                ],
+                purpose=purpose,
+                plan=plan,
+                ratable=bool(data.get("ratable", False)),
+            )
+        except Exception:
+            return None
+
+    def save(self, path: str | Path | None = None) -> bool:
+        """Атомарно сохранить активные (не приватные) темы, цели и планы с TTL."""
+        target = Path(path) if path is not None else self._persist_path
+        if target is None:
+            return False
+        try:
+            self._expire()
+            mono_now = time.monotonic()
+            wall_now = time.time()
+            sources: dict[str, list[dict]] = {}
+            focus_ids: dict[str, str] = {}
+            for src, items in self._topics.items():
+                key = "__none__" if src is None else str(src)
+                serialized = [
+                    d for t in items
+                    if (d := self._topic_to_dict(t, mono_now, wall_now)) is not None
+                ]
+                if serialized:
+                    sources[key] = serialized
+                    foc = self._focus.get(src)
+                    if foc and foc.question is None and any(d["id"] == foc.id for d in serialized):
+                        focus_ids[key] = foc.id
+            payload = {
+                "version": 1,
+                "saved_at": wall_now,
+                "next_id": self._last_id_num + 1,
+                "topics": sources,
+                "focus": focus_ids,
+            }
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(target.suffix + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(target)
+            return True
+        except Exception:
+            return False
+
+    def load(self, path: str | Path | None = None) -> int:
+        """Загрузить живые (не просроченные) темы из JSON. Возвращает число тем."""
+        target = Path(path) if path is not None else self._persist_path
+        if target is None or not target.is_file():
+            return 0
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return 0
+            mono_now = time.monotonic()
+            wall_now = time.time()
+            max_id = max(self._last_id_num, int(raw.get("next_id") or 1) - 1)
+            loaded = 0
+            self._topics.clear()
+            self._focus.clear()
+            focus_map = raw.get("focus") or {}
+            for key, raw_items in (raw.get("topics") or {}).items():
+                src: str | None = None if key == "__none__" else str(key)
+                items: list[Topic] = []
+                for entry in raw_items or ():
+                    if not isinstance(entry, dict):
+                        continue
+                    t = self._topic_from_dict(entry, mono_now, wall_now)
+                    if t is None:
+                        continue
+                    items.append(t)
+                    loaded += 1
+                    m = re.fullmatch(r"t(\d+)", t.id)
+                    if m:
+                        max_id = max(max_id, int(m.group(1)))
+                if items:
+                    self._topics[src] = items[-MAX_TOPICS:]
+                    fid = focus_map.get(key)
+                    if fid:
+                        foc = next((t for t in self._topics[src] if t.id == fid), None)
+                        if foc is not None:
+                            self._focus[src] = foc
+            self._last_id_num = max_id
+            self._ids = count(max_id + 1)
+            return loaded
+        except Exception:
+            return 0
+
+    def _autosave(self) -> None:
+        if self._persist_path is not None:
+            self.save(self._persist_path)
 
     def _expire(self) -> None:
         now = time.monotonic()
@@ -583,7 +815,7 @@ class DialogContext:
                     topic = alternatives[0]
         existing = topic is not None
         if not topic:
-            topic = Topic(f"t{next(self._ids)}", text[:120], 0, keywords=_keys(text[:120]),
+            topic = Topic(self._next_id(), text[:120], 0, keywords=_keys(text[:120]),
                           objects=incoming)
             if window:
                 topic.window_key = hash(window.casefold())
@@ -617,4 +849,5 @@ class DialogContext:
             return conflict.question()
         if turn is not None:
             turn.bind(topic, hint, referent)
+        self._autosave()
         return None

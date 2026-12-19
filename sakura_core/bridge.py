@@ -100,6 +100,7 @@ def get_router() -> Router:
             topic_search=TopicSearch.installed(),
             conversation=conversation_layer.try_handle,
         )
+        _router.session.dialog.bind_persistence(config.DIALOG_CONTEXT_PATH)
     return _router
 
 

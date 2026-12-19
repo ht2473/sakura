@@ -417,6 +417,11 @@ class Router:
             if extra and extra not in turn.hint:
                 turn.hint = "\n".join(filter(None, (turn.hint, extra)))
 
+        if owner and source:
+            exp_hint = experience.hint(source, clean)
+            if exp_hint:
+                dialog = {**(dialog or {}), "experience_hint": exp_hint}
+
         def prefetch():
             enrich()
             on_llm()
@@ -542,6 +547,11 @@ class Router:
                 decision.pending_payload["device_id"] = dialog["_device_id"]
             self.session.expect("clarify", action=decl.id,
                                 device=source, payload=decision.pending_payload)
+        elif decision.pending_kind == "confirm" and decision.source == "llm_clarify":
+            payload = dict(decision.pending_payload or {})
+            decl = self._by_id.get(payload.get("action", ""))
+            if decl is not None:
+                self.session.expect("confirm", action=decl.id, device=source, payload=payload)
         elif decision.action or decision.reply is not None:
             for step in decision.plan:
                 if step.param is not None:
@@ -624,15 +634,19 @@ class Router:
         if suggestion:
             dialog = {**dialog, "similar_topic": suggestion}
 
-        # 5. LLM — каталог из реестра; неизвестный id считаем разговором
+        # 5. LLM — двухэтапный отбор каталога (top-25 с полными описаниями)
         if self._parse is not None:
             if on_llm is not None:
                 # Точка параллелизма (п.2): разбор и подготовка голосового
                 # ответа идут одновременно.
                 on_llm()
+            dynamic_catalog = (
+                build_llm_catalog(self._declarations, query=cleaned, context=ctx, limit=25)
+                if self._declarations else self._catalog
+            )
+            parse_ctx = {"context": ctx, **(dialog or {})}
             try:
-                parsed = await self._parse(cleaned, self._catalog,
-                                           {"context": ctx, **(dialog or {})})
+                parsed = await self._parse(cleaned, dynamic_catalog, parse_ctx)
             except LlmUnavailable as e:
                 # Сбой — не вердикт «разговор»: пробуем локальный мягкий разбор.
                 log.warning("[router] LLM-разбор недоступен (%s) — локальный разбор", e)
@@ -817,8 +831,30 @@ class Router:
         """
         import config as _cfg
         min_conf = float(getattr(_cfg, "INTENT_MIN_CONFIDENCE", 0.70))
+        clarify_min = float(getattr(_cfg, "INTENT_CLARIFY_MIN_CONFIDENCE", 0.50))
         conf = float(getattr(parsed, "confidence", 1.0))
         if parsed.actions and conf < min_conf:
+            if conf >= clarify_min and len(parsed.actions) >= 1:
+                cand_id, cand_param = parsed.actions[0]
+                cand_decl = self._by_id.get(cand_id or "")
+                if cand_decl is not None:
+                    label = (cand_decl.desc or cand_decl.id).strip().rstrip(".")
+                    if len(label) > 70:
+                        label = label[:67].rsplit(" ", 1)[0] + "…"
+                    p_val = (cand_param or "").strip() or None
+                    if cand_decl.param is not None and not p_val:
+                        p_val = cand_decl.param.extract(cleaned)
+                    if cand_decl.param is not None and not p_val and cand_decl.param.required == "ask":
+                        return self._clarify(cand_decl, None)
+                    param_txt = f" ({p_val})" if p_val else ""
+                    log.debug("[router] средняя confidence=%.2f — уточнение: %s", conf, cand_decl.id)
+                    return Decision(
+                        None,
+                        "llm_clarify",
+                        pending_kind="confirm",
+                        pending_payload={"action": cand_decl.id, "param": p_val, "source": "llm_clarify"},
+                        reply=f"Уточню: вы просили «{label}»{param_txt}?",
+                    )
             log.debug("[router] низкая confidence=%.2f < %.2f — сброс в conversation: %r",
                       conf, min_conf, cleaned)
             return None

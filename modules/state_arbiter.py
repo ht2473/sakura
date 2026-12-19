@@ -44,23 +44,33 @@ def invalidate_emotion_cache() -> None:
     _emotion_cache = None
 
 
+def _soul_enabled() -> bool:
+    try:
+        import config
+        return bool(getattr(config, "SOUL_LAYER", True))
+    except Exception:
+        return True
+
+
 def _compute_emotion() -> str:
     """Возвращает одно слово-эмоцию для TTS-префикса.
     Приоритеты: revenge → время → stance."""
     global _last_emotion
+    soul_on = _soul_enabled()
     try:
         # Приоритет 90: обида/revenge
-        try:
-            from modules.emotional_memory import get_revenge_hint
-            h = get_revenge_hint()
-            if h:
-                result = "обиженная"
-                if result != _last_emotion:
-                    _log.info(f"[emotion] смена: {_last_emotion} → {result}")
-                    _last_emotion = result
-                return result
-        except Exception:
-            pass
+        if soul_on:
+            try:
+                from modules.emotional_memory import get_revenge_hint
+                h = get_revenge_hint()
+                if h:
+                    result = "обиженная"
+                    if result != _last_emotion:
+                        _log.info(f"[emotion] смена: {_last_emotion} → {result}")
+                        _last_emotion = result
+                    return result
+            except Exception:
+                pass
 
         # Приоритет: поздний час → усталая
         from datetime import datetime
@@ -73,17 +83,18 @@ def _compute_emotion() -> str:
             return result
 
         # Приоритет: высокая близость → нежная
-        try:
-            from modules.relationship import get_closeness_hint
-            close = get_closeness_hint()
-            if close and (" близк" in close.lower() or "родн" in close.lower()):
-                result = "нежная"
-                if result != _last_emotion:
-                    _log.info(f"[emotion] смена: {_last_emotion} → {result}")
-                    _last_emotion = result
-                return result
-        except Exception:
-            pass
+        if soul_on:
+            try:
+                from modules.relationship import get_closeness_hint
+                close = get_closeness_hint()
+                if close and (" близк" in close.lower() or "родн" in close.lower()):
+                    result = "нежная"
+                    if result != _last_emotion:
+                        _log.info(f"[emotion] смена: {_last_emotion} → {result}")
+                        _last_emotion = result
+                    return result
+            except Exception:
+                pass
 
         # Fallback: stance из mood_vector
         from modules.mood_vector import get_current
@@ -141,32 +152,34 @@ def get_state_block() -> str:
     base = base.split("\n")[0]
     lines.append(base)
 
-    # 2. МОДИФИКАТОРЫ — собираем кандидатов с приоритетами
+    # 2. МОДИФИКАТОРЫ — собираем кандидатов с приоритетами (SOUL_LAYER=1)
+    soul_on = _soul_enabled()
     modifiers = []
 
-    try:
-        from modules.emotional_memory import get_revenge_hint
-        h = get_revenge_hint()
-        if h:
-            modifiers.append((90, h.split("\n")[0]))
-    except Exception:
-        pass
+    if soul_on:
+        try:
+            from modules.emotional_memory import get_revenge_hint
+            h = get_revenge_hint()
+            if h:
+                modifiers.append((90, h.split("\n")[0]))
+        except Exception:
+            pass
 
-    try:
-        from modules.secret_diary import get_diary_mood_influence
-        h = get_diary_mood_influence()
-        if h:
-            modifiers.append((70, h.split("\n")[0]))
-    except Exception:
-        pass
+        try:
+            from modules.secret_diary import get_diary_mood_influence
+            h = get_diary_mood_influence()
+            if h:
+                modifiers.append((70, h.split("\n")[0]))
+        except Exception:
+            pass
 
-    try:
-        from modules.reflection import get_mood_arc
-        h = get_mood_arc()
-        if h:
-            modifiers.append((50, h.split("\n")[0]))
-    except Exception:
-        pass
+        try:
+            from modules.reflection import get_mood_arc
+            h = get_mood_arc()
+            if h:
+                modifiers.append((50, h.split("\n")[0]))
+        except Exception:
+            pass
 
     # Берём МАКСИМУМ ОДИН модификатор — с наивысшим приоритетом
     winner = None
@@ -182,8 +195,8 @@ def get_state_block() -> str:
             winner_source = "arc"
         lines.append(winner)
 
-    # 3. leak_hint — только если модификатор-победитель: дневник или пусто
-    if winner_source in ("diary", ""):
+    # 3. leak_hint — только если модификатор-победитель: дневник или пусто (SOUL_LAYER=1)
+    if soul_on and winner_source in ("diary", ""):
         try:
             from modules.secret_diary import get_leak_hint
             leak = get_leak_hint()
@@ -201,14 +214,15 @@ def get_state_block() -> str:
     except Exception:
         pass
 
-    # 5. Строка близости
-    try:
-        from modules.relationship import get_closeness_hint
-        close = get_closeness_hint()
-        if close:
-            lines.append(close.split("\n")[0])
-    except Exception:
-        pass
+    # 5. Строка близости (SOUL_LAYER=1)
+    if soul_on:
+        try:
+            from modules.relationship import get_closeness_hint
+            close = get_closeness_hint()
+            if close:
+                lines.append(close.split("\n")[0])
+        except Exception:
+            pass
 
     # 6. Режим интимного общения (не входит в лимит 5 строк)
     try:

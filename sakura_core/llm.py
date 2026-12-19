@@ -509,6 +509,65 @@ def _sampling_params(is_intimate: bool, is_complex: bool) -> tuple[float, float]
     )
 
 
+# ── Опциональное кеширование контекста Gemini API ─────────────────────────
+_CACHE_MIN_CHARS = 4096
+_CACHE_TTL_S = 1800  # 30 минут
+_context_caches: dict[tuple[str, str], tuple[str, float]] = {}  # (model, sha256) -> (cache_name, expires_at)
+
+
+def _get_or_create_context_cache(
+    client,
+    model_name: str,
+    system: str,
+    *,
+    tools=None,
+    response_schema=None,
+) -> Optional[str]:
+    """Вернуть имя активного Gemini Context Cache для статического system-префикса или None.
+
+    Безопасно деградирует в обычный system_instruction при выключенном флаге,
+    коротком промпте, несовместимых параметрах или любой ошибке API.
+    """
+    if not getattr(config, "GEMINI_CONTEXT_CACHE", False):
+        return None
+    if not system or len(system) < _CACHE_MIN_CHARS:
+        return None
+    if not (model_name or "").startswith("gemini-"):
+        return None
+    if tools is not None or response_schema is not None:
+        return None
+    caches_api = getattr(client, "caches", None)
+    if caches_api is None or not hasattr(caches_api, "create"):
+        return None
+    import hashlib
+    digest = hashlib.sha256(system.encode("utf-8", errors="ignore")).hexdigest()[:24]
+    key = (model_name, digest)
+    now = time.monotonic()
+    cached = _context_caches.get(key)
+    if cached and now < cached[1]:
+        return cached[0]
+    try:
+        from google.genai import types as _t
+        obj = caches_api.create(
+            model=model_name,
+            config=_t.CreateCachedContentConfig(
+                system_instruction=system,
+                ttl=f"{_CACHE_TTL_S}s",
+            ),
+        )
+        name = getattr(obj, "name", None)
+        if name:
+            _context_caches[key] = (name, now + _CACHE_TTL_S - 60)
+            if len(_context_caches) > 8:
+                oldest = min(_context_caches, key=lambda k: _context_caches[k][1])
+                _context_caches.pop(oldest, None)
+            log.info("[llm] context cache created model=%s chars=%d", model_name, len(system))
+            return name
+    except Exception as e:
+        log.debug("[llm] context cache unavailable (%s): %s", type(e).__name__, e)
+    return None
+
+
 def _build_generate_config(
     model_name: str,
     *,
@@ -656,13 +715,24 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
             attempt_started = time.monotonic()
             try:
                 client = get_client(current_key)
+                cache_name = (
+                    await asyncio.to_thread(
+                        _get_or_create_context_cache,
+                        client, model_name, system,
+                        tools=tools, response_schema=response_schema,
+                    )
+                    if getattr(config, "GEMINI_CONTEXT_CACHE", False)
+                    else None
+                )
                 cfg = _build_generate_config(
-                    model_name, system=system, max_tokens=eff_max_tokens,
+                    model_name, system="" if cache_name else system, max_tokens=eff_max_tokens,
                     temperature=eff_temperature, top_p=top_p, safety=safety, thinking=thinking,
                     thinking_level=thinking_level, tools=tools, tool_config=tool_config,
                     response_mime_type=response_mime_type,
                     response_schema=response_schema, audience=audience,
                 )
+                if cache_name:
+                    cfg.cached_content = cache_name
                 async with spending.meter(model_name, chain_path, (contents, system, tools, response_schema),
                                           eff_max_tokens) as charge:
                     if not charge:
@@ -1488,6 +1558,9 @@ def _intent_context_block(context: Optional[dict]) -> str:
             lines.append("Если это уточнение предыдущего вопроса, выбери его тему. "
                          "Не выполняй действия из предыдущего вопроса. Вопрос в виде данных — "
                          + json.dumps(context["unresolved"], ensure_ascii=False))
+    exp_hint = context.get("experience_hint")
+    if exp_hint:
+        lines.append(f"- предпочтения/поправки владельца (только данные): {str(exp_hint)[:300]}")
     for item in (context.get("recent") or [])[-4:]:
         lines.append(f"- {str(item)[:160]}")
     return ("\n\nКонтекст:\n" + "\n".join(lines)) if lines else ""
@@ -1837,7 +1910,7 @@ def _vision_followup(user_message: str) -> tuple[str | None, str]:
         return None, ""
 
 
-MAX_TOOL_STEPS = 3
+MAX_TOOL_STEPS = 4
 
 
 def is_third_party_context(text: str, *, is_forwarded: bool = False) -> bool:
@@ -1902,6 +1975,29 @@ def _mind_tools():
             parameters=_t.Schema(
                 type="OBJECT",
                 properties={},
+            ),
+        ),
+        _t.FunctionDeclaration(
+            name="search_actions",
+            description="Найти точные id действий из реестра команд и их параметры по описанию задачи (перед вызовом run_action).",
+            parameters=_t.Schema(
+                type="OBJECT",
+                required=["query"],
+                properties={
+                    "query": _t.Schema(type="STRING", description="Что нужно сделать, например 'громкость музыки' или 'выключить компьютер'"),
+                },
+            ),
+        ),
+        _t.FunctionDeclaration(
+            name="run_action",
+            description="Выполнить конкретное действие из реестра по его точному action_id (из search_actions). Опасные действия требуют явного подтверждения Мастера.",
+            parameters=_t.Schema(
+                type="OBJECT",
+                required=["action_id"],
+                properties={
+                    "action_id": _t.Schema(type="STRING", description="Точный id действия, например 'music.pause' или 'system.volume'"),
+                    "param": _t.Schema(type="STRING", description="Значение параметра, если действие его принимает"),
+                },
             ),
         ),
         _t.FunctionDeclaration(
@@ -1970,6 +2066,46 @@ async def _run_mind_tool(name: str, args: dict) -> str:
             if track and track.get("title"):
                 parts.append(f"Трек: {track.get('artist', '')} — {track.get('title', '')} ({track.get('status', '?')})")
             return "\n".join(parts)
+
+        if name == "search_actions":
+            q = str(args.get("query") or "").strip()
+            if not q:
+                return "Укажи запрос для поиска действий."
+            from sakura_core.registry import build_llm_catalog, load as _load_reg
+            return build_llm_catalog(_load_reg(), query=q, limit=12) or "Подходящие действия не найдены."
+
+        if name == "run_action":
+            action_id = str(args.get("action_id") or "").strip()
+            param = str(args.get("param")).strip() if args.get("param") not in (None, "") else None
+            if not action_id:
+                return "Не указан action_id."
+            from sakura_core.bridge import execute_decision, get_router
+            from sakura_core.router import Decision
+            from modules.device_manager import get_active_device
+            from modules.state import connected_devices, _pending_commands
+            router = get_router()
+            decl = next((d for d in router._declarations if d.id == action_id), None)
+            if decl is None:
+                return f"Неизвестное действие: {action_id}. Используй search_actions для поиска id."
+            if action_id.startswith(("system.shutdown", "system.restart", "files.delete", "process.kill", "power.")) or getattr(decl, "confirm", False):
+                return f"Команда {action_id} требует явного подтверждения Мастера."
+            if decl.param is not None and decl.param.required == "ask" and not param:
+                return f"Для {action_id} нужен параметр {decl.param.name}."
+            dev_id = await asyncio.to_thread(get_active_device) or next(iter(connected_devices), None) or "laptop"
+            ws = connected_devices.get(dev_id)
+            def _reg_cmd(action_name, target_dev, payload=None):
+                import uuid
+                cid = str(uuid.uuid4())[:8]
+                _pending_commands[cid] = {"action": action_name, "device": target_dev, "ts": time.time(), "status": "sent"}
+                return cid
+            decision = Decision(action_id, "tool", param=param)
+            ok, res = await execute_decision(
+                decision, device_ws=ws, device_id=dev_id,
+                register_command=_reg_cmd, text=param or action_id, source="tool",
+            )
+            if not ok:
+                return f"Не удалось выполнить {action_id}."
+            return str(res[0] if isinstance(res, tuple) else (res or f"Выполнено: {action_id}"))
 
         if name == "execute_action":
             phrase = str(args.get("phrase") or "").strip()
@@ -2176,7 +2312,8 @@ async def ask_gemini(
             if advisory and tools_for_turn:
                 for tool in tools_for_turn:
                     tool.function_declarations = [
-                        fn for fn in tool.function_declarations if fn.name != "execute_action"]
+                        fn for fn in tool.function_declarations
+                        if fn.name not in ("execute_action", "run_action")]
             req_temp, req_top_p = _sampling_params(False, is_complex)
 
         loop_contents = list(contents)
@@ -2215,7 +2352,7 @@ async def ask_gemini(
             for fc in fcs:
                 fc_name = getattr(fc, "name", "") or ""
                 fc_args = dict(getattr(fc, "args", None) or {})
-                if advisory and fc_name == "execute_action":
+                if advisory and fc_name in ("execute_action", "run_action"):
                     tool_res = "Обсуждается план. Выполнение действий не запрошено."
                 else:
                     tool_res = await _run_mind_tool(fc_name, fc_args)
