@@ -147,7 +147,7 @@ def parse_reminder(text: str) -> dict | None:
     if m:
         delay = _parse_delay(tl)
         if delay:
-            what = re.sub(r"напомни\s+через\s+(?:\d+\s+)?\S+\s*", "", text).strip()
+            what = re.sub(r"напомни\s+через\s+(?:\d+\s+)?\S+\s*", "", text, flags=re.IGNORECASE).strip()
             if not what:
                 what = "напоминание"
             return {"text": what, "delay": delay, "type": "reminder"}

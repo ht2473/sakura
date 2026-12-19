@@ -287,6 +287,7 @@ def add_to_history(role: str, text: str):
         if len(history) > MAX_HISTORY:
             history = history[-MAX_HISTORY:]
         save_history(history)
+    _bump_turns_since_summary(1)
 
 
 def get_history() -> list:
@@ -316,16 +317,44 @@ def clear_history(keep_last: int = 0):
 #  Резюме сессии
 # ─────────────────────────────────────────────
 
-def load_session_summary() -> str:
+SUMMARY_EVERY_MESSAGES = 20
+
+
+def _load_session_meta() -> dict:
     if not os.path.exists(SESSION_FILE):
-        return ""
-    with open(SESSION_FILE, "r", encoding="utf-8") as f:
-        return json.load(f).get("summary", "")
+        return {}
+    try:
+        with open(SESSION_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def load_session_summary() -> str:
+    return str(_load_session_meta().get("summary") or "")
+
+
+def get_turns_since_summary() -> int:
+    try:
+        return max(0, int(_load_session_meta().get("turns_since_summary", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _bump_turns_since_summary(delta: int = 1) -> None:
+    meta = _load_session_meta()
+    meta["turns_since_summary"] = max(0, int(meta.get("turns_since_summary", 0) or 0)) + delta
+    _atomic_write(SESSION_FILE, meta)
 
 
 def save_session_summary(summary: str, *, reflection=False):
-    _atomic_write(SESSION_FILE, {"summary": summary, "updated": str(datetime.now()),
-                                 "reflection": reflection})
+    _atomic_write(SESSION_FILE, {
+        "summary": summary,
+        "updated": str(datetime.now()),
+        "reflection": reflection,
+        "turns_since_summary": 0,
+    })
 
 
 def load_morning_summary() -> str:
@@ -366,5 +395,4 @@ def mark_analysis_done():
 
 
 def should_summarize() -> bool:
-    history = load_history()
-    return len(history) > 0 and len(history) % 20 == 0
+    return get_turns_since_summary() >= SUMMARY_EVERY_MESSAGES and len(load_history()) >= 10

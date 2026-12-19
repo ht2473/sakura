@@ -159,13 +159,41 @@ def _is_trivial_turn(user_message: str) -> bool:
 
 
 async def clean_slate():
-    """Полный сброс памяти Сакуры."""
+    """Полный сброс памяти Сакуры (SQLite + chat.db + JSON + буфер)."""
     from sakura_core.bridge import get_router
     get_router().session.cancel()
     clear_history()
     clear_session_summary()
     with _buffer_lock:
         _take_buffer()
+
+    def _wipe_dbs():
+        try:
+            from memory.db import _conn, _cache_clear
+            conn = _conn()
+            for tbl in ("master_memory", "self_memory", "secret_diary", "entities", "edges",
+                        "episodes", "conversation_threads", "sakura_capsules", "capsules"):
+                try:
+                    conn.execute(f"DELETE FROM {tbl}")
+                except Exception:
+                    pass
+            for vtbl in ("vec_master", "vec_self"):
+                try:
+                    conn.execute(f"DELETE FROM {vtbl}")
+                except Exception:
+                    pass
+            conn.commit()
+            _cache_clear()
+        except Exception as e:
+            log.warning("[clean_slate] sakura.db: %s", e)
+        try:
+            from modules import chat_log
+            if hasattr(chat_log, "clear"):
+                chat_log.clear()
+        except Exception as e:
+            log.debug("[clean_slate] chat.db: %s", e)
+
+    await asyncio.to_thread(_wipe_dbs)
 
     from memory.memory import MEMORY_FILE, _atomic_write
     empty = {
@@ -183,6 +211,7 @@ async def clean_slate():
         "updated":     str(datetime.now()),
     }
     save_json("memory/rules.json", empty_rules)
+    save_json("memory/timeline.json", [])
 
     log.info("[Протокол] Чистый лист выполнен.")
 
@@ -473,6 +502,7 @@ async def extract_and_remember(user_message: str, reply: str, *, force: bool = F
 
 async def summarize_session():
     from modules.intimacy_mode import is_active as _im_active
+    from memory.memory import load_session_summary, get_turns_since_summary
     if _im_active():
         log.info("[memory] summarize_session skipped: intimacy mode active")
         return
@@ -485,17 +515,24 @@ async def summarize_session():
         from sakura_core.llm import generate as _llm_generate
         from google.genai import types
 
+        prev_summary = await asyncio.to_thread(load_session_summary)
+        new_count = await asyncio.to_thread(get_turns_since_summary)
+        slice_n = max(10, min(40, new_count + 4 if new_count else 24))
         hist_text = "\n".join([
             f"{'Мастер' if m['role'] == 'user' else 'Сакура'}: {m['parts'][0]}"
-            for m in history[-40:]
+            for m in history[-slice_n:]
         ])
+        prev_block = f"Предыдущее резюме:\n{prev_summary}\n\n" if prev_summary else ""
         try:
             schema = _summarize_response_schema()
         except Exception:
             schema = None
         r = await _llm_generate(
             [types.Content(role="user", parts=[types.Part(
-                text=f"Сделай краткое резюме диалога (макс 300 слов). Верни JSON {{\"summary\":\"...\"}}:\n{hist_text}"
+                text=(
+                    f"{prev_block}Сделай краткое резюме диалога (инкрементально обнови, "
+                    f"сохранив важные прошлые факты, макс 300 слов). Верни JSON {{\"summary\":\"...\"}}:\n{hist_text}"
+                )
             )])],
             model=MAIN_MODEL,
             chain=BACKGROUND_MODEL_CHAIN,
@@ -506,17 +543,35 @@ async def summarize_session():
         summary = (parsed.get("summary") if parsed else None) or (r or "").strip()
         if summary:
             await asyncio.to_thread(save_session_summary, summary)
-            log.info("Резюме сессии обновлено")
+            log.info("Резюме сессии обновлено (инкрементально, %d ходов)", slice_n)
     except Exception as e:
         log.error(f"Summarize error: {e}")
+
+
+def _is_russian_user_fact(item: str) -> bool:
+    """Отсекает английские мета-описания самой Сакуры из daily_analysis."""
+    text = (item or "").strip()
+    if len(text) < 8:
+        return False
+    cyr = sum(1 for ch in text if "а" <= ch.lower() <= "я" or ch.lower() == "ё")
+    lat = sum(1 for ch in text if "a" <= ch.lower() <= "z")
+    if cyr < 5 or lat > cyr:
+        return False
+    low = text.lower()
+    self_meta = (
+        "maintains a", "provides direct", "uses informal", "adopts a",
+        "часто использует", "сакура ", "ассистент ", "как модель", "роль спутниц",
+    )
+    return not any(p in low for p in self_meta)
 
 
 async def daily_analysis():
     while True:
         await asyncio.sleep(3600)
-        from modules.intimacy_mode import is_active as _im_active_daily
-        if _im_active_daily():
-            log.info("[memory] daily analysis skipped: intimacy mode")
+        from modules.intimacy_mode import is_active as _im_active_daily, is_intimate_content
+        from modules.memory_validator import validate_fact
+        if _im_active_daily() or not write_gate_open():
+            log.info("[memory] daily analysis skipped: intimacy mode / write gate")
             continue
         if not await asyncio.to_thread(needs_daily_analysis):
             continue
@@ -539,8 +594,12 @@ async def daily_analysis():
                 schema = None
             r = await _llm_generate(
                 [types.Content(role="user", parts=[types.Part(
-                    text=f"Выводы о паттернах поведения Мастера:\n{hist_text}\n"
-                         'Верни JSON: {"patterns":[],"preferences":[]}'
+                    text=(
+                        "Выдели только факты и предпочтения САМОГО МАСТЕРА (НЕ описывай стиль/персону Сакуры!). "
+                        "Пиши строго ПО-РУССКИ, коротко и конкретно:\n"
+                        f"{hist_text}\n"
+                        'Верни JSON: {"patterns":[],"preferences":[]}'
+                    )
                 )])],
                 model=MAIN_MODEL,
                 chain=BACKGROUND_MODEL_CHAIN,
@@ -548,11 +607,19 @@ async def daily_analysis():
                 response_schema=schema,
             )
             data = _parse_json_dict(r) or {}
+            saved = 0
             for cat in ("patterns", "preferences"):
                 for item in data.get(cat, []) or []:
-                    if item and isinstance(item, str):
-                        await asyncio.to_thread(db_add_to_category, cat, item)
+                    if not (item and isinstance(item, str)):
+                        continue
+                    item = item.strip()
+                    if not _is_russian_user_fact(item):
+                        continue
+                    if is_intimate_content(item) or not validate_fact(item, cat)[0]:
+                        continue
+                    if await _resolve_mem0_fact(cat, item, "long_term"):
+                        saved += 1
             await asyncio.to_thread(mark_analysis_done)
-            log.info(f"[memory] daily analysis: {sum(len(v) for v in data.values() if isinstance(v, list))} items")
+            log.info(f"[memory] daily analysis: saved={saved}")
         except Exception as e:
             log.error(f"Daily analysis error: {e}")

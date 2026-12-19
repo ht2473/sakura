@@ -269,12 +269,27 @@ async def ws_handler(websocket):
                     # Фоном: голосовой ход не ждёт присутствие.
                     spawn(_presence_input(dev_from_msg), name="presence-input")
 
+                async def _translate_en(query_text: str) -> str:
+                    q = (query_text or "").strip()
+                    if not q or q.isascii():
+                        return q
+                    try:
+                        from config import VOICE_MODEL_CHAIN
+                        tr = await ask_gemini(
+                            f"Translate this image search query to 1-4 concise English keywords only, no punctuation: {q}",
+                            save_history=False, search=False, chain=VOICE_MODEL_CHAIN,
+                        )
+                        tr = (tr or "").strip().strip('"\'.,!?')
+                        return tr or q
+                    except Exception:
+                        return q
+
                 _ctx = {
                     "ask_gemini": ask_gemini,
                     "ask_gemini_voice": ask_gemini_voice,
                     "send_safe": send_safe,
                     "_find_vip_by_name": find_vip_by_name,
-                    "_translate_en": None,
+                    "_translate_en": _translate_en,
                     "_clean_slate": clean_slate,
                     "_execute_plan": _execute_plan,
                     "_register_command": _register_command,
@@ -377,7 +392,7 @@ async def ws_handler(websocket):
             from sakura_core.vision import capture as _vision_capture
             _vision_capture.forget(device_id)
             await proto_devices.on_disconnect(device_id)
-            set_device_offline(device_id)
+            await asyncio.to_thread(set_device_offline, device_id)
             await asyncio.to_thread(ps_offline, device_id)
             log.info(f"Устройство отключено: {device_id}")
             if not connected_devices:
@@ -577,7 +592,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
         if stopped_msg and ws_dev:
             await stream_tts_to_device(stopped_msg, ws_dev,
                                        device_id or "laptop", literal=True)
-        return
+            return
 
     # ── Подтверждение выключения/перезагрузки/сна: «да»/«нет» откуда угодно ──
     from sakura_core import power_confirm

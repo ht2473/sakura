@@ -607,7 +607,7 @@ def _evict_expired():
     _cache_clear("mem_ctx")
 
 
-def _maybe_evict(category: str, max_per_cat: int = 50):
+def _maybe_evict(category: str, max_per_cat: int = 150):
     """Вытесняет наименее ценную запись (и её вектор в vec_master). Якоря не трогает."""
     conn = _conn()
     nested = conn.in_transaction
@@ -707,21 +707,57 @@ def _top_by_importance(k: int) -> list[sqlite3.Row]:
 
 # ── Самопамять Сакуры (новое — бэклог №1) ───────────────────────────
 
+SELF_MEMORY_MAX = 200
+SELF_DIARY_MAX = 20
+
+
 def add_to_self(text: str, tag: str = "observation") -> None:
     """
-    Записывает в самопамять Сакуры.
-    Теги: observation, mood_shift, pattern, boundary, growth
+    Записывает в самопамять Сакуры с проверкой write_gate, дедупом и ротацией.
+    Теги: observation, mood_shift, pattern, boundary, growth, insight, identity, diary, correction
     """
-    text = text.strip()
-    if not text or len(text) < 5:
+    text = (text or "").strip()
+    if not text or len(text) < 5 or not write_gate_open():
         return
 
+    try:
+        from modules.intimacy_mode import is_intimate_content
+        if is_intimate_content(text):
+            return
+    except Exception:
+        pass
+
     conn = _conn()
+    key = recall.key(text)
+    existing = conn.execute(
+        "SELECT id, text FROM self_memory WHERE tag = ? ORDER BY id DESC LIMIT 100",
+        (tag,),
+    ).fetchall()
+    if any(recall.key(r["text"]) == key for r in existing):
+        return
 
     vec = _embed(text, "RETRIEVAL_DOCUMENT")
+    if not write_gate_open():
+        return
+
+    # Ограничиваем долю дневниковых записей, чтобы они не вытесняли реальные инсайты.
+    if tag == "diary":
+        old_diary = conn.execute(
+            "SELECT id, vec_rowid FROM self_memory WHERE tag='diary' ORDER BY id DESC LIMIT -1 OFFSET ?",
+            (max(0, SELF_DIARY_MAX - 1),),
+        ).fetchall()
+        if old_diary:
+            for r in old_diary:
+                if r["vec_rowid"]:
+                    try:
+                        conn.execute("DELETE FROM vec_self WHERE rowid=?", (r["vec_rowid"],))
+                    except Exception:
+                        pass
+                conn.execute("DELETE FROM self_memory WHERE id=?", (r["id"],))
+
     cur = conn.execute(
         "INSERT INTO self_memory (text, tag) VALUES (?, ?)",
-        (text, tag)
+        (text[:400], tag)
     )
     row_id = cur.lastrowid
 
@@ -737,6 +773,19 @@ def add_to_self(text: str, tag: str = "observation") -> None:
             )
         except Exception as e:
             log.debug(f"[db] add_to_self: {type(e).__name__}: {e}")
+
+    # Общий лимит таблицы self_memory (удаляем самые старые сверх SELF_MEMORY_MAX).
+    overflow = conn.execute(
+        "SELECT id, vec_rowid FROM self_memory ORDER BY id DESC LIMIT -1 OFFSET ?",
+        (SELF_MEMORY_MAX,),
+    ).fetchall()
+    for r in overflow:
+        if r["vec_rowid"]:
+            try:
+                conn.execute("DELETE FROM vec_self WHERE rowid=?", (r["vec_rowid"],))
+            except Exception:
+                pass
+        conn.execute("DELETE FROM self_memory WHERE id=?", (r["id"],))
 
     conn.commit()
     log.debug(f"[self_memory] +{tag}: {text[:60]}")

@@ -470,7 +470,7 @@ async def handle_message(message: Message):
             pass
         if replies:
             await bot.send_message(MASTER_ID, "\n".join(replies))
-        return
+            return
 
     from sakura_core import power_confirm
     if await power_confirm.handle_answer(text, "telegram"):

@@ -98,34 +98,37 @@ def validate_fact(fact: str, category: str = "") -> tuple[bool, str]:
     return True, "ok"
 
 
+_NEG_WORD_RE = re.compile(r"(?<!\w)(?:не|ни|нет|без)(?!\w)", re.IGNORECASE)
+
+
+def _strip_negation(text: str) -> str:
+    return " ".join(_NEG_WORD_RE.sub(" ", (text or "").lower()).split())
+
+
 def check_contradiction(new_fact: str, existing_facts: list[str]) -> Optional[str]:
     """
     Проверяет противоречит ли новый факт существующим.
+    Учитывает отрицания по границам слов в любой позиции предложения
+    (например, «Он не курит» vs «Он курит»).
     Возвращает строку-предупреждение или None.
     """
     if not existing_facts:
         return None
 
-    new_lower = new_fact.lower()
+    new_has_neg = bool(_NEG_WORD_RE.search(new_fact))
+    new_base = _strip_negation(new_fact)
+    if len(new_base) < 4:
+        return None
 
     for existing in existing_facts:
-        ex_lower = existing.lower()
-
-        # Простая проверка на прямые противоречия
-        # "Он не курит" vs "Он курит"
-        negations = ["не ", "ни ", "нет ", "без "]
-        for neg in negations:
-            if new_lower.startswith(neg) and ex_lower.startswith(neg):
-                continue  # оба отрицательные — ок
-            if new_lower.startswith(neg) and not ex_lower.startswith(neg):
-                # Проверяем что основа та же
-                new_base = new_lower.replace(neg, "", 1)
-                if new_base in ex_lower or ex_lower in new_base:
-                    return f"Противоречит: «{existing[:50]}»"
-            if not new_lower.startswith(neg) and ex_lower.startswith(neg):
-                ex_base = ex_lower.replace(neg, "", 1)
-                if new_lower in ex_base or ex_base in new_lower:
-                    return f"Противоречит: «{existing[:50]}»"
+        if not isinstance(existing, str):
+            continue
+        ex_has_neg = bool(_NEG_WORD_RE.search(existing))
+        if new_has_neg == ex_has_neg:
+            continue
+        ex_base = _strip_negation(existing)
+        if len(ex_base) >= 4 and (new_base in ex_base or ex_base in new_base):
+            return f"Противоречит: «{existing[:50]}»"
 
     return None
 

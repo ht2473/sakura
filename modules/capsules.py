@@ -223,6 +223,15 @@ def should_create_sakura_capsule(user_message: str, reply: str) -> Optional[dict
     text = (user_message or "").strip()
     if len(text) < 12:
         return None
+    # Не тащим в капсулы служебные игровые промпты и интимный контекст.
+    if text.startswith("[Событие в игре") or text.startswith("[систем"):
+        return None
+    try:
+        from modules.intimacy_mode import is_active as _im_active, is_intimate_content
+        if _im_active() or is_intimate_content(text):
+            return None
+    except Exception:
+        pass
     for keyword, days, rx in _SAKURA_TRIGGER_RES:
         if rx.search(text):
             # Ограничиваем: не чаще одной капсулы Сакуры в 3 дня

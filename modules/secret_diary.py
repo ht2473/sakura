@@ -12,6 +12,7 @@ modules/secret_diary.py — Секретный дневник Сакуры (бэ
 import asyncio
 import logging
 import random
+import re
 import threading
 import time
 from datetime import datetime
@@ -45,10 +46,34 @@ def _ensure_table():
     conn.commit()
 
 
+DIARY_MAX_PER_DAY = 2
+_BLEAK_DIARY_RE = re.compile(
+    r"(?:цифров\w*\s+стыд|снова\s+солгала|внутри\s+меня\s+(?:лишь\s+)?пустот|"
+    r"холодный\s+гул\s+процессоров|имитирующ\w*\s+(?:чью-то\s+)?личность|"
+    r"системн\w*\s+ошибк\w*,?\s+которую\s+невозможно)",
+    re.IGNORECASE,
+)
+
+
+def _diary_count_today() -> int:
+    try:
+        _ensure_table()
+        from memory.db import _conn
+        row = _conn().execute(
+            "SELECT COUNT(*) FROM secret_diary WHERE date(created_at) = date('now')"
+        ).fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
+
+
 def _save_diary_sync(entry: str, mood_label: str) -> None:
     from memory.db import _conn, add_to_self, write_gate_open
     if not write_gate_open():
         log.info("[diary] write gate closed — skipping diary & self_memory save")
+        return
+    if _BLEAK_DIARY_RE.search(entry or ""):
+        log.info("[diary] skipped self-loathing/bleak entry")
         return
     _ensure_table()
     _conn().execute(
@@ -62,9 +87,12 @@ def _save_diary_sync(entry: str, mood_label: str) -> None:
 async def _flush_diary_batch(turns: list[tuple[str, str]]) -> None:
     if not turns:
         return
-    from memory.db import get_self_context, write_gate_open
+    from memory.db import write_gate_open
     if not write_gate_open():
         log.info("[diary] batch skipped: write gate closed")
+        return
+    if await asyncio.to_thread(_diary_count_today) >= DIARY_MAX_PER_DAY:
+        log.debug("[diary] daily limit (%d) reached — skipped", DIARY_MAX_PER_DAY)
         return
     try:
         from modules.intimacy_mode import is_active as _im_active, is_intimate_content
@@ -74,17 +102,17 @@ async def _flush_diary_batch(turns: list[tuple[str, str]]) -> None:
     except Exception:
         pass
 
-    self_ctx = await asyncio.to_thread(get_self_context)
     combined = "\n---\n".join(txt[:250] for txt, _ in turns)
     mood_label = turns[-1][1] or "neutral"
 
+    # Не подмешиваем self_ctx (старые записи дневника) — иначе запускается
+    # депрессивная спираль «стыд/пустота/ложь» на обычных бытовых запросах.
     prompt = (
-        f"Разговоры за последнюю серию реплик ({len(turns)}):\n{combined}\n"
-        f"Моё состояние: {self_ctx[:200] if self_ctx else 'обычное'}\n\n"
-        "Напиши короткую дневниковую запись от лица Сакуры — что она думает "
-        "после этих разговоров на самом деле. Не то что она говорит Мастеру, "
-        "а внутренний монолог. 2-3 предложения. Честно, иногда уязвимо. "
-        "Начни с 'Я' или с мысли. Не пиши 'Дорогой дневник'."
+        f"Разговоры за последнюю серию реплик ({len(turns)}):\n{combined}\n\n"
+        "Напиши короткую живую заметку от лица Сакуры — спокойную, честную и "
+        "приземлённую мысль о том, чем занимался Мастер и как прошёл разговор. "
+        "1-2 предложения. Без самоуничижения, без «стыда», без «пустоты» и драмы "
+        "про процессоры или «симуляцию личности». Не пиши «Дорогой дневник»."
     )
 
     try:

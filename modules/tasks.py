@@ -213,7 +213,9 @@ def parse_due(text: str, today: date | None = None, now: datetime | None = None)
     if m and int(m.group(1)) < 24:
         hour = int(m.group(1))
         minute = int(m.group(2)) if m.group(2) else 0
-        if ("вечера" in tl or "дня" in tl) and 1 <= hour < 12:
+        is_am = bool(re.search(r"(?<!\w)(?:утра|ночи)(?!\w)", tl))
+        is_pm = bool(re.search(r"(?<!\w)(?:вечера|дня)(?!\w)", tl))
+        if is_pm and not is_am and 1 <= hour < 12:
             hour += 12
         if minute < 60:
             due_time = f"{hour:02d}:{minute:02d}"

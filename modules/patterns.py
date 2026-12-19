@@ -119,6 +119,8 @@ def _extract_episode_patterns(eps: list) -> list:
                 em = ep.get("emotion", "neutral")
                 emotion_counts[em] = emotion_counts.get(em, 0) + 1
             dominant = max(emotion_counts, key=emotion_counts.get)
+            if dominant == "neutral":
+                continue
             patterns.append({
                 "type": "context_habit",
                 "context": ctx[:40],
