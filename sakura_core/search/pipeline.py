@@ -31,10 +31,10 @@ class Budget:
 
 
 BUDGETS = {
-    "voice": Budget(total=9.0, plan=3.0, judge=2.5, enrich=False, facts_max=2500),
-    "text": Budget(total=18.0, plan=4.0, judge=4.0, enrich=True, facts_max=4000),
-    "tg": Budget(total=25.0, plan=4.0, judge=4.0, enrich=True, facts_max=5000),
-    "background": Budget(total=25.0, plan=4.0, judge=0.0, enrich=False, facts_max=3000),
+    "voice": Budget(total=9.0, plan=3.0, judge=2.5, enrich=False, facts_max=3500),
+    "text": Budget(total=18.0, plan=4.0, judge=4.0, enrich=True, facts_max=4500),
+    "tg": Budget(total=25.0, plan=4.0, judge=4.0, enrich=True, facts_max=5500),
+    "background": Budget(total=25.0, plan=4.0, judge=0.0, enrich=False, facts_max=3500),
 }
 CACHE_TTL_S = 30 * 60
 MAX_RESULTS = 8

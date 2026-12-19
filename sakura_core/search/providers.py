@@ -133,22 +133,58 @@ def enabled() -> list[str]:
     return out or ["parallel"]
 
 
+SEARXNG_GRACE_S = 1.8       # сколько ждём searxng после того, как parallel уже дал результаты
+
+
 async def fetch_all(queries: list[str], objective: str, *, timeout: float) -> list[dict]:
-    """Все включённые поставщики параллельно; сбой одного не мешает другим."""
+    """Все включённые поставщики параллельно; сбой или тормоз одного не тормозит ответ."""
     import config
     names = enabled()
-    jobs = []
+    tasks: dict[str, asyncio.Task] = {}
     for name in names:
         if name == "parallel":
-            jobs.append(parallel(queries, objective))
+            coro = parallel(queries, objective)
         else:
-            jobs.append(searxng(queries, base_url=config.SEARXNG_URL, timeout=min(timeout, 8.0)))
-    results = await asyncio.gather(*(asyncio.wait_for(j, timeout) for j in jobs), return_exceptions=True)
+            coro = searxng(queries, base_url=config.SEARXNG_URL, timeout=min(timeout, 4.0))
+        tasks[name] = asyncio.create_task(asyncio.wait_for(coro, timeout))
+
+    pending = set(tasks.values())
+    done_results: dict[str, list[dict] | BaseException] = {}
+    grace_used = False
+    while pending:
+        wait_timeout = SEARXNG_GRACE_S if grace_used else None
+        done, pending = await asyncio.wait(pending, timeout=wait_timeout, return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            # Истекло окно ожидания медленного поставщика — забираем то, что уже есть
+            break
+        for task in done:
+            for name, t in tasks.items():
+                if t is task:
+                    try:
+                        done_results[name] = task.result()
+                    except BaseException as exc:
+                        done_results[name] = exc
+                    break
+        # Если parallel уже отдал >=4 результатов, даём searxng короткое окно на добор
+        p_res = done_results.get("parallel")
+        if pending and isinstance(p_res, list) and len(p_res) >= 4:
+            grace_used = True
+
+    cancelled = []
+    for name, task in tasks.items():
+        if name not in done_results:
+            task.cancel()
+            cancelled.append(task)
+            done_results[name] = TimeoutError(f"{name} grace timeout")
+    if cancelled:
+        await asyncio.gather(*cancelled, return_exceptions=True)
+
     lists, counts = [], {}
-    for name, res in zip(names, results, strict=True):
+    for name in names:
+        res = done_results.get(name)
         if isinstance(res, BaseException):
             log.info(f"[search] {name}: {type(res).__name__}")
-            counts[name] = "сбой"
+            counts[name] = "сбой" if not isinstance(res, TimeoutError) else "таймаут"
             continue
         lists.append(res)
         counts[name] = len(res)

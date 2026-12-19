@@ -14,8 +14,8 @@ import re
 
 log = logging.getLogger("sakura.search")
 
-MAX_JUDGED = 10
-EXCERPT_CHARS = 280
+MAX_JUDGED = 14
+EXCERPT_CHARS = 320
 
 PROMPT = (
     "Вопрос Мастера: «{question}»\n"

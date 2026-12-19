@@ -1,4 +1,4 @@
-# Поверх стандартных настроек SearXNG — только то, что нужно Сакуре.
+# Поверх стандартных настроек SearXNG — только живые быстрые движки с IP VPS.
 use_default_settings: true
 
 general:
@@ -18,5 +18,42 @@ server:
   image_proxy: false
 
 outgoing:
-  request_timeout: 4.0
-  max_request_timeout: 8.0
+  request_timeout: 2.5
+  max_request_timeout: 4.0
+
+engines:
+  # Живые и быстрые с текущего IP VPS (проверено 20.12.2026):
+  - name: yandex
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: seznam
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: github
+    disabled: false
+  - name: stackoverflow
+    disabled: false
+
+  # Заблокированы (429/403/CAPTCHA) или стабильно таймаутят с IP VPS:
+  - name: duckduckgo
+    disabled: true
+  - name: brave
+    disabled: true
+  - name: google cse
+    disabled: true
+  - name: google
+    disabled: true
+  - name: wikidata
+    disabled: true
+  - name: qwant
+    disabled: true
+  - name: yep
+    disabled: true
+  - name: startpage
+    disabled: true
+  - name: mojeek
+    disabled: true
+  - name: bing
+    disabled: true

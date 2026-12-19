@@ -364,3 +364,40 @@ def test_short_names_and_model_numbers_are_not_substrings():
     pages = [{"title": "Art 2"}, {"title": "Cart 2"}, {"title": "Art 21"}, {"title": "Go"}]
     assert rank.by_words(pages, "Art 2") == [pages[0]]
     assert rank.by_words(pages, "Go") == [pages[3]]
+
+
+def test_long_conversational_hint_does_not_overwrite_model_queries(monkeypatch):
+    fake_generate(
+        monkeypatch,
+        '{"entity": "The Crew Motorfest", "queries": ["Motorfest Apollo Project Evo характеристики", '
+        '"The Crew Motorfest Apollo Project Evo vs Bugatti Chiron 300+", "The Crew Motorfest wiki Apollo"]}',
+    )
+    raw_hint = "TheCrewMotorfest Я спрашиваю по поводу её характеристик: стоит ли мне его брать или накопить на тот Bugatti?"
+    p = run(plan.make("стоит ли брать?", subject="The Crew Motorfest", hint=raw_hint, timeout=3))
+    assert p.source == "model"
+    assert raw_hint not in p.queries
+    assert len(p.queries) == 3
+    assert "wiki" in p.queries[2].lower()
+
+
+def test_fetch_all_grace_window_does_not_hang_on_slow_searxng(monkeypatch):
+    from sakura_core.search import providers
+    import config
+
+    monkeypatch.setattr(config, "SEARCH_PROVIDERS", "parallel,searxng", raising=False)
+    monkeypatch.setattr(config, "SEARXNG_URL", "http://127.0.0.1:8888", raising=False)
+    monkeypatch.setattr(providers, "SEARXNG_GRACE_S", 0.05)
+
+    async def fast_parallel(queries, objective, limit=8):
+        return [{"url": f"https://example.com/{i}", "title": f"T{i}", "text": "ok", "via": "parallel"} for i in range(4)]
+
+    async def slow_searxng(queries, *, base_url, timeout=8.0):
+        await asyncio.sleep(5.0)
+        return []
+
+    monkeypatch.setattr(providers, "parallel", fast_parallel)
+    monkeypatch.setattr(providers, "searxng", slow_searxng)
+
+    out = run(providers.fetch_all(["q"], "obj", timeout=2.0))
+    assert len(out) == 4
+

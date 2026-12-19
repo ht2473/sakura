@@ -28,7 +28,9 @@ PROMPT = (
     '"queries": ["3–7 слов по-русски с entity", "3–7 слов по-английски с entity '
     '(предмет переведи на английский)", "для игр: entity wiki и предмет по-английски"]}}\n'
     "Правила: русскую транслитерацию названий заменяй оригиналом («скрап механик» → "
-    "Scrap Mechanic); сохраняй точные названия предметов, навыков, квестов; без воды; "
+    "Scrap Mechanic); сохраняй точные названия предметов, навыков, квестов и моделей; "
+    "местоимения и ссылки из недавнего разговора («тот Bugatti», «эта машина», «он») "
+    "всегда раскрывай в конкретное полное название из диалога; без воды и длинных фраз; "
     "для вопросов не про игры третий запрос — уточняющий по-русски."
 )
 
@@ -119,8 +121,10 @@ async def make(question: str, *, subject: str = "", dialogue: str = "", screen: 
     if plan is None:
         log.info("[search] план: ответ модели не разобран — запасной")
         return fallback(question, subject, hint)
-    if hint and hint.lower() not in (q.lower() for q in plan.queries):
-        plan.queries = [_clean_query(hint)] + plan.queries[:MAX_QUERIES - 1]
+    hint_clean = _clean_query(hint) if hint else ""
+    hint_is_short = bool(hint_clean) and len(hint_clean.split()) <= 8 and "?" not in hint_clean
+    if hint_is_short and hint_clean.lower() not in (q.lower() for q in plan.queries):
+        plan.queries = [hint_clean] + plan.queries[:MAX_QUERIES - 1]
     if not plan.entity:
         plan.entity = subject
     return plan
