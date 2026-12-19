@@ -338,11 +338,11 @@ class MediaServer:
                             while buf := cur.read(CHUNK):
                                 try:
                                     self.wfile.write(buf)
-                                except (BrokenPipeError, ConnectionResetError):
+                                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                                     return None  # плеер перемотал и закрыл соединение
                                 sent += len(buf)
                         return None
-                    except (BrokenPipeError, ConnectionResetError):
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                         return None
                     except OSError as e:
                         if expected_len is not None and sent >= expected_len:

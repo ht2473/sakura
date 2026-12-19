@@ -12,12 +12,20 @@ export interface Track {
   album_id?: string | null;     // Яндекс.Музыка
 }
 
+/** Одна строка синхронизированного LRC-текста (караоке). */
+export interface LyricLine {
+  time: number;   // секунды
+  text: string;
+}
+
 /** Что показать на экране Яндекс.Музыки по команде Сакуры. */
 export interface YandexShow {
   view: "home" | "search" | "playlists" | "lyrics";
   q?: string;
   title?: string;
   text?: string;
+  synced?: boolean;
+  lines?: LyricLine[];
 }
 
 export type PlayStatus = "stopped" | "playing" | "paused";

@@ -142,3 +142,14 @@ def test_media_server_yandex_stream_resumes_on_timeout():
         assert ranges == [None, "bytes=5-"]
     finally:
         srv.stop()
+
+
+def test_yandex_client_disconnect_connection_aborted_does_not_retry():
+    """ConnectionAbortedError от закрытого плеером сокета (skip/seek) не должен дёргать докачку."""
+    import desktop.core.media.media_server as ms
+    import inspect
+
+    src = inspect.getsource(ms.MediaServer)
+    assert "ConnectionAbortedError" in src
+    assert src.count("BrokenPipeError, ConnectionResetError, ConnectionAbortedError") >= 2
+

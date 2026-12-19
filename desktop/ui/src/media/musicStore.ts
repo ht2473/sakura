@@ -6,7 +6,7 @@ import type { CoreClient } from "../api/client";
 import { CoreError } from "../api/types";
 import type { AudioEngine } from "./audioEngine";
 import * as Q from "./queue";
-import { fromLibrary, type LibraryTrack, type PlayStatus, type Track, type YandexShow } from "./types";
+import { fromLibrary, type LibraryTrack, type LyricLine, type PlayStatus, type Track, type YandexShow } from "./types";
 
 const WAVE = "user:onyourwave";
 /** Сколько треков станции должно оставаться впереди, прежде чем подгрузить следующую порцию. */
@@ -272,9 +272,22 @@ export function createMusicStore(client: CoreClient, engine: AudioEngine) {
         const t = current();
         if (!t || t.source !== "yandex") return;
         try {
-          const r = await client.call<{ text?: string | null }>("media_yandex", { op: "lyrics", id: t.id });
-          if (r?.text) set({ yandexShow: { view: "lyrics", title: t.title, text: r.text } });
-          else set({ error: "У этой песни нет текста" });
+          const r = await client.call<{ synced?: boolean; lines?: LyricLine[]; text?: string | null }>(
+            "media_yandex", { op: "lyrics_synced", id: t.id },
+          );
+          if (r?.text || r?.lines?.length) {
+            set({
+              yandexShow: {
+                view: "lyrics",
+                title: `${t.title}${t.artist ? ` — ${t.artist}` : ""}`,
+                text: r.text ?? r.lines?.map((l) => l.text).join("\n") ?? "",
+                synced: Boolean(r.synced && r.lines?.length),
+                lines: r.lines ?? [],
+              },
+            });
+          } else {
+            set({ error: "У этой песни нет текста" });
+          }
         } catch (e) {
           set({ error: e instanceof Error ? e.message : "Текст недоступен" });
         }
