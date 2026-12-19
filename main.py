@@ -357,7 +357,7 @@ async def main(*, lifecycle=None, stop_event=None):
         make_reminder_cb, make_tg_notif_cb, make_achievement_cb,
     )
     from adapters.telegram import bot, dp, send_to_master, send_telegram_text
-    from adapters.ws import ws_handler
+    from adapters.ws import prepare_voice, ws_handler
     from adapters.voice import _get_active_ws
     from modules.ws_auth import validate_secret_on_startup
     from modules.ws_auth import MAX_WS_MESSAGE_SIZE
@@ -372,6 +372,7 @@ async def main(*, lifecycle=None, stop_event=None):
     from sakura_core import spending
     await asyncio.to_thread(spending.configure)
     await asyncio.to_thread(ensure_ready)
+    await asyncio.to_thread(prepare_voice)
     spawn(ensure_narrative(), name="ensure-narrative")
     spawn(init_japanese_vocab(), name="init-japanese-vocab")
     spawn(init_weather(MASTER_LAT, MASTER_LON), name="init-weather")

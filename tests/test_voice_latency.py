@@ -105,6 +105,7 @@ class Calls(list):
 def _setup(monkeypatch, tts_calls, *, decision, executed):
     """Патчи окружения ws + сети LLM/TTS. Возвращает ws_dev."""
     import config
+    wh.prepare_voice()  # same startup boundary as main, before the first measured turn
     # Тест про удержание звука до вердикта, не про ранний шлюз вопросов.
     monkeypatch.setattr(config, "VOICE_EARLY_GATE", False)
     # Тест про порядок/параллельность стадий, не про планирование:

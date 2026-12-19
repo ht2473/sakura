@@ -475,6 +475,24 @@ async def _maybe_run_scenario(data, ws_dev, ctx, speak) -> bool:
     return True
 
 
+def prepare_voice():
+    """Warm the first turn before accepting connections. No API calls or capture."""
+    import gc
+
+    from modules import chat_log, context, game_sessions  # noqa: F401
+    from sakura_core import (  # noqa: F401
+        chat_hooks, early_gate, power_confirm, proto_v2, scenarios, tts_control, work_requests,
+    )
+    from sakura_core.vision import intent, seen  # noqa: F401
+
+    try:
+        chat_log.is_paused()  # Initialize SQLite schema, without logging a fake turn.
+    except Exception as exc:
+        log.warning("Chat log unavailable at startup (%s)", type(exc).__name__)
+    # Cold imports can otherwise trigger a full collection during first synthesis.
+    gc.collect()
+
+
 async def handle_voice_command(websocket, data, ctx) -> None:
     """Голосовой ход целиком: любой выход (в т.ч. ранние return — стоп
     озвучки, v3 confirm, pending — и исключения) закрывается tts_end.
