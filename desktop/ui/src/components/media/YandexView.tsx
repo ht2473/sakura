@@ -48,9 +48,17 @@ const DIVERSITY = [
 
 const LANGUAGES = [
   { id: "any", label: "Любой" },
+  { id: "japanese", label: "Японский (100%)" },
   { id: "russian", label: "Русский" },
   { id: "not-russian", label: "Иностранный" },
 ] as const;
+
+const JP_STATIONS: Station[] = [
+  { id: "local-language:japanese", name: "Японский (100%)" },
+  { id: "genre:japanesepop", name: "J-Pop" },
+  { id: "micro-genre:japanese-rock", name: "J-Rock" },
+  { id: "genre:animemusic", name: "Аниме" },
+];
 
 const chip = "liquid-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-ink transition-all hover:border-accent/50 hover:text-accent-light hover:shadow-[0_0_14px_rgba(255,100,164,0.22)]";
 const chipActive = "border border-accent/45 bg-accent/[0.16] text-accent-light shadow-[0_0_14px_rgba(255,100,164,0.22)]";
@@ -172,7 +180,7 @@ function Tile({ label, sub, icon, onClick }: { label: string; sub?: string; icon
   );
 }
 
-function WaveSettingsPanel({ onApplied }: { onApplied(): void }) {
+function WaveSettingsPanel({ onApplied }: { onApplied(stationId: string): void }) {
   const client = useMediaClient();
   const [mood, setMood] = useState<string>("all");
   const [diversity, setDiversity] = useState<string>("default");
@@ -184,6 +192,13 @@ function WaveSettingsPanel({ onApplied }: { onApplied(): void }) {
     setSaving(true);
     setMsg(null);
     try {
+      if (language === "japanese") {
+        // У «Моей волны» в API Яндекса нет language=japanese, поэтому запускаем
+        // родную станцию local-language:japanese (100% японская музыка).
+        setMsg("Запускаю 100% японскую волну");
+        onApplied("local-language:japanese");
+        return;
+      }
       await client.call("media_yandex", {
         op: "wave_settings",
         station: "user:onyourwave",
@@ -192,7 +207,7 @@ function WaveSettingsPanel({ onApplied }: { onApplied(): void }) {
         language,
       });
       setMsg("Волна настроена");
-      onApplied();
+      onApplied("user:onyourwave");
     } catch (e) {
       setMsg(errorText(e) || "Не удалось применить");
     } finally {
@@ -332,7 +347,7 @@ export function YandexView({ query, startOn }: { query: string; startOn?: "playl
       </div>
 
       {showWaveTune && !open && (
-        <WaveSettingsPanel onApplied={() => void playStation("user:onyourwave")} />
+        <WaveSettingsPanel onApplied={(st) => void playStation(st)} />
       )}
 
       {error ? <ErrorState text={error} onRetry={() => setReload((x) => x + 1)} />
@@ -399,6 +414,16 @@ export function YandexView({ query, startOn }: { query: string; startOn?: "playl
                   </span>
                 </button>
               )}
+            </div>
+            <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-3">
+              <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-ink-dim">Японские волны (100%)</div>
+              <div className="flex flex-wrap gap-1.5">
+                {JP_STATIONS.map((s) => (
+                  <button key={s.id} type="button" onClick={() => void playStation(s.id)} className={chip}>
+                    <Radio size={13} className="text-accent" /> {s.name}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               <button type="button" onClick={() => setOpen({ kind: "liked" })}

@@ -5,6 +5,7 @@
 hands и ServerLink. Всё живёт в одном asyncio-цикле с агентом.
 """
 import asyncio
+import json
 import logging
 import os
 import time
@@ -272,6 +273,7 @@ class CoreService:
         c("mic_toggle", self.cmd_mic_toggle)
         c("stop_speaking", self.cmd_stop_speaking)
         c("listen_now", self.cmd_listen_now)
+        c("sing_line", self.cmd_sing_line)
         c("window_ask", self.cmd_window_ask)
         c("power_cancel", self.cmd_power_cancel)
         c("quick_action", self.cmd_quick_action)
@@ -333,6 +335,22 @@ class CoreService:
         hearing.mic_enabled = (not hearing.mic_enabled) if on is None else bool(on)
         self._emit({"type": "settings", "settings": self.settings_snapshot()})
         return {"mic": hearing.mic_enabled}
+
+    async def cmd_sing_line(self, msg: dict):
+        """Отправить строку караоке на сервер в вокальный режим (SING_SYSTEM)."""
+        line = " ".join(str(msg.get("text") or "").split())[:240]
+        if not line:
+            return {"ok": False}
+        ws = getattr(self.agent, "_ws", None)
+        if ws is None:
+            raise ApiError("offline", "нет связи с сервером")
+        await ws.send(json.dumps({
+            "type": "sing_line",
+            "text": line,
+            "device_id": config.DEVICE_ID,
+            "token": config.WS_TOKEN.strip(),
+        }, ensure_ascii=False))
+        return {"ok": True}
 
     async def cmd_stop_speaking(self, msg: dict):
         # «стоп»: озвучка прерывается, встроенные плееры — на паузу.

@@ -347,6 +347,14 @@ async def ws_handler(websocket):
                 elif msg_type == "game_state_update":
                     from modules import game_sessions as gs
                     gs.set_game_state(dev_from_msg or "laptop", data)
+                elif msg_type == "sing_line":
+                    # Подпевка в караоке: сразу в Gemini Live SING_SYSTEM без задержки LLM.
+                    line = " ".join(str(data.get("text") or "").split())[:240]
+                    if line:
+                        from modules.tts_server import stream_tts_to_device
+                        spawn(stream_tts_to_device(
+                            f"[РЕЖИМ: пение] {line}", websocket, dev_from_msg or "pc", literal=True
+                        ), name=f"sing-line-{dev_from_msg}")
                 elif msg_type == "hud_map_request":
                     from sakura_core import hud_mapper_vlm
                     spawn(hud_mapper_vlm.handle_hud_map(websocket, data, _ctx),
