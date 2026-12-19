@@ -97,6 +97,7 @@ file_index = FileIndex(
 # агент импортирует её напрямую — одна реализация, не две копии).
 try:
     from modules.translit import (
+        _SEP_RE,
         normalize_name as _normalize_name_shared,
     )
     from modules.translit import (
@@ -152,6 +153,7 @@ except ImportError:
         text = re.sub(r'ck', 'k', text)
         text = re.sub(r'oo', 'u', text)
         text = re.sub(r'ee', 'i', text)
+        text = re.sub(r'ea', 'i', text)
         text = text.replace('w', 'v')
         text = re.sub(r'(.)\1+', r'\1', text)
         text = re.sub(r'[oa]', 'a', text)
@@ -529,19 +531,48 @@ def _resolve_target_with_name(name: str) -> tuple[str, str] | None:
             return (cache_key, cache_value)
 
     # 3. Вхождение по словам
+    # (для короткого однословного запроса проверяем близость без схлопывания o↔a,
+    #  чтобы «дота» не матчилась с системным «odbc data sources»)
+    raw_q_clean = re.sub(_SEP_RE, '', _transliterate(name)) if (query_tokens and len(query_tokens) == 1 and len(norm_name) <= 4) else ""
     for cache_key, cache_value in _app_cache.items():
         cache_tokens = _normalize_app_name_tokens(cache_key)
-        if query_tokens and set(query_tokens).issubset(set(cache_tokens)):
-            return (cache_key, cache_value)
-        if query_tokens and any(token == norm_name for token in cache_tokens):
-            return (cache_key, cache_value)
+        matched = bool(query_tokens) and (
+            set(query_tokens).issubset(set(cache_tokens))
+            or any(token == norm_name for token in cache_tokens)
+        )
+        if not matched:
+            continue
+        if raw_q_clean:
+            from difflib import SequenceMatcher
+            raw_c_tokens = [
+                re.sub(_SEP_RE, '', _transliterate(tok))
+                for tok in re.split(_SEP_RE, cache_key) if tok
+            ]
+            if not any(SequenceMatcher(None, raw_q_clean, ct).ratio() >= 0.80 for ct in raw_c_tokens if ct):
+                continue
+        return (cache_key, cache_value)
 
-    # 4. Фаззи-матч по нормализованным ключам
-    normalized_keys = {_normalize_app_name(k): (k, v) for k, v in _app_cache.items()}
-    hit = get_close_matches(norm_name, list(normalized_keys.keys()), n=1, cutoff=0.6)
-    if hit:
-        real_key, value = normalized_keys[hit[0]]
-        return (real_key, value)
+    # 4. Строгий фаззи-матч по нормализованным ключам:
+    #    короткие запросы (<4 символов, напр. «гта», «кс») не фаззим, чтобы не
+    #    запускать случайные утилиты вроде «git bash»; для длинных требуем
+    #    близость >= 0.74 и сопоставимую длину >= 0.65.
+    if len(norm_name) >= 4:
+        from difflib import SequenceMatcher
+        best_match: tuple[str, str] | None = None
+        best_ratio = 0.0
+        for cache_key, cache_value in _app_cache.items():
+            nk = _normalize_app_name(cache_key)
+            if not nk:
+                continue
+            len_ratio = min(len(norm_name), len(nk)) / max(len(norm_name), len(nk))
+            if len_ratio < 0.65:
+                continue
+            ratio = SequenceMatcher(None, norm_name, nk).ratio()
+            if ratio >= 0.74 and ratio > best_ratio:
+                best_ratio = ratio
+                best_match = (cache_key, cache_value)
+        if best_match is not None:
+            return best_match
 
     return None
 

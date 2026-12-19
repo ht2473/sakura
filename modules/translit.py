@@ -54,6 +54,7 @@ def phonetic_normalize(text: str) -> str:
     text = re.sub(r'ck', 'k', text)
     text = re.sub(r'oo', 'u', text)
     text = re.sub(r'ee', 'i', text)
+    text = re.sub(r'ea', 'i', text)
     text = text.replace('w', 'v')
     text = re.sub(r'(.)\1+', r'\1', text)
     text = re.sub(r'[oa]', 'a', text)

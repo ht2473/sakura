@@ -249,3 +249,27 @@ def test_runtime_cache_and_memory_writes_use_temp_paths(tmp_path):
     assert apps_cache.exists()
     assert file_index.exists()
     assert kettle_key.exists()
+
+
+def test_strict_fuzzy_prevents_false_matches_and_keeps_real_games():
+    fake_apps = {
+        "the crew motorfest": "uplay://launch/16732/0",
+        "elden ring nightreign": r"C:\Games\ER.lnk",
+        "snowrunner": "steam://rungameid/1465360",
+        "steam": r"C:\Steam\Steam.exe",
+        "git bash": "shell:AppsFolder\\GitBash",
+        "карты": "shell:AppsFolder\\Maps",
+        "odbc data sources (32-bit)": "shell:AppsFolder\\ODBC",
+    }
+    with patch.object(hands, "_app_cache", fake_apps), \
+         patch.object(hands, "_epic_merged", True), \
+         patch.object(hands, "_load_apps", return_value={}):
+        assert hands._resolve_target("моторфест") == "uplay://launch/16732/0"
+        assert hands._resolve_target("элден ринг") == r"C:\Games\ER.lnk"
+        assert hands._resolve_target("сноураннер") == "steam://rungameid/1465360"
+        assert hands._resolve_target("стим") == r"C:\Steam\Steam.exe"
+        # Неустановленные игры не должны цеплять случайные системные программы
+        assert hands._resolve_target("гта") is None
+        assert hands._resolve_target("контр страйк") is None
+        assert hands._resolve_target("дота") is None
+
