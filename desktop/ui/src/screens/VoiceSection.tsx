@@ -142,12 +142,15 @@ export function VoiceSection() {
                placeholder={DEFAULT_TALK} onBlur={(e) => void setHotkey(e.target.value.trim())} />
       </div>
       <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-line py-3">
-        <div><div className="text-ink">Модель распознавания (STT)</div><div className="text-xs text-ink-dim">GigaAM v2 — точная акустическая модель для войса</div></div>
+        <div><div className="text-ink">Модель распознавания (STT)</div><div className="text-xs text-ink-dim">v4 и multilingual понимают русский + английские названия игр и треков</div></div>
         <select aria-label="Модель распознавания STT" className={input} value={String(s?.stt_model ?? "v2_ctc")}
                 onChange={(e) => void set("stt_model", e.target.value)}>
-          <option value="v2_ctc">GigaAM v2 CTC (рекомендовано для Discord)</option>
-          <option value="v3_ctc">GigaAM v3 CTC</option>
-          <option value="v3_e2e_ctc">GigaAM v3 E2E</option>
+          <option value="v4_rnnt">GigaAM v4 RNN-T (RU+EN, пунктуация — рекомендуется)</option>
+          <option value="v4_ctc">GigaAM v4 CTC (RU+EN, быстрее на CPU)</option>
+          <option value="multilingual_ctc">GigaAM Multilingual CTC (RU+EN)</option>
+          <option value="v3_e2e_ctc">GigaAM v3 E2E (RU, с пунктуацией)</option>
+          <option value="v3_ctc">GigaAM v3 CTC (RU)</option>
+          <option value="v2_ctc">GigaAM v2 CTC (RU, старая)</option>
           <option value="vosk">Vosk (легковесный фолбэк)</option>
         </select>
       </div>

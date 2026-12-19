@@ -172,7 +172,9 @@ def _director(level="reactions", game=ELDEN):
     state = {"game": game}
     d = GameDirector(s, emit=emitted.append, send_server=sent.append, clips=FakeClips(),
                      detect=lambda: (state["game"], None), clock=clock)
-    d._start_sense = lambda s: None  # без захвата экрана в тестах
+    d._start_sense = lambda s: None      # без захвата экрана в тестах
+    d.hud_director = None                # без фонового HUD-потока в юнит-тестах
+    d._check_exclusive = lambda s, fg: None  # не зависеть от реального полноэкранного окна
     return d, emitted, sent, clock, state
 
 

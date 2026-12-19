@@ -33,6 +33,22 @@
    "switch_to_app",
    "telegram"
   ],
+  "app.restart": [
+   "app.restart",
+   "яндекс музыка"
+  ],
+  "files.find": [
+   "files.find",
+   "отчёт"
+  ],
+  "files.delete_preview": [
+   "files.delete_preview",
+   "C:\\Users\\U\\Documents\\test.txt"
+  ],
+  "files.undelete": [
+   "files.undelete",
+   ""
+  ],
   "browser.tab_new": [
    "browser.tab_new",
    ""

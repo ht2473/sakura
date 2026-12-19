@@ -341,10 +341,22 @@ ipcMain.handle("tray:state", (_e, state: { mic?: boolean; game?: boolean; busy?:
   }
   buildTrayMenu();
 });
-// Автозапуск: Electron пишет в HKCU\...\Run текущего пользователя.
-const loginArgs = app.isPackaged ? [] : [app.getAppPath()];
-ipcMain.handle("autostart:get", () => app.getLoginItemSettings({ args: loginArgs }).openAtLogin);
+// Автозапуск: в dev/unpackaged-режиме запускаем через Sakura.vbs (поднимает ядро и окружение),
+// а не голый electron.exe (без SAKURA_CORE_AUTOSTART и SAKURA_PYTHON ядро не стартует).
+const vbsLauncher = path.resolve(app.getAppPath(), "..", "Sakura.vbs");
+const useVbsLogin = !app.isPackaged && process.platform === "win32" && fs.existsSync(vbsLauncher);
+const loginArgs = useVbsLogin ? [`"${vbsLauncher}"`] : (app.isPackaged ? [] : [app.getAppPath()]);
+const loginPath = useVbsLogin ? path.join(process.env.WINDIR || "C:\\Windows", "System32", "wscript.exe") : process.execPath;
+ipcMain.handle("autostart:get", () => {
+  return app.getLoginItemSettings({ path: loginPath, args: loginArgs }).openAtLogin;
+});
 ipcMain.handle("autostart:set", (_e, enabled: boolean) => {
+  if (useVbsLogin) {
+    // Сбрасываем старую ошибочную запись голого electron.exe, если она осталась.
+    try { app.setLoginItemSettings({ openAtLogin: false, path: process.execPath, args: [app.getAppPath()] }); } catch { /* ignore */ }
+    app.setLoginItemSettings({ openAtLogin: Boolean(enabled), path: loginPath, args: loginArgs });
+    return app.getLoginItemSettings({ path: loginPath, args: loginArgs }).openAtLogin;
+  }
   app.setLoginItemSettings({ openAtLogin: Boolean(enabled), path: process.execPath, args: loginArgs });
   return app.getLoginItemSettings({ args: loginArgs }).openAtLogin;
 });
@@ -795,11 +807,37 @@ if (!process.env.SAKURA_E2E && !process.env.SAKURA_SCREENSHOT_SPECS && !app.requ
       return;
     }
     // SAKURA_CORE_AUTOSTART=1 — ядро запускается вместе с окном (Python — SAKURA_PYTHON).
-    if (coreAutostartEnabled(process.env)) {
+    // Фолбэк для прямого запуска electron.exe (без launch.ps1): сами находим venv и запускаем ядро.
+    let autoCorePython = process.env.SAKURA_PYTHON ?? "";
+    let autoCoreModels = process.env.SAKURA_MODELS_DIR ?? "";
+    const autoCoreEnabled = coreAutostartEnabled(process.env) || (
+      !app.isPackaged
+      && !process.env.SAKURA_DEV_URL
+      && process.env.SAKURA_NO_CORE !== "1"
+      && !coreAutostartEnabled({ SAKURA_CORE_AUTOSTART: process.env.SAKURA_CORE_AUTOSTART === "0" ? "1" : "0" })
+    );
+    if (autoCoreEnabled && !autoCorePython) {
+      const pyCandidates = [
+        path.join(repoDir, ".venv", "Scripts", "python.exe"),
+        path.join(repoDir, "agent", "venv", "Scripts", "python.exe"),
+        "C:\\sakura-git\\agent\\venv\\Scripts\\python.exe",
+      ];
+      autoCorePython = pyCandidates.find((p) => fs.existsSync(p)) ?? "";
+    }
+    if (autoCoreEnabled && !autoCoreModels) {
+      const mCandidates = [
+        path.join(repoDir, "agent"),
+        path.join(repoDir, "desktop"),
+        "C:\\sakura-git\\agent",
+      ];
+      autoCoreModels = mCandidates.find((d) => fs.existsSync(path.join(d, "vosk-model-small-ru-0.22"))) ?? "";
+    }
+    if (autoCoreEnabled && autoCorePython) {
       const lockFile = path.join(dataDir, "core.lock");
       core = new CoreSupervisor({
-        // Только SAKURA_PYTHON (venv агента): запасной системный python запустил бы ядро без зависимостей.
-        python: process.env.SAKURA_PYTHON ?? "",
+        // Только venv агента: запасной системный python запустил бы ядро без зависимостей.
+        python: autoCorePython,
+        env: autoCoreModels ? { SAKURA_MODELS_DIR: autoCoreModels } : undefined,
         probeExisting: () => coreAlready(lockFile, tokenFile),
         lockOwnerAlive: () => pidAlive(readLockPid(lockFile)),
         cwd: repoDir,

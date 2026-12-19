@@ -63,10 +63,19 @@ def get_command_registry() -> CommandRegistry:
         log.info(f"Command registry initialized: {_command_registry.hash[:8]}")
     return _command_registry
 
-# Служебные .exe, которые не являются играми
+# Служебные .exe и папки, которые не являются играми
 _SKIP_EXE = ("unins", "setup", "redist", "vcredist", "dxsetup", "directx",
-             "crashpad", "crashreport", "launcher_helper", "dotnet", "support",
-             "config", "editor", "benchmark", "cleanup", "activation", "report")
+             "crashpad", "crashreport", "crashcapture", "launcher_helper",
+             "dotnet", "support", "config", "editor", "benchmark", "cleanup",
+             "activation", "report", "quicksfv", "bssndrpt", "epicwebhelper",
+             "dedicatedserver", "contentcompiler", "worldbuilder",
+             "digitalartwork_minisoundtrack")
+_SKIP_GAME_DIRS = frozenset({
+    "win64", "win32", "x64", "x86", "binaries", "release", "debug",
+    "engine", "_redist", "redist", "commonredist", "support", "tools",
+    "scripts", "data", "content", "mods", "plugins",
+})
+_SKIP_SHORTCUT_PREFIXES = ("удалить ", "uninstall ", "remove ")
 
 # Полный результат последнего скана — для фаззи-резолва приложений на месте.
 _app_cache: dict = {}
@@ -75,6 +84,7 @@ _app_cache: dict = {}
 _APPS_CACHE_FILE = os.path.join(os.path.dirname(config.APPS_FILE) or ".", "apps_cache.json")
 _APPS_CACHE_TTL = 6 * 3600  # 6 часов в секундах
 EPIC_URI = "com.epicgames.launcher:"
+_URI_SCHEMES = ("shell:", "steam:", "uplay:", "battlenet:", "origin2:", "goggalaxy:", "xbox:", "http://", "https://", EPIC_URI)
 
 # Индекс файлов по всему диску. Запуск — init_index() из агента при старте.
 file_index = FileIndex(
@@ -247,7 +257,10 @@ def _scan_start_menu() -> dict:
         for dirpath, _, files in os.walk(root):
             for fn in files:
                 if fn.lower().endswith(".lnk"):
-                    apps[os.path.splitext(fn)[0].lower()] = os.path.join(dirpath, fn)
+                    key = os.path.splitext(fn)[0].lower()
+                    if key.startswith(_SKIP_SHORTCUT_PREFIXES):
+                        continue
+                    apps[key] = os.path.join(dirpath, fn)
     return apps
 
 
@@ -375,7 +388,9 @@ def _scan_game_dirs() -> dict:
                 best = max(exes, key=lambda f: os.path.getsize(os.path.join(dirpath, f)))
             except OSError:
                 best = exes[0]
-            apps.setdefault(os.path.basename(dirpath).lower(), os.path.join(dirpath, best))
+            dir_key = os.path.basename(dirpath).lower()
+            if dir_key and dir_key not in _SKIP_GAME_DIRS:
+                apps.setdefault(dir_key, os.path.join(dirpath, best))
             for e in exes:
                 apps.setdefault(os.path.splitext(e)[0].lower(), os.path.join(dirpath, e))
     return apps
@@ -453,7 +468,7 @@ def _scan_apps_locked(force: bool) -> dict:
 def _is_target(s: str) -> bool:
     """Уже готовая для запуска строка (таргет от VPS), а не разговорное имя."""
     low = s.lower()
-    return (low.startswith(("shell:", "steam:", "http://", "https://", EPIC_URI))
+    return (low.startswith(_URI_SCHEMES)
             or os.path.exists(s)
             or (len(s) > 2 and s[1] == ":"))           # путь вида C:\...
 
@@ -1199,7 +1214,7 @@ def _resolve_exe_names(name: str) -> tuple[str, str, set[str]]:
         names.add(base)
         names.add(base + ".exe")
     low = (target or "").lower()
-    if not low.startswith(("shell:", "steam:", "http://", "https://", EPIC_URI)):
+    if not low.startswith(_URI_SCHEMES):
         try:
             stem = os.path.splitext(os.path.basename(target.strip().strip('"')))[0].lower()
             if stem:
@@ -1244,6 +1259,9 @@ def switch_to_app(name: str) -> dict:
     if not query:
         return {"ok": False, "detail": "пустое имя приложения"}
     _ensure_app_cache()
+    if not _app_cache:
+        log.info("app_cache пуст, выполняю ленивую инициализацию...")
+        scan_apps()
     real_key, target, exe_names = _resolve_exe_names(query)
     if not real_key:
         return {"ok": False, "detail": f"не нашла приложение '{query}'"}

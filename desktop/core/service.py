@@ -639,7 +639,8 @@ class CoreService:
                 "vision_look", purpose=purpose, active=active))
 
     def _apply_voice_settings(self):
-        """Голос: чувствительность «Сакура» — в слух, таблица замен — в агента."""
+        """Голос: чувствительность «Сакура» — в слух, таблица замен — в агента,
+        модель STT и устройство ввода — применяются без перезапуска ядра."""
         items = self.settings.items()
         if "voice_volume" in items:
             try:
@@ -651,15 +652,45 @@ class CoreService:
                 config.CABLE_VOLUME = int(items["cable_volume"])
             except Exception:
                 pass
+        agent = getattr(self, "_agent", None)
+        hearing = getattr(agent, "hearing", None)
+        if "input_device" in items:
+            dev_pref = items.get("input_device")
+            if dev_pref is None or str(dev_pref).strip() == "":
+                dev_pref = "default"
+            prev_dev = getattr(hearing, "input_device", config.AUDIO_INPUT_DEVICE)
+            config.AUDIO_INPUT_DEVICE = dev_pref
+            if hearing is not None:
+                hearing.input_device = dev_pref
+                if prev_dev != dev_pref and hasattr(hearing, "request_reopen"):
+                    log.info("[voice] смена микрофона: %r → %r", prev_dev, dev_pref)
+                    hearing.request_reopen()
         if "stt_model" in items:
             m = str(items["stt_model"] or "").strip().lower()
             if m:
-                config.GIGAAM_MODEL = m
+                if m == "vosk":
+                    want_engine, want_model = "vosk", config.GIGAAM_MODEL
+                else:
+                    want_engine, want_model = "gigaam", m
+                changed = (
+                    want_engine != str(getattr(config, "STT_ENGINE", "gigaam")).strip().lower()
+                    or (want_engine == "gigaam" and want_model != str(getattr(config, "GIGAAM_MODEL", "v2_ctc")).strip().lower())
+                )
+                config.STT_ENGINE = want_engine
+                if want_engine == "gigaam":
+                    config.GIGAAM_MODEL = want_model
+                rec = getattr(hearing, "recognizer", None) if hearing is not None else None
+                if changed and rec is not None and callable(getattr(rec, "reload", None)):
+                    import threading as _th
+                    def _do_reload(r=rec, eng=want_engine, mdl=want_model):
+                        try:
+                            r.reload(engine=eng, model_name=mdl if eng == "gigaam" else None)
+                        except Exception as e:
+                            log.warning("[STT] ошибка переключения модели на %s/%s: %s", eng, mdl, e)
+                    _th.Thread(target=_do_reload, daemon=True).start()
         if "headphones_mode" in items:
             config.HEADPHONES_MODE = bool(items["headphones_mode"])
             log.info("[voice] режим звука: %s", "наушники (VAD barge-in)" if config.HEADPHONES_MODE else "колонки (защита от эха)")
-        agent = getattr(self, "_agent", None)
-        hearing = getattr(agent, "hearing", None)
         if hearing is not None:
             hearing.wake_sensitivity = str(items.get("wake_sensitivity") or "auto")
             hearing.wake_word_enabled = bool(items.get("wake_word_enabled", True))
@@ -858,7 +889,7 @@ class CoreService:
         priv, pub = await asyncio.to_thread(ks.device_keypair)
         info = {"name": str(msg.get("name") or config.DEVICE_ID)[:40], "kind": "pc", "device_id_hint": config.DEVICE_ID}
         try:
-            async with websockets.connect(url, open_timeout=10, max_size=None, proxy=None) as ws:
+            async with websockets.connect(url, open_timeout=10, max_size=None, proxy=None, compression=None) as ws:
                 res = await xx_pair(ws, priv, psk, info, expected_server_pub=expected)
         except SecureError as e:
             raise ApiError("failed", str(e)) from None

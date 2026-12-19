@@ -142,7 +142,7 @@ class LocalApiServer:
     # ── запуск ─────────────────────────────────────────────────────
     async def start(self, port: int = 0):
         self._loop = asyncio.get_running_loop()
-        self._server = await websockets.serve(self._handler, "127.0.0.1", port, max_size=2 ** 22)
+        self._server = await websockets.serve(self._handler, "127.0.0.1", port, max_size=2 ** 22, compression=None)
         self.port = next(iter(self._server.sockets)).getsockname()[1]
         if self.token_path:
             self._write_token_file()

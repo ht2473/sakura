@@ -50,19 +50,32 @@ export function SoundSection() {
     return () => { alive = false; };
   }, [client]);
   const setDevice = (key: string, value: unknown) =>
-    client.call("settings_set", { key, value }).then(() => setMsg("Сохранено. Применится после перезапуска ядра."),
-                                                      (e: unknown) => setMsg(errorText(e)));
+    client.call("settings_set", { key, value }).then(() =>
+      setMsg(key === "input_device" ? "Микрофон сохранён и переподключается." : "Сохранено. Применится после перезапуска ядра."),
+      (e: unknown) => setMsg(errorText(e)));
   const setVol = (key: string, value: number) =>
     client.call("settings_set", { key, value }).then(() => setMsg("Громкость обновлена."),
                                                       (e: unknown) => setMsg(errorText(e)));
 
-  const select = (key: "input_device" | "output_device", list: AudioDev[] | undefined, label: string) => (
-    <select aria-label={label} className={input + " max-w-full"} value={String(s?.[key] ?? "")}
-            onChange={(e) => void setDevice(key, e.target.value === "" ? null : Number(e.target.value))}>
-      <option value="">По умолчанию Windows</option>
-      {list?.map((d) => <option key={d.id} value={d.id}>{d.name}{d.default ? " (по умолчанию)" : ""}</option>)}
-    </select>
-  );
+  const select = (key: "input_device" | "output_device", list: AudioDev[] | undefined, label: string) => {
+    const raw = s?.[key];
+    const current = raw == null ? "" : String(raw);
+    return (
+      <select aria-label={label} className={input + " max-w-full"} value={current}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "") void setDevice(key, null);
+                else if (key === "input_device") void setDevice(key, v);
+                else void setDevice(key, Number(v));
+              }}>
+        <option value="">По умолчанию Windows</option>
+        {list?.map((d) => {
+          const val = key === "input_device" ? d.name : d.id;
+          return <option key={`${d.id}-${d.name}`} value={val}>{d.name}{d.default ? " (по умолчанию)" : ""}</option>;
+        })}
+      </select>
+    );
+  };
 
   const voiceVol = typeof s?.voice_volume === "number" ? s.voice_volume : 50;
   const cableVol = typeof s?.cable_volume === "number" ? s.cable_volume : 85;

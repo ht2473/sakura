@@ -20,6 +20,8 @@ from desktop.core import config
 
 _BLOCKSIZE = 2048   # ~85мс при 24кГц — стабильнее на Windows
 _PREROLL_MAX_WAIT = 0.6   # сек с первого чанка — дальше предзаполнения не ждём
+_REBUFFER_MAX_WAIT = 0.55 # сек ожидания повторного набора буфера после underrun
+_REBUFFER_STEPS_MS = (220, 350, 500)
 _WATCHDOG_POLL_SEC = 1.5  # интервал проверки активного устройства вывода Windows
 
 
@@ -58,18 +60,57 @@ def _get_windows_default_endpoint() -> tuple[str | None, str | None]:
                 pass
 
 
+_pa_refresh_lock = threading.Lock()
+_pa_refresh_hooks: list = []  # list[(before_fn, after_fn)]
+
+
+def register_pa_refresh_hook(before_fn=None, after_fn=None) -> None:
+    """Регистрирует коллбэки, чтобы Hearing закрыл микрофон до sd._terminate()."""
+    pair = (before_fn, after_fn)
+    if pair not in _pa_refresh_hooks:
+        _pa_refresh_hooks.append(pair)
+
+
+def unregister_pa_refresh_hook(before_fn=None, after_fn=None) -> None:
+    pair = (before_fn, after_fn)
+    try:
+        _pa_refresh_hooks.remove(pair)
+    except ValueError:
+        pass
+
+
 def _refresh_sounddevice() -> None:
-    """Обновляет кэш устройств PortAudio после подключения/переключения наушников."""
+    """Обновляет кэш устройств PortAudio после подключения/переключения наушников.
+
+    Безопасно координируется с потоком Hearing: сначала просим закрыть
+    RawInputStream, чтобы глобальный sd._terminate() не уронил микрофон
+    ошибкой PortAudio not initialized (-10000).
+    """
     if not sd:
         return
-    try:
-        term = getattr(sd, "_terminate", None)
-        init = getattr(sd, "_initialize", None)
-        if callable(term) and callable(init):
-            term()
-            init()
-    except Exception as e:
-        log.debug(f"[voice] refresh sounddevice: {e}")
+    hooks = list(_pa_refresh_hooks)
+    with _pa_refresh_lock:
+        for before_fn, _ in hooks:
+            if callable(before_fn):
+                try:
+                    before_fn()
+                except Exception as e:
+                    log.debug(f"[voice] pa before hook: {e}")
+        try:
+            term = getattr(sd, "_terminate", None)
+            init = getattr(sd, "_initialize", None)
+            if callable(term) and callable(init):
+                term()
+                init()
+        except Exception as e:
+            log.debug(f"[voice] refresh sounddevice: {e}")
+        finally:
+            for _, after_fn in hooks:
+                if callable(after_fn):
+                    try:
+                        after_fn()
+                    except Exception as e:
+                        log.debug(f"[voice] pa after hook: {e}")
 
 
 def find_output_device():
@@ -163,7 +204,7 @@ def decode_binary_chunk(data: bytes):
 
 
 # ── Студийный Voice DSP (чистый numpy, <0.1 мс на чанк) ─────────────
-_HPF_KERNEL_24K = None
+_HPF_KERNELS: dict[int, "np.ndarray"] = {}
 
 
 def _get_hpf_kernel(sample_rate: int = 24000, cutoff: float = 80.0):
@@ -177,39 +218,51 @@ def _get_hpf_kernel(sample_rate: int = 24000, cutoff: float = 80.0):
     return w.astype(np.float32)
 
 
-def apply_voice_dsp(pcm: bytes, sample_rate: int = 24000) -> bytes:
-    """Мягкий voice-chain:
-    1) High-Pass FIR (~80 Гц) — отсекает низкочастотный гул и взрывные согласные (< 0.1 мс)
-    2) RMS Leveling — мягкий подтяг тихого шёпота Сакуры, чтобы был разборчив поверх игр
-    3) tanh soft-clipper / limiter — плавное насыщение громких эмоций/вокала без клиппинга
-    """
-    global _HPF_KERNEL_24K
+def apply_voice_dsp_stream(pcm: bytes, sample_rate: int = 24000, prev_tail=None):
+    """Потоковый DSP voice-chain с переносом хвоста линейно-фазового FIR-фильтра.
+    Исключает щелчки/сброс фильтра на стыках длинного ответа.
+    Возвращает (pcm_out, new_tail)."""
     if not pcm or np is None:
-        return pcm
+        return pcm, prev_tail
     try:
-        if _HPF_KERNEL_24K is None or sample_rate != 24000:
-            _HPF_KERNEL_24K = _get_hpf_kernel(sample_rate, 80.0)
-
+        sr = int(sample_rate)
+        kernel = _HPF_KERNELS.get(sr)
+        if kernel is None:
+            kernel = _get_hpf_kernel(sr, 80.0)
+            _HPF_KERNELS[sr] = kernel
+        need_tail = len(kernel) - 1
+        half_delay = need_tail // 2
         samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
-        if len(samples) < len(_HPF_KERNEL_24K):
-            return pcm
-
-        # 1. HPF 80 Hz FIR (samples - moving_average(samples))
-        lp = np.convolve(samples, _HPF_KERNEL_24K, mode="same")
-        filtered = samples - lp
-
+        if len(samples) == 0:
+            return pcm, prev_tail
+        if prev_tail is None or len(prev_tail) != need_tail:
+            # Первый чанк ответа — нулевое заполнение слева (без скачка)
+            padded = np.concatenate([np.zeros(need_tail, dtype=np.float32), samples])
+        else:
+            padded = np.concatenate([prev_tail, samples])
+        new_tail = padded[-need_tail:].copy()
+        # 1. Линейно-фазовый HPF 80 Гц FIR: совмещаем задержку сигнала с центром окна
+        lp = np.convolve(padded, kernel, mode="valid")
+        delayed = padded[half_delay : half_delay + len(samples)]
+        filtered = delayed - lp
         # 2. RMS Leveling
         rms = np.sqrt(np.mean(filtered**2) + 1e-9)
-        target_rms = 0.12  # ~ -18 dBFS
+        target_rms = 0.12
         makeup_gain = np.clip(target_rms / max(rms, 0.03), 0.95, 2.2)
         boosted = filtered * makeup_gain
-
-        # 3. tanh soft-clipper / limiter (плавное ограничение)
+        # 3. tanh soft-clipper / limiter
         compressed = np.tanh(boosted * 1.05) / 1.05
-        return np.clip(np.round(compressed * 32767.0), -32768, 32767).astype(np.int16).tobytes()
+        out = np.clip(np.round(compressed * 32767.0), -32768, 32767).astype(np.int16).tobytes()
+        return out, new_tail
     except Exception as e:
-        log.debug(f"[voice] DSP ошибка: {e}")
-        return pcm
+        log.debug(f"[voice] DSP stream ошибка: {e}")
+        return pcm, prev_tail
+
+
+def apply_voice_dsp(pcm: bytes, sample_rate: int = 24000) -> bytes:
+    """Мягкий voice-chain (stateless-обёртка для совместимости)."""
+    out, _ = apply_voice_dsp_stream(pcm, sample_rate, None)
+    return out
 
 
 def _fade_out_pcm(pcm_bytes: bytearray, samples_count: int, channels: int = 1) -> bytes:
@@ -239,7 +292,13 @@ class Player:
 
     # Значения по умолчанию (экземпляр, созданный без __init__, тоже работает)
     _preroll_bytes = 0
+    _rebuffer_bytes = 0
+    _rebuffer_max_bytes = 0
+    _rebuffer_level = 0
+    _dsp_tail = None
     _first_chunk_ts = 0.0
+    _rebuffer_ts = 0.0
+    _rebuffering = False
     _started = False
     _ended = False
     _format_logged = False
@@ -255,9 +314,11 @@ class Player:
         self._stream = None
         self._stream_lock = threading.Lock()
         self.last_feed_ts = 0.0   # time.monotonic() последнего feed/feed_binary
-        # Предзаполнение: старт звука, когда накоплено PLAYER_PREROLL_MS (~160 мс jitter pre-buffer)
-        # (или пришёл tts_end, или прошло _PREROLL_MAX_WAIT с первого чанка)
-        self._preroll_bytes = int(getattr(config, "PLAYER_PREROLL_MS", 160) * rate / 1000) * 2
+        # Адаптивный jitter-буфер: быстрый старт (PLAYER_PREROLL_MS=200мс),
+        # при реальном underrun внутри ответа плавно расширяется до PLAYER_REBUFFER_MAX_MS.
+        self._preroll_bytes = int(getattr(config, "PLAYER_PREROLL_MS", 200) * rate / 1000) * 2
+        self._rebuffer_bytes = int(getattr(config, "PLAYER_REBUFFER_MS", 220) * rate / 1000) * 2
+        self._rebuffer_max_bytes = int(getattr(config, "PLAYER_REBUFFER_MAX_MS", 500) * rate / 1000) * 2
         self._cable_stream = None
         self._cable_lock = threading.Lock()
         self._cable_buf = bytearray()
@@ -403,12 +464,29 @@ class Player:
         """Счётчики одного ответа (под self._lock или в __init__)."""
         self._format_logged = False  # формат и частота ответа — один раз в лог
         self._first_chunk_ts = 0.0
+        self._rebuffer_ts = 0.0
+        self._rebuffering = False
+        self._rebuffer_level = 0
+        self._dsp_tail = None
         self._started = False     # звук этого ответа уже пошёл
         self._ended   = False     # tts_end получен
         self._ur_count = 0        # разрывов (underrun) за ответ
         self._ur_total = 0        # байт тишины в разрывах
         self._ur_max   = 0        # самая длинная пауза, байт
         self._ur_cur   = 0        # текущая пауза, байт
+
+    def _current_rebuffer_target(self) -> int:
+        """Текущий адаптивный порог повторного набора буфера (в байтах)."""
+        base = getattr(self, "_rebuffer_bytes", 0)
+        if base <= 0:
+            return self._preroll_bytes
+        cap = getattr(self, "_rebuffer_max_bytes", 0) or int(500 * self._rate / 1000) * 2
+        lvl = int(getattr(self, "_rebuffer_level", 0))
+        if lvl <= 0:
+            return min(base, cap)
+        ms = _REBUFFER_STEPS_MS[min(lvl, len(_REBUFFER_STEPS_MS) - 1)]
+        target = max(base, int(ms * self._rate / 1000) * 2)
+        return min(target, cap)
 
     def _bytes_ms(self, n: int) -> int:
         return int(n / 2 / self._rate * 1000)
@@ -425,11 +503,25 @@ class Player:
         need = frames * 2
         with self._lock:
             n = 0
+            now = time.monotonic()
             if not self._started and self._buf:
-                # Ждём предзаполнения (PLAYER_PREROLL_MS = 45мс)
+                # Ждём предзаполнения (PLAYER_PREROLL_MS)
                 if (len(self._buf) >= self._preroll_bytes or self._ended
-                        or time.monotonic() - self._first_chunk_ts >= _PREROLL_MAX_WAIT):
+                        or now - self._first_chunk_ts >= _PREROLL_MAX_WAIT):
                     self._started = True
+            if self._started and getattr(self, "_rebuffering", False):
+                rebuf_need = self._current_rebuffer_target()
+                if (len(self._buf) >= rebuf_need or self._ended
+                        or now - getattr(self, "_rebuffer_ts", 0.0) >= _REBUFFER_MAX_WAIT):
+                    self._rebuffering = False
+                    self._rebuffer_ts = 0.0
+                else:
+                    # Ждём повторного набора буфера, чтобы не дребезжать микро-паузами
+                    self._ur_cur += need
+                    self._ur_total += need
+                    self._ur_max = max(self._ur_max, self._ur_cur)
+                    outdata[:] = b"\x00" * need
+                    return
             if self._started:
                 n = min(need, len(self._buf))
                 if n:
@@ -447,7 +539,7 @@ class Player:
                         self._resuming_from_underrun = False
                     outdata[:n] = chunk
                 if n < need and not self._ended:
-                    # Звук шёл, а данных не хватило — разрыв (underrun)
+                    # Звук шёл, а данных не хватило — разрыв (underrun) + включаем re-buffer
                     # Применяем micro fade-out (3-4 мс) к хвосту outdata[:n] перед тишиной
                     if n >= 96 and np is not None:
                         try:
@@ -458,9 +550,17 @@ class Player:
                         except Exception:
                             pass
                     self._resuming_from_underrun = True
-
                     if self._ur_cur == 0:
                         self._ur_count += 1
+                    if getattr(self, "_rebuffer_bytes", 0) > 0 and not self._buf:
+                        if not getattr(self, "_rebuffering", False):
+                            # Адаптивно поднимаем запас для следующего возможного провала в этом же ответе
+                            self._rebuffer_level = min(
+                                getattr(self, "_rebuffer_level", 0) + (1 if self._ur_count > 1 else 0),
+                                len(_REBUFFER_STEPS_MS) - 1,
+                            )
+                        self._rebuffering = True
+                        self._rebuffer_ts = now
                     self._ur_cur += need - n
                     self._ur_total += need - n
                     self._ur_max = max(self._ur_max, self._ur_cur)
@@ -480,8 +580,7 @@ class Player:
         rate = int(rate) if rate else self._rate
         if rate != self._rate:
             pcm = resample_pcm16(pcm, rate, self._rate)
-        # Применяем лёгкий студийный DSP voice-chain (HPF 80Hz + RMS leveling + soft limiter)
-        pcm = apply_voice_dsp(pcm, self._rate)
+        # Потоковый DSP voice-chain с переносом хвоста FIR-фильтра (без щелчков на стыках)
         with self._lock:
             if not self._format_logged:
                 self._format_logged = True
@@ -492,6 +591,11 @@ class Player:
                 self._finish_response()
             if not self._started and not self._first_chunk_ts:
                 self._first_chunk_ts = time.monotonic()
+            prev_tail = getattr(self, "_dsp_tail", None)
+        pcm, new_tail = apply_voice_dsp_stream(pcm, self._rate, prev_tail)
+        with self._lock:
+            if getattr(self, "_dsp_tail", None) is prev_tail:
+                self._dsp_tail = new_tail
             import numpy as np
             # 1. Громкость наушников мастера (микшер VOICE_VOLUME 0..100%)
             vol_pct = getattr(config, "VOICE_VOLUME", 50)

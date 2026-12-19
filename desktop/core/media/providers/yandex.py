@@ -57,6 +57,29 @@ def parse_playlist_id(pid) -> tuple[str | None, int]:
     return (parts[0], int(parts[1])) if len(parts) == 2 else (None, int(parts[0]))
 
 
+_LRC_LINE = re.compile(r"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]")
+WAVE_MOODS = frozenset({"fun", "active", "calm", "sad", "all"})
+WAVE_DIVERSITY = frozenset({"favorite", "discover", "popular", "default"})
+WAVE_LANGUAGES = frozenset({"not-russian", "russian", "any"})
+
+
+def parse_lrc(raw: str) -> list[dict]:
+    """Разбирает LRC-караоке в отсортированный список {time: сек, text: строка}."""
+    lines: list[dict] = []
+    for row in (raw or "").splitlines():
+        stamps = list(_LRC_LINE.finditer(row))
+        if not stamps:
+            continue
+        text = _LRC_LINE.sub("", row).strip()
+        for m in stamps:
+            mm, ss = int(m.group(1)), int(m.group(2))
+            frac = m.group(3) or "0"
+            ms = int(frac) / (10 ** len(frac))
+            lines.append({"time": round(mm * 60 + ss + ms, 3), "text": text})
+    lines.sort(key=lambda x: x["time"])
+    return lines
+
+
 def _norm(s: str) -> str:
     return " ".join((s or "").lower().replace("ё", "е").split())
 
@@ -228,6 +251,53 @@ class YandexProvider:
             return r.fetch_lyrics() if r else None
         return self._call("текст песни", f)
 
+    def lyrics_synced(self, track_id: str) -> dict:
+        """Синхронизированный текст (LRC) для караоке с откатом на обычный текст."""
+        tid = str(track_id).removeprefix("ym:")
+
+        def f(c):
+            try:
+                r = c.tracks_lyrics(tid, format_="LRC")
+                raw = r.fetch_lyrics() if r else None
+                if raw:
+                    parsed = parse_lrc(raw)
+                    if parsed:
+                        return {"synced": True, "lines": parsed, "text": "\n".join(x["text"] for x in parsed if x["text"])}
+                    return {"synced": False, "lines": [], "text": raw}
+            except Exception as e:
+                if type(e).__name__ != "NotFoundError":
+                    log.debug("[yandex] LRC fallback: %s", type(e).__name__)
+            try:
+                r = c.tracks_lyrics(tid)
+                txt = r.fetch_lyrics() if r else None
+            except Exception as e:
+                if type(e).__name__ == "NotFoundError":
+                    return {"synced": False, "lines": [], "text": None}
+                raise
+            return {"synced": False, "lines": [], "text": txt}
+        return self._call("синхронный текст", f)
+
+    def history(self, limit: int = 30) -> list[dict]:
+        """История прослушивания Яндекс.Музыки."""
+        def f(c):
+            h = c.music_history()
+            out: list[dict] = []
+            seen: set[str] = set()
+            for tab in (getattr(h, "history_tabs", None) or []):
+                for item in (getattr(tab, "items", None) or []):
+                    data = getattr(item, "data", None)
+                    t = getattr(data, "track", None) or (data if getattr(data, "title", None) and getattr(data, "id", None) else None)
+                    if t is None:
+                        continue
+                    td = _track_dict(t)
+                    if td["id"] not in seen:
+                        seen.add(td["id"])
+                        out.append(td)
+                        if len(out) >= limit:
+                            return out
+            return out
+        return self._call("история", f)
+
     def chart(self, limit: int = 50) -> list[dict]:
         def f(c):
             info = c.chart()
@@ -278,6 +348,23 @@ class YandexProvider:
     def wave(self, count: int = 10) -> list[dict]:
         """«Моя волна» (rotor, станция user:onyourwave)."""
         return self.station_tracks(WAVE_STATION, count=count)["items"]
+
+    def wave_settings(self, station: str = WAVE_STATION, mood_energy: str = "all",
+                      diversity: str = "default", language: str = "any") -> bool:
+        """Настройка «Моей волны»: настроение, разнообразие, язык."""
+        mood = str(mood_energy or "all").strip().lower()
+        div = str(diversity or "default").strip().lower()
+        lang = str(language or "any").strip().lower()
+        if mood not in WAVE_MOODS:
+            raise ProviderError(f"неизвестное настроение волны: {mood}")
+        if div not in WAVE_DIVERSITY:
+            raise ProviderError(f"неизвестное разнообразие волны: {div}")
+        if lang not in WAVE_LANGUAGES:
+            raise ProviderError(f"неизвестный язык волны: {lang}")
+        return bool(self._call(
+            "настройка волны",
+            lambda c: c.rotor_station_settings2(station, mood_energy=mood, diversity=div, language=lang),
+        ))
 
     def station_feedback(self, station: str, event: str, track_id: str | None = None, played: float = 0.0,
                          batch_id: str | None = None) -> bool:

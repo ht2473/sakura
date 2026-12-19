@@ -11,7 +11,7 @@
 import numpy as np
 import pytest
 
-from desktop.core.voice import _fade_out_pcm, apply_voice_dsp
+from desktop.core.voice import _fade_out_pcm, apply_voice_dsp, apply_voice_dsp_stream
 from desktop.core import config
 from modules.tts_server import (
     strip_tone,
@@ -172,11 +172,55 @@ def test_audio_ducking_classification():
     assert res_shell is None
 
 
+def test_voice_dsp_stream_preserves_length_and_tail_continuity():
+    """Потоковый FIR HPF переносит хвост между чанками без скачка на стыках."""
+    rate = 24000
+    t = np.linspace(0, 0.25, int(rate * 0.25), endpoint=False)
+    sig = (np.sin(2 * np.pi * 440 * t) * 8000 + np.sin(2 * np.pi * 25 * t) * 5000).astype(np.int16)
+    pcm_all = sig.tobytes()
+
+    # Сравниваем линейно-фазовый HPF напрямую и через разбиение на разные (включая короткие) чанки
+    sizes = [120, 480, 1200, 900, 3300]  # байты (чётные)
+    chunks = []
+    pos = 0
+    for s in sizes:
+        chunks.append(pcm_all[pos:pos + s])
+        pos += s
+    if pos < len(pcm_all):
+        chunks.append(pcm_all[pos:])
+
+    # Проверяем неизменность длины и независимость кэша ядер по sample_rate
+    out_parts = []
+    tail = None
+    for ch in chunks:
+        o, tail = apply_voice_dsp_stream(ch, rate, tail)
+        assert len(o) == len(ch)
+        out_parts.append(o)
+    assert tail is not None and len(tail) > 0
+    out_stream = np.frombuffer(b"".join(out_parts), dtype=np.int16).astype(np.float64)
+
+    # Проверяем, что вызов на 16 кГц не ломает кэш ядра для 24 кГц
+    pcm_16k = (np.sin(2 * np.pi * 400 * np.linspace(0, 0.05, 800, endpoint=False)) * 4000).astype(np.int16).tobytes()
+    o16, t16 = apply_voice_dsp_stream(pcm_16k, 16000, None)
+    assert len(o16) == len(pcm_16k) and t16 is not None
+    assert len(t16) != len(tail)
+
+    # Ожидаем, что стыки внутри 440 Гц гладкие (нет резкого скачка от сброса фильтра)
+    # и 24 кГц после 16 кГц возвращает ту же длину хвоста
+    _, tail_24k_again = apply_voice_dsp_stream(chunks[0], 24000, None)
+    assert len(tail_24k_again) == len(tail)
+    # Максимальная разница между соседними сэмплами на стыке соизмерима с обычным ходом синусоиды 440 Гц
+    diffs = np.abs(np.diff(out_stream))
+    assert np.max(diffs[300:]) < 4000
+
+
 def test_player_preroll_and_auto_headphone_switch(monkeypatch):
-    """Jitter pre-buffer >= 140мс и авто-переключение аудио-выхода без сброса PCM-буфера."""
+    """Быстрый старт 200мс, адаптивный re-buffer и авто-переключение аудио-выхода без сброса буфера."""
     import desktop.core.voice as dv
 
-    assert 140 <= config.PLAYER_PREROLL_MS <= 180
+    assert 150 <= config.PLAYER_PREROLL_MS <= 260
+    assert 180 <= config.PLAYER_REBUFFER_MS <= 280
+    assert config.PLAYER_REBUFFER_MAX_MS >= 450
 
     p = dv.Player.__new__(dv.Player)
     p._rate = 24000
@@ -191,8 +235,66 @@ def test_player_preroll_and_auto_headphone_switch(monkeypatch):
     p._current_device_id = 1
     p._last_win_endpoint_id = "{old-speaker}"
     p._preroll_bytes = int(config.PLAYER_PREROLL_MS * 24000 / 1000) * 2
+    p._rebuffer_bytes = int(config.PLAYER_REBUFFER_MS * 24000 / 1000) * 2
+    p._rebuffer_max_bytes = int(config.PLAYER_REBUFFER_MAX_MS * 24000 / 1000) * 2
     p._reset_response()
-    assert p._preroll_bytes == int(160 * 24000 / 1000) * 2
+    assert p._preroll_bytes == int(200 * 24000 / 1000) * 2
+    assert p._rebuffer_bytes == int(220 * 24000 / 1000) * 2
+    assert p._rebuffer_max_bytes == int(500 * 24000 / 1000) * 2
+
+    # Проверка адаптивного re-buffer: 220 -> 350 -> 500 мс на повторных провалах и сброс на новом ответе
+    p_rb = dv.Player.__new__(dv.Player)
+    p_rb._rate = 24000
+    p_rb._buf = bytearray()
+    p_rb._lock = dv.threading.Lock()
+    p_rb._preroll_bytes = int(200 * 24000 / 1000) * 2
+    p_rb._rebuffer_bytes = int(220 * 24000 / 1000) * 2
+    p_rb._rebuffer_max_bytes = int(500 * 24000 / 1000) * 2
+    p_rb._reset_response()
+    p_rb._started = True
+
+    def ms_target():
+        return int(p_rb._current_rebuffer_target() / 2 / 24000 * 1000)
+
+    assert ms_target() == 220
+    # 1-й underrun: остаётся базовый 220 мс
+    out = bytearray(100)
+    p_rb._callback(out, 50, None, None)
+    assert p_rb._rebuffering is True and p_rb._ur_count == 1
+    assert ms_target() == 220
+    # Недобор — ждём
+    p_rb._buf.extend(b"\x02\x00" * 100)
+    out2 = bytearray(100)
+    p_rb._callback(out2, 50, None, None)
+    assert p_rb._rebuffering is True and bytes(out2) == b"\x00" * 100
+    # Добор >= 220 мс — продолжаем играть
+    need_220 = p_rb._current_rebuffer_target()
+    p_rb._buf.extend(b"\x02\x00" * ((need_220 // 2) + 50))
+    out3 = bytearray(100)
+    p_rb._callback(out3, 50, None, None)
+    assert p_rb._rebuffering is False and any(out3)
+
+    # 2-й underrun в том же ответе: буфер опустошается -> шаг вверх до 350 мс
+    p_rb._buf.clear()
+    out4 = bytearray(100)
+    p_rb._callback(out4, 50, None, None)
+    assert p_rb._ur_count == 2 and ms_target() == 350
+
+    # Добираем 350 мс, играем, затем 3-й underrun -> шаг вверх до 500 мс
+    p_rb._buf.extend(b"\x02\x00" * (p_rb._current_rebuffer_target() // 2))
+    out5 = bytearray(100)
+    p_rb._callback(out5, 50, None, None)
+    assert p_rb._rebuffering is False
+    p_rb._buf.clear()
+    out6 = bytearray(100)
+    p_rb._callback(out6, 50, None, None)
+    assert p_rb._ur_count == 3 and ms_target() == 500
+
+    # Новый ответ сбрасывает уровень обратно к 220 мс и сбрасывает хвост DSP
+    p_rb._dsp_tail = np.zeros(10, dtype=np.float32)
+    p_rb._reset_response()
+    assert p_rb._rebuffer_level == 0 and ms_target() == 220
+    assert p_rb._dsp_tail is None
 
     refreshed = []
     reopened = []

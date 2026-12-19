@@ -72,7 +72,7 @@ class WsTransport:
             raise TransportError("SERVER_CERT_SHA256 задан, но адрес не wss:// — закреплять нечего")
 
     async def connect(self) -> Connection:
-        kw = {"ping_interval": 20, "proxy": None, "max_size": None}
+        kw = {"ping_interval": 20, "proxy": None, "max_size": None, "compression": None}
         if self.url.startswith("wss://"):
             kw["ssl"] = self._ssl or ssl.create_default_context()  # проверка цепочки и имени хоста
         conn = await self._connect(self.url, **kw)

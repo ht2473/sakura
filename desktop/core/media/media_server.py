@@ -37,7 +37,16 @@ CHUNK = 256 * 1024
 YT_ID = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 YM_ID = re.compile(r"^\d{1,20}(?::\d{1,20})?$")
 YM_HOSTS = (".yandex.net", ".yandex.ru", ".yandex.com")
-YM_TIMEOUT_S = 15
+YM_TIMEOUT_S = 30
+YM_STREAM_RETRIES = 2
+
+
+def _parse_range_start(header: str | None) -> int:
+    """Извлекает начальный байт из Range: bytes=N-... (0, если нет или некорректно)."""
+    if not header:
+        return 0
+    m = re.match(r"^\s*bytes=(\d+)-", header, re.IGNORECASE)
+    return int(m.group(1)) if m else 0
 
 
 def ym_host_allowed(url: str) -> bool:
@@ -266,15 +275,17 @@ class MediaServer:
                     self.wfile.write(body)
                 return None
 
-            def _ym_upstream(self, track_id: str, head: bool):
+            def _ym_upstream(self, track_id: str, head: bool, range_hdr: str | None = None, force_fresh: bool = False):
                 """Открыть поток; истёкшую ссылку (403/404/410) один раз получаем заново."""
-                for fresh in (False, True):
+                attempts = (True,) if force_fresh else (False, True)
+                use_range = range_hdr if range_hdr is not None else self.headers.get("Range")
+                for fresh in attempts:
                     link = server.yandex_link(track_id, fresh)
                     if not ym_host_allowed(link):
                         raise urllib.error.URLError("link outside yandex")
                     req = urllib.request.Request(link, method="HEAD" if head else "GET")
-                    if self.headers.get("Range"):
-                        req.add_header("Range", self.headers["Range"])
+                    if use_range:
+                        req.add_header("Range", use_range)
                     try:
                         return server.yandex_open(req)
                     except urllib.error.HTTPError as e:
@@ -286,8 +297,10 @@ class MediaServer:
             def _yandex(self, track_id: str, head: bool):
                 if server.yandex_link is None:
                     return self._deny(404, "yandex off")
+                orig_range = self.headers.get("Range")
+                base_offset = _parse_range_start(orig_range)
                 try:
-                    up = self._ym_upstream(track_id, head)
+                    up = self._ym_upstream(track_id, head, orig_range)
                 except urllib.error.HTTPError as e:
                     if e.code == 416:
                         return self._deny(416, "range")
@@ -296,30 +309,64 @@ class MediaServer:
                 except Exception as e:  # noqa: BLE001 — сеть, блокировка, ProviderError
                     log.warning("[yandex] поток: %s", type(e).__name__)
                     return self._deny(502, "upstream")
-                with up:
-                    self.send_response(getattr(up, "status", 200))
-                    self.send_header("Content-Type", up.headers.get("Content-Type") or "audio/mpeg")
-                    self.send_header("Accept-Ranges", "bytes")
-                    self.send_header("Access-Control-Allow-Origin", "*")
-                    self.send_header("Cache-Control", "no-store")
-                    if up.headers.get("Content-Range"):
-                        self.send_header("Content-Range", up.headers["Content-Range"])
-                    if up.headers.get("Content-Length"):
-                        self.send_header("Content-Length", up.headers["Content-Length"])
-                    else:
-                        self.close_connection = True
-                    self.end_headers()
-                    if head:
-                        return None
+                status = getattr(up, "status", 200)
+                expected_len = None
+                raw_cl = up.headers.get("Content-Length")
+                if raw_cl and raw_cl.isdigit():
+                    expected_len = int(raw_cl)
+                self.send_response(status)
+                self.send_header("Content-Type", up.headers.get("Content-Type") or "audio/mpeg")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-store")
+                if up.headers.get("Content-Range"):
+                    self.send_header("Content-Range", up.headers["Content-Range"])
+                if raw_cl:
+                    self.send_header("Content-Length", raw_cl)
+                else:
+                    self.close_connection = True
+                self.end_headers()
+                if head:
+                    up.close()
+                    return None
+                sent = 0
+                retries = 0
+                cur = up
+                while True:
                     try:
-                        while buf := up.read(CHUNK):
-                            self.wfile.write(buf)
+                        with cur:
+                            while buf := cur.read(CHUNK):
+                                try:
+                                    self.wfile.write(buf)
+                                except (BrokenPipeError, ConnectionResetError):
+                                    return None  # плеер перемотал и закрыл соединение
+                                sent += len(buf)
+                        return None
                     except (BrokenPipeError, ConnectionResetError):
-                        pass  # плеер перемотал и закрыл соединение
+                        return None
                     except OSError as e:
-                        log.info("[yandex] поток прерван: %s", type(e).__name__)
-                        self.close_connection = True
-                return None
+                        if expected_len is not None and sent >= expected_len:
+                            return None
+                        if retries >= YM_STREAM_RETRIES:
+                            log.info("[yandex] поток прерван после %d повторов: %s", retries, type(e).__name__)
+                            self.close_connection = True
+                            return None
+                        retries += 1
+                        resume_at = base_offset + sent
+                        log.info("[yandex] поток прерван (%s) на %d Б — докачка #%d с bytes=%d-",
+                                 type(e).__name__, sent, retries, resume_at)
+                        try:
+                            cur = self._ym_upstream(track_id, False, f"bytes={resume_at}-", force_fresh=True)
+                        except Exception as re_err:  # noqa: BLE001
+                            log.info("[yandex] докачка не удалась: %s", type(re_err).__name__)
+                            self.close_connection = True
+                            return None
+                        # Апстрим проигнорировал Range (вернул 200) — не дублируем уже отправленные байты.
+                        if cur is None or (getattr(cur, "status", 200) != 206 and sent > 0):
+                            if cur is not None:
+                                cur.close()
+                            self.close_connection = True
+                            return None
 
             def _player(self, qs: dict, head: bool):
                 vid = (qs.get("v") or [""])[0]

@@ -28,9 +28,9 @@ WIRE = json.loads((Path(__file__).parent / "fixtures" / "agent_wire_actions.json
                   .read_text(encoding="utf-8"))["wire"]
 # computer.do — только вместе с серверным computer_step (решение владельца).
 KNOWN_UNSUPPORTED = {"computer.do"}
-EXPECTED_DOMAINS = {"browser": 10, "app": 3, "close_window": 1, "ext": 2, "game_mode": 2,
+EXPECTED_DOMAINS = {"browser": 10, "app": 4, "close_window": 1, "ext": 2, "game_mode": 2,
                     "music": 45, "system": 7, "open": 1, "screenshot": 1, "youtube": 13,
-                    "kettle": 5, "files": 6, "window": 7, "power": 3, "process": 2, "clipboard": 3,
+                    "kettle": 5, "files": 9, "window": 7, "power": 3, "process": 2, "clipboard": 3,
                     "display": 2, "audio": 1, "net": 2, "keys": 3, "ui": 4, "computer": 1,
                     "companion": 8, "scrap_mechanic": 8, "snowrunner": 20}
 
@@ -142,7 +142,7 @@ def _agent(calls):
 
 
 def test_registry_has_62_agent_actions_and_wire_for_each():
-    assert len(AGENT_CAPS) == 160
+    assert len(AGENT_CAPS) == 164
     assert dict(Counter(c["id"].split(".")[0] for c in AGENT_CAPS)) == EXPECTED_DOMAINS
     assert sorted(WIRE) == sorted(c["id"] for c in AGENT_CAPS)
 

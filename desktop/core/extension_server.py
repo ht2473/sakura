@@ -340,6 +340,7 @@ async def start():
             async with websockets.serve(
                 _handler, "127.0.0.1", port,
                 reuse_address=True,
+                compression=None,
             ):
                 global EXTENSION_PORT
                 EXTENSION_PORT = port

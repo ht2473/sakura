@@ -272,7 +272,8 @@ class Agent:
         self._seen_kinds: set = set()  # типы сообщений сервера, уже записанные в лог
         self._state_lock  = threading.Lock()
         self.player  = Player(config.TTS_RATE)
-        self.hearing = Hearing(self)
+        # Ленивая загрузка SileroVAD/GigaAM в потоке слуха — VPS-подключение стартует сразу.
+        self.hearing = Hearing(self, lazy_load=True)
         self._ws     = None
         self._loop   = None
         self._outbox = Outbox()
@@ -1531,4 +1532,4 @@ class Agent:
                 self.server_link.on_disconnected()
             self.bus.emit("connection", online=False)
             await asyncio.sleep(_backoff)
-            _backoff = min(_backoff * 2, 60)
+            _backoff = min(_backoff * 2, 15)

@@ -35,7 +35,7 @@ def test_default_by_url_scheme_and_same_ws_options():
     assert t.kind == "ws"
     asyncio.run(t.connect())
     # поведение прежнее: те же параметры, что были у websockets.connect в agent.run
-    assert calls == [("ws://1.2.3.4:8765", {"ping_interval": 20, "proxy": None, "max_size": None})]
+    assert calls == [("ws://1.2.3.4:8765", {"ping_interval": 20, "proxy": None, "max_size": None, "compression": None})]
     assert T.make_transport(None, "wss://h:443").kind == "wss"
 
 
@@ -202,7 +202,7 @@ def test_connect_host_empty_keeps_old_behaviour():
     calls = []
     asyncio.run(T.make_transport("", "ws://1.2.3.4:8765", connect_fn=fake_connect(calls),
                                  connect_host="  ").connect())
-    assert calls == [("ws://1.2.3.4:8765", {"ping_interval": 20, "proxy": None, "max_size": None})]
+    assert calls == [("ws://1.2.3.4:8765", {"ping_interval": 20, "proxy": None, "max_size": None, "compression": None})]
 
 
 def test_connect_host_reaches_real_websockets_with_sni_from_url():

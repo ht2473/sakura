@@ -341,6 +341,29 @@ class MediaService:
                 return {"ids": await asyncio.to_thread(y.liked_ids)}
             if op == "lyrics":
                 return {"text": await asyncio.to_thread(y.lyrics, str(msg["id"]))}
+            if op == "lyrics_synced":
+                return await asyncio.to_thread(y.lyrics_synced, str(msg["id"]))
+            if op == "history":
+                return {"items": await asyncio.to_thread(y.history, int(msg.get("limit") or 30))}
+            if op == "chart":
+                return {"items": await asyncio.to_thread(y.chart, int(msg.get("limit") or 50))}
+            if op == "new_releases":
+                return {"items": await asyncio.to_thread(y.new_releases, int(msg.get("albums") or 5))}
+            if op == "playlist_of_day":
+                return {"playlist": await asyncio.to_thread(y.playlist_of_day)}
+            if op == "stations":
+                return {"items": await asyncio.to_thread(y.stations)}
+            if op == "similar":
+                return {"items": await asyncio.to_thread(y.similar, str(msg["id"]))}
+            if op == "wave_settings":
+                ok = await asyncio.to_thread(
+                    y.wave_settings,
+                    str(msg.get("station") or "user:onyourwave"),
+                    str(msg.get("mood_energy") or "all"),
+                    str(msg.get("diversity") or "default"),
+                    str(msg.get("language") or "any"),
+                )
+                return {"ok": ok}
         except ProviderError as e:
             from desktop.core.api.server import ApiError
             raise ApiError("yandex_unavailable", str(e)) from None

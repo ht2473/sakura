@@ -29,11 +29,13 @@ log = logging.getLogger("sakura.file_index")
 
 _IS_WIN = sys.platform == "win32"
 
-# Папки-исключения по имени (нижний регистр): чистый мусор и недоступное.
-# Тюнингуется — можно добавить "windows", "appdata", "node_modules", если шумит.
+# Папки-исключения по имени (нижний регистр): чистый мусор, зависимости и кэши.
 _DEFAULT_EXCLUDES = {
     "$recycle.bin", "system volume information", "winsxs",
     "$windows.~ws", "$windows.~bt", "recovery",
+    "node_modules", ".venv", "venv", ".git", "__pycache__",
+    ".gradle", ".cache", ".pytest_cache", ".ruff_cache", ".hypothesis",
+    "appdata",
 }
 
 # Расширения, которые при равном совпадении ценнее (то, что обычно «открывают»).
