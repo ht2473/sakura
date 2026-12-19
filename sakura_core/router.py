@@ -530,8 +530,15 @@ class Router:
             current = memory.topics(source)
             selected = next((t for t in current if t.id == decision.topic), None)
             if selected is None or not any(t["id"] == decision.topic for t in topics):
-                return Decision(None, "session", reply=memory.offer(source, current, cleaned)
-                                if current else "Уточни, о чём речь?")
+                # Если в памяти всего одна активная тема (не вопрос), не спрашиваем
+                # абсурдное уточнение из одного варианта — продолжаем её в LLM.
+                if (len(current) == 1 and not current[0].question
+                        and any(t["id"] == current[0].id for t in topics)):
+                    selected = current[0]
+                    decision = replace(decision, topic=selected.id)
+                else:
+                    return Decision(None, "session", reply=memory.offer(source, current, cleaned)
+                                    if current else "Уточни, о чём речь?")
             if selected.question:
                 if decision.answer and selected is active and memory.current(source) is active:
                     answer = self._answer(selected.question, cleaned, ctx, classified=True)

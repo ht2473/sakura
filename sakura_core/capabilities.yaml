@@ -1561,6 +1561,46 @@
     pattern: '(?:удали|сотри) (?:файл|документ)\s+(.+)|отправь в корзину (?:файл\s+)?(.+)'
     required: ask
 
+- id: files.find
+  desc: 'Найти файл в пользовательских папках (Загрузки, Документы, Рабочий стол, Картинки, Видео, Музыка)'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: llm
+  triggers: ['поищи файл', 'где файл', 'найди в загрузках', 'найди в документах']
+  param:
+    name: file
+    pattern: '(?:поищи файл|где файл|найди в загрузках|найди в документах)\s+(.+)'
+    required: ask
+
+- id: files.delete_preview
+  desc: 'Показать, какой файл будет удалён в корзину, без фактического удаления'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: llm
+  triggers: ['что удалится', 'проверь перед удалением']
+  param:
+    name: file
+    pattern: '(?:что удалится|проверь перед удалением)\s+(.+)'
+    required: ask
+
+- id: files.undelete
+  desc: 'Восстановить недавно удалённый Сакурой файл из корзины'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['верни удалённый файл', 'восстанови удалённый файл', 'отмени удаление файла']
+
+- id: app.restart
+  desc: 'Перезапустить Яндекс.Музыку с параметрами доступности окна'
+  executor: agent
+  reversible: true
+  confirm: false
+  followup: ack
+  triggers: ['перезапусти яндекс музыку', 'перезапусти музыку']
+
 - id: ui.click
   desc: 'Нажать кнопку или элемент в активном окне'
   executor: agent

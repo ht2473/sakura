@@ -33,7 +33,9 @@ PC_ACTIONS = (
     "audio.mic_mute",
     "net.wifi", "net.bluetooth",
     "keys.type", "keys.hotkey", "keys.media",
-    "files.reveal", "files.recent", "files.copy", "files.move", "files.delete",
+    "files.reveal", "files.recent", "files.find", "files.copy", "files.move",
+    "files.delete_preview", "files.delete", "files.undelete",
+    "app.restart",
     "ui.click", "ui.type", "ui.scroll", "ui.read",
 )
 # «да» на вопрос подтверждения исполняется через Executor (команда собрана
@@ -43,7 +45,8 @@ EXECUTOR_CONFIRMED = frozenset(PC_ACTIONS) | {"computer.do", "music.playlist_del
 
 # Действия-списки и чтения: результат (detail) пересказывается голосом.
 READ_ACTIONS = frozenset({
-    "window.list", "process.list", "clipboard.read", "files.recent", "ui.read",
+    "window.list", "process.list", "clipboard.read", "files.recent",
+    "files.find", "files.delete_preview", "ui.read",
 })
 
 
@@ -216,9 +219,13 @@ PC_COMMANDS.update({
     "keys.hotkey": _required("keys.hotkey", "сочетание", lambda c: hotkey_arg(_param(c))),
     "keys.media": _cmd("keys.media", lambda c: media_arg(_text(c))),
     "files.reveal": _required("files.reveal", "файл"),
+    "files.find": _required("files.find", "имя файла"),
     "files.copy": _required("files.copy", "откуда|куда", lambda c: src_dst(_text(c))),
     "files.move": _required("files.move", "откуда|куда", lambda c: src_dst(_text(c))),
+    "files.delete_preview": _required("files.delete_preview", "файл"),
     "files.delete": _required("files.delete", "файл"),
+    "files.undelete": _cmd("files.undelete"),
+    "app.restart": _cmd("app.restart", lambda c: _param(c) or "яндекс музыка"),
     "ui.click": _required("ui.click", "элемент"),
     "ui.type": _required("ui.type", "текст", lambda c: field_text(_text(c), _param(c))),
     "ui.scroll": _cmd("ui.scroll", lambda c: scroll_arg(_text(c))),

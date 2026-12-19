@@ -66,8 +66,9 @@ def test_load_returns_131_declarations(registry):
     # system.volume_up/down (общая громкость отдельно от музыки) → 167,
     # app.launch («запусти игру …») → 168,
     # scrap_mechanic.* (8 команд телеметрии и навигации) → 176,
-    # snowrunner.* (21 команда штурмана, управления и сейвов) → 197.
-    assert len(registry) == 197
+    # snowrunner.* (21 команда штурмана, управления и сейвов) → 197,
+    # files.find/delete_preview/undelete + app.restart (паритет с control/registry.py) → 201.
+    assert len(registry) == 201
 
 
 def test_validate_passes_on_real_registry(registry):
