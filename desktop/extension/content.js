@@ -771,7 +771,57 @@
       if (!out.course_title && h1 && h2 && textOf(h1) !== textOf(h2)) out.course_title = cut(textOf(h1), 180);
     }
 
-    // Список курсов на дашборде / главной
+    function nearestCourseName(el) {
+      const box = el.closest && el.closest(".coursebox, .course-card, .card, section, article, [data-courseid], .mycourse");
+      if (box) {
+        const hdr = box.querySelector('a[href*="/course/view.php"], .coursename, h2, h3, h4, .card-title');
+        if (hdr && textOf(hdr)) return cut(textOf(hdr), 160);
+      }
+      // Ищем ближайший предшествующий заголовок курса в родителе (вёрстка МУИВ /my/)
+      for (let cur = el.parentElement, depth = 0; cur && depth < 6; cur = cur.parentElement, depth += 1) {
+        let prev = cur.previousElementSibling;
+        for (let i = 0; prev && i < 12; prev = prev.previousElementSibling, i += 1) {
+          const lnk = prev.matches && prev.matches('a[href*="/course/view.php"]') ? prev : prev.querySelector && prev.querySelector('a[href*="/course/view.php"]');
+          if (lnk && textOf(lnk)) return cut(textOf(lnk), 160);
+          if (/^H[2-4]$/.test(prev.tagName || "") && textOf(prev)) return cut(textOf(prev), 160);
+        }
+      }
+      return "";
+    }
+
+    function extractQuizzes(withCourse) {
+      const seen = new Set();
+      const quizzes = [];
+      for (const a of document.querySelectorAll('a[href*="/mod/quiz/view.php"]')) {
+        const url = cleanQuizUrl(a.href);
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        const item = a.closest(".activity, li, tr, .course-content-item-content, .modtype_quiz") || a.parentElement;
+        const clone = a.cloneNode(true);
+        clone.querySelectorAll(".accesshide, .sr-only").forEach((n) => n.remove());
+        const name = cut(textOf(clone) || textOf(a), 180);
+        const rowTxt = item ? textOf(item) : textOf(a.parentElement || a);
+        const locked = !!(item && (item.classList.contains("dimmed") || item.classList.contains("stealth")
+          || (item.querySelector(".availabilityinfo") && a.classList.contains("dimmed"))));
+        const completed = !!(item && item.querySelector('[data-completionstate="1"], .completion-complete, .badge-success, img[src*="completion-auto-y"], img[src*="completion-manual-y"]'));
+        const q = { url, name: name || "Тест", completed, locked };
+        const leftM = rowTxt.match(/осталось\s+попыток\s*[:：]?\s*(\d+)/i);
+        if (leftM) q.attempts_left = parseInt(leftM[1], 10);
+        const scoreM = rowTxt.match(/(?:оценк[а-яё]*|балл[а-яё]*|grade)\s*[:：]\s*(\d+(?:[.,]\d+)?)/i);
+        if (scoreM) {
+          const val = parseFloat(scoreM[1].replace(",", "."));
+          if (Number.isFinite(val) && val >= 0 && val <= 100) q.score_pct = val;
+        }
+        if (withCourse) {
+          const cname = nearestCourseName(a);
+          if (cname) q.course_name = cname;
+        }
+        quizzes.push(q);
+      }
+      return quizzes;
+    }
+
+    // Список курсов (и прямых тестов, как на /my/ МУИВ) на дашборде / главной
     if (page === "dashboard" || page === "other") {
       const seen = new Set();
       const courses = [];
@@ -784,26 +834,13 @@
         courses.push({ url, name });
       }
       if (courses.length) out.courses = courses;
+      const directQuizzes = extractQuizzes(true);
+      if (directQuizzes.length) out.quizzes = directQuizzes;
     }
 
     // Список тестов на странице курса
     if (page === "course") {
-      const seen = new Set();
-      const quizzes = [];
-      for (const a of document.querySelectorAll('a[href*="/mod/quiz/view.php"]')) {
-        const url = cleanQuizUrl(a.href);
-        if (!url || seen.has(url)) continue;
-        seen.add(url);
-        const item = a.closest(".activity, li, .course-content-item-content") || a.parentElement;
-        const clone = a.cloneNode(true);
-        clone.querySelectorAll(".accesshide, .sr-only").forEach((n) => n.remove());
-        const name = cut(textOf(clone) || textOf(a), 180);
-        const locked = !!(item && (item.classList.contains("dimmed") || item.classList.contains("stealth")
-          || (item.querySelector(".availabilityinfo") && a.classList.contains("dimmed"))));
-        const completed = !!(item && item.querySelector('[data-completionstate="1"], .completion-complete, .badge-success, img[src*="completion-auto-y"], img[src*="completion-manual-y"]'));
-        quizzes.push({ url, name: name || "Тест", completed, locked });
-      }
-      out.quizzes = quizzes;
+      out.quizzes = extractQuizzes(false);
     }
 
     // Карточка теста (/mod/quiz/view.php)

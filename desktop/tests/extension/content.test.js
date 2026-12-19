@@ -744,4 +744,25 @@ describe("Moodle ЛК и расширенные типы вопросов", () =
     expect(obs2.moodle.summary_info.submit_ref).toBeTruthy();
     expect(obs2.moodle.summary_info.confirm_ref).toBeTruthy();
   });
+
+  test("extractMoodle на /my/ МУИВ собирает прямые тесты, попытки и оценки", () => {
+    document.body.className = "path-my";
+    document.body.innerHTML = `<main>
+      <section class="coursebox">
+        <h3><a href="https://e.muiv.ru/course/view.php?id=12">2. Математические методы анализа данных</a></h3>
+        <ul>
+          <li><a href="https://e.muiv.ru/mod/quiz/view.php?id=501">Тест 1</a> доступно до 20-12-2026 / осталось попыток 0 / Оценка: 57</li>
+          <li><a href="https://e.muiv.ru/mod/quiz/view.php?id=502">Тест 4</a> доступно до 20-12-2026 / осталось попыток 1 / Оценка: 67</li>
+          <li><a href="https://e.muiv.ru/mod/quiz/view.php?id=503">Тест 5</a> доступно до 20-12-2026 / не выполнено</li>
+        </ul>
+      </section>
+    </main>`;
+    const obs = A.observe({ snapshot_id: "s3" });
+    expect(obs.moodle.page).toBe("dashboard");
+    expect(obs.moodle.quizzes).toHaveLength(3);
+    expect(obs.moodle.quizzes[0]).toMatchObject({ name: "Тест 1", attempts_left: 0, score_pct: 57, course_name: "2. Математические методы анализа данных" });
+    expect(obs.moodle.quizzes[1]).toMatchObject({ name: "Тест 4", attempts_left: 1, score_pct: 67 });
+    expect(obs.moodle.quizzes[2]).toMatchObject({ name: "Тест 5" });
+    expect(obs.moodle.quizzes[2].attempts_left).toBeUndefined();
+  });
 });

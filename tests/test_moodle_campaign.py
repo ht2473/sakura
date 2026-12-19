@@ -355,6 +355,47 @@ def test_checkpoint_persists_campaign_and_quiz_history(env):
     assert loaded.quiz_history[0]["attempt_key"] == "attempt:1"
 
 
+def test_muiv_dashboard_direct_quizzes_skip_zero_attempts_and_passed(env):
+    """На /my/ МУИВ прямые тесты с attempts_left=0 и score>=85 отсеиваются сразу, остальные идут в очередь."""
+    task = bt.new_task("Пройди все тесты на 85+", device_id="pc")
+    r = asyncio.run(bs.decide(task, {"step": 1}, {
+        "url": "https://e.muiv.ru/my/",
+        "tab_id": 1,
+        "moodle": {
+            "page": "dashboard",
+            "quizzes": [
+                {"url": "https://e.muiv.ru/mod/quiz/view.php?id=501", "name": "Тест 1",
+                 "course_name": "Мат. методы", "attempts_left": 0, "score_pct": 57},
+                {"url": "https://e.muiv.ru/mod/quiz/view.php?id=502", "name": "Тест 2",
+                 "course_name": "Мат. методы", "attempts_left": 1, "score_pct": 92},
+                {"url": "https://e.muiv.ru/mod/quiz/view.php?id=503", "name": "Тест 4",
+                 "course_name": "Мат. методы", "attempts_left": 1, "score_pct": 67},
+                {"url": "https://e.muiv.ru/mod/quiz/view.php?id=504", "name": "Тест 5",
+                 "course_name": "Хранение данных"},
+            ],
+        },
+    }, []))
+    assert r["action"] == {"tool": "tabs_navigate", "args": {"url": "https://e.muiv.ru/mod/quiz/view.php?id=503"}}
+    statuses = {x["url"]: x["status"] for x in task.campaign["results"]}
+    assert statuses["https://e.muiv.ru/mod/quiz/view.php?id=501"] == "exhausted"
+    assert statuses["https://e.muiv.ru/mod/quiz/view.php?id=502"] == "already_passed"
+    assert [q["url"] for q in task.campaign["quiz_queue"]] == ["https://e.muiv.ru/mod/quiz/view.php?id=504"]
+
+
+def test_router_matches_multi_quiz_commands(monkeypatch):
+    """Команда «Пройди все тесты на 85+» маршрутизируется в browser.task без ухода в чат."""
+    monkeypatch.setattr(config, "BROWSER_AGENT", True)
+    from sakura_core import bridge
+    monkeypatch.setattr(bridge, "_router", None)
+    r = bridge.get_router()
+    for phrase in ("Пройди все тесты на 85+", "Пройди все тесты в ЛК на 85+",
+                   "Реши все тесты в этом курсе на 85+", "Пересдай тесты на 90+"):
+        d = asyncio.run(r.route(phrase))
+        assert d.action == "browser.task", (phrase, d)
+        assert d.param and "тест" in d.param.lower()
+
+
+
 def test_safe_calc_and_security():
     assert qs.safe_calc("2 + 2 * 3") == "8"
     assert qs.safe_calc("x = [1, 2, 3, 4]; y = [2, 4, 6, 8]; ols(x, y)['b']") == "2"

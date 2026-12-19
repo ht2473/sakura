@@ -342,11 +342,47 @@ def _hard_reload_once(task: bt.BrowserTask, cur_url: str, note: str, *, max_relo
     return {"tool": "tabs_reload", "args": {"bypass_cache": True}, "note": note[:bt.NOTE_MAX]}
 
 
+def _enqueue_quizzes(camp: dict, raw_quizzes: list, *, default_course: str, target: float) -> int:
+    """Добавить тесты в quiz_queue, сразу отсеяв закрытые, с 0 попыток и уже сданные >= target."""
+    known_q = set(camp.get("quizzes_done") or []) | {
+        q.get("url") for q in camp.get("quiz_queue") or []
+    }
+    added = 0
+    for q in raw_quizzes or []:
+        u = canonical_url(q.get("url") or "")
+        if not u or u in known_q:
+            continue
+        c_name = q.get("course_name") or default_course or "Курс"
+        q_name = q.get("name") or "Тест"
+        score = q.get("score_pct")
+        left = q.get("attempts_left")
+        if score is not None and float(score) >= target:
+            _record_result(camp, course=c_name, quiz=q_name, url=u,
+                           score_pct=float(score), status="already_passed", attempts=1)
+            known_q.add(u)
+            continue
+        if left is not None and int(left) <= 0:
+            _record_result(camp, course=c_name, quiz=q_name, url=u,
+                           score_pct=float(score) if score is not None else None,
+                           status="exhausted", attempts=1)
+            known_q.add(u)
+            continue
+        if q.get("locked"):
+            _record_result(camp, course=c_name, quiz=q_name, url=u,
+                           score_pct=None, status="locked", attempts=0)
+            known_q.add(u)
+            continue
+        camp.setdefault("quiz_queue", []).append({"url": u, "name": q_name, "course_name": c_name})
+        known_q.add(u)
+        added += 1
+    return added
+
+
 def _next_target(task: bt.BrowserTask, obs: dict) -> dict:
     """Следующий тест из очереди, иначе следующий курс, иначе done."""
     camp = task.campaign
     camp["current_quiz"] = None
-    # 1. Следующий тест текущего курса
+    # 1. Следующий тест текущего курса / дашборда
     while camp.get("quiz_queue"):
         nxt = camp["quiz_queue"].pop(0)
         url = canonical_url(nxt.get("url") or "")
@@ -370,6 +406,13 @@ def _next_target(task: bt.BrowserTask, obs: dict) -> dict:
                 continue
             camp["current_course"] = {"url": url, "name": crs.get("name") or "Курс"}
             return _goto_action(task, obs, url, f"Открываю курс: {camp['current_course']['name'][:80]}")
+    # 2b. Если кампания стартовала прямо изнутри теста — вернёмся на курс (или /my/) собрать остальные
+    fb_course = camp.pop("fallback_course_url", None)
+    if fb_course and fb_course not in camp.get("courses_done", []) and camp.get("scope") in ("course", "lk"):
+        return _goto_action(task, obs, fb_course, "Перехожу в курс за остальными тестами")
+    fb_root = camp.pop("fallback_lk_url", None)
+    if fb_root and camp.get("scope") == "lk" and not camp.get("dashboard_scanned"):
+        return _goto_action(task, obs, fb_root, "Перехожу в ЛК (/my/) за остальными курсами и тестами")
     # 3. Всё пройдено!
     summary = format_campaign_summary(task)
     return {"tool": "done", "args": {"summary": summary}, "note": "Обход ЛК завершён"}
@@ -479,20 +522,27 @@ def step(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solved: bool) -> di
     # 2. Дашборд / список курсов (/my/)
     if page in ("dashboard", "other"):
         if camp.get("scope") == "lk":
-            known_courses = set(camp.get("courses_done") or []) | {
-                c.get("url") for c in camp.get("course_queue") or []
-            }
-            added = 0
-            for c in moodle.get("courses") or []:
-                u = canonical_url(c.get("url") or "")
-                if u and u not in known_courses:
-                    camp["course_queue"].append({"url": u, "name": c.get("name") or "Курс"})
-                    known_courses.add(u)
-                    added += 1
-            if added:
-                log.info("[moodle] %s: найдено курсов %d (в очереди %d)",
-                         task.task_id, added, len(camp["course_queue"]))
-            if camp["course_queue"] or camp["quiz_queue"]:
+            camp["dashboard_scanned"] = True
+            direct_q = moodle.get("quizzes") or []
+            if direct_q:
+                added_q = _enqueue_quizzes(camp, direct_q, default_course="", target=target)
+                log.info("[moodle] %s: прямо на /my/ найдено тестов %d (в очередь добавлено %d)",
+                         task.task_id, len(direct_q), added_q)
+            else:
+                known_courses = set(camp.get("courses_done") or []) | {
+                    c.get("url") for c in camp.get("course_queue") or []
+                }
+                added = 0
+                for c in moodle.get("courses") or []:
+                    u = canonical_url(c.get("url") or "")
+                    if u and u not in known_courses:
+                        camp["course_queue"].append({"url": u, "name": c.get("name") or "Курс"})
+                        known_courses.add(u)
+                        added += 1
+                if added:
+                    log.info("[moodle] %s: найдено курсов %d (в очереди %d)",
+                             task.task_id, added, len(camp["course_queue"]))
+            if camp["course_queue"] or camp["quiz_queue"] or direct_q:
                 return _next_target(task, obs)
         return None  # на незнакомой странице (или если курсы не прогрузились) — дадим слово навигатору
 
@@ -503,27 +553,18 @@ def step(task: bt.BrowserTask, obs: dict, cur_url: str, quiz_solved: bool) -> di
         if c_url and c_url not in camp.setdefault("courses_done", []):
             camp["courses_done"].append(c_url)
         camp["current_course"] = {"url": c_url, "name": c_name}
-        known_q = set(camp.get("quizzes_done") or []) | {
-            q.get("url") for q in camp.get("quiz_queue") or []
-        }
-        added = 0
-        for q in moodle.get("quizzes") or []:
-            u = canonical_url(q.get("url") or "")
-            if not u or u in known_q:
-                continue
-            if q.get("locked"):
-                _record_result(camp, course=c_name, quiz=q.get("name") or "Тест",
-                               url=u, score_pct=None, status="locked", attempts=0)
-                known_q.add(u)
-                continue
-            camp["quiz_queue"].append({"url": u, "name": q.get("name") or "Тест", "course_name": c_name})
-            known_q.add(u)
-            added += 1
+        added = _enqueue_quizzes(camp, moodle.get("quizzes") or [], default_course=c_name, target=target)
         log.info("[moodle] %s: курс «%s» — добавлено тестов %d", task.task_id, c_name[:50], added)
         return _next_target(task, obs)
 
     # 4. Карточка теста (/mod/quiz/view.php)
     if page == "quiz_view":
+        if moodle.get("course_url") and not camp.get("courses_done") and not camp.get("dashboard_scanned"):
+            camp.setdefault("fallback_course_url", canonical_url(moodle["course_url"]))
+        if camp.get("scope") == "lk" and not camp.get("dashboard_scanned") and cur_url:
+            p = urlparse(cur_url)
+            if p.scheme and p.netloc:
+                camp.setdefault("fallback_lk_url", f"{p.scheme}://{p.netloc}/my/")
         q_url = canonical_url(cur_url)
         qi = moodle.get("quiz_info") or {}
         if qi.get("confirm_ref"):
