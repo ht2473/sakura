@@ -182,9 +182,14 @@ function initVideoPlayer() {
 
   const VIDEOS = {
     scrolls: {
-      name: "sakura-legend-five-scrolls",
-      title: "Пять Свитков: пролог, пять эпох и их Печати Времени",
-      meta: "1080p · 30 секунд · MP4 и WebM",
+      name: "sakura-legend-eight-scrolls",
+      title: "Восемь Свитков: пролог, восемь эпох и их Печати Времени",
+      meta: "1080p · 41 секунда · MP4 и WebM",
+    },
+    palm: {
+      name: "sakura-legend-spirit-in-palm",
+      title: "Дух в Ладони: Voice 2.0, Sakura Noir и молния Восьмого Свитка",
+      meta: "1080p · 21 секунда · MP4 и WebM",
     },
     armor: {
       name: "sakura-legend-invisible-armor",

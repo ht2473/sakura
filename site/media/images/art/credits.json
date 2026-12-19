@@ -88,5 +88,32 @@
   "source": "Art Institute of Chicago",
   "license": "Public domain (CC0)",
   "page": "https://www.artic.edu/artworks/28223"
+ },
+ {
+  "key": "semimaru",
+  "artist": "Цукиока Ёситоси",
+  "title": "Сэмимару играет на биве. Из серии «Сто видов луны»",
+  "date": "1891",
+  "source": "Wikimedia Commons",
+  "license": "Public domain",
+  "page": "https://commons.wikimedia.org/wiki/File:Tsukioka_Yoshitoshi_(188%3F)_Tsuki_hyaku_shi_-_Semimaru-.jpg"
+ },
+ {
+  "key": "foxfires",
+  "artist": "Утагава Хиросигэ",
+  "title": "Лисьи огни у дерева эноки в Одзи в новогоднюю ночь",
+  "date": "1857",
+  "source": "Wikimedia Commons",
+  "license": "CC0",
+  "page": "https://commons.wikimedia.org/wiki/File:%E5%90%8D%E6%89%80%E6%B1%9F%E6%88%B8%E7%99%BE%E6%99%AF_%E7%8E%8B%E5%AD%90%E8%A3%85%E6%9D%9F%E3%82%91%E3%81%AE%E6%9C%A8%E5%A4%A7%E6%99%A6%E6%97%A5%E3%81%AE%E7%8B%90%E7%81%AB-New_Year%27s_Eve_Foxfires_at_the_Changing_Tree,_%C5%8Cji_MET_DP151598.jpg"
+ },
+ {
+  "key": "sanka",
+  "artist": "Кацусика Хокусай",
+  "title": "Ливень у подножия Фудзи. Из серии «Тридцать шесть видов Фудзи»",
+  "date": "около 1830–1833",
+  "source": "Wikimedia Commons",
+  "license": "CC0",
+  "page": "https://commons.wikimedia.org/wiki/File:%E5%86%A8%E5%B6%BD%E4%B8%89%E5%8D%81%E5%85%AD%E6%99%AF_%E5%B1%B1%E4%B8%8B%E7%99%BD%E9%9B%A8-Storm_below_Mount_Fuji_(Sanka_no_haku_u),_from_the_series_Thirty-six_Views_of_Mount_Fuji_(Fugaku_sanj%C5%ABrokkei)_MET_DP141054.jpg"
  }
 ]

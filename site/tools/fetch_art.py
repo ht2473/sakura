@@ -62,6 +62,15 @@ ART = {
                         date="XIV век", crop=(0.0, 0.0, 1.0, 1.0)),
     "crow": dict(aic=28223, artist="Каванабэ Кёсай", title="Ворон на сосновой ветке", date="1868–1889",
                  crop=(0.0, 0.0, 1.0, 1.0)),
+    "semimaru": dict(commons="File:Tsukioka Yoshitoshi (188?) Tsuki hyaku shi - Semimaru-.jpg",
+                     artist="Цукиока Ёситоси", title="Сэмимару играет на биве. Из серии «Сто видов луны»",
+                     date="1891", crop=(0.032, 0.025, 0.960, 0.978)),
+    "foxfires": dict(commons="File:名所江戸百景 王子装束ゑの木大晦日の狐火-New Year's Eve Foxfires at the Changing Tree, Ōji MET DP151598.jpg",
+                     artist="Утагава Хиросигэ", title="Лисьи огни у дерева эноки в Одзи в новогоднюю ночь",
+                     date="1857", crop=(0.045, 0.032, 0.958, 0.972)),
+    "sanka": dict(commons="File:冨嶽三十六景 山下白雨-Storm below Mount Fuji (Sanka no haku u), from the series Thirty-six Views of Mount Fuji (Fugaku sanjūrokkei) MET DP141054.jpg",
+                  artist="Кацусика Хокусай", title="Ливень у подножия Фудзи. Из серии «Тридцать шесть видов Фудзи»",
+                  date="около 1830–1833", crop=(0.018, 0.024, 0.985, 0.982)),
 }
 
 

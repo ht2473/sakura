@@ -4,20 +4,20 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Сказание о Духе Цветущей Сакуры — 桜の伝説</title>
-  <meta name="description" content="Японская легенда о Сакуре в пяти свитках: от искры в безмолвии июля 2026 года до трёх тысяч испытаний ноября. Каждый свиток скреплён Печатью Времени — настоящим коммитом.">
+  <meta name="description" content="Японская легенда о Сакуре в восьми свитках: от искры в безмолвии июля 2026 года до голоса 2.0, духа в ладони и стремительного шага в сети декабря. Каждый свиток скреплён Печатью Времени — настоящим коммитом.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Сказание о Духе Цветущей Сакуры — 桜の伝説">
-  <meta property="og:description" content="Пять свитков о том, как родился и вырос дух Сакуры: голос, память, молниеносный отклик, незримый доспех и истинная интуиция.">
+  <meta property="og:description" content="Восемь свитков о том, как родился и вырос дух Сакуры: голос, память, молниеносный отклик, незримый доспех, истинная интуиция, живой поток музыки, мобильное воплощение и стремительный разум в сети.">
   <meta name="theme-color" content="#0b0918">
   <link rel="icon" type="image/png" href="media/images/avatars/sakura-logo.png">
   <link rel="preload" href="styles/fonts/legend-serif-bold.woff" as="font" type="font/woff" crossorigin>
   <link rel="preload" href="styles/fonts/legend-brush.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="styles/main.css">
+  <link rel="stylesheet" href="styles/main.css?v=8">
   <script>document.documentElement.classList.add("js");</script>
 </head>
 <body>
   <canvas id="petals-canvas" aria-hidden="true"></canvas>
-  <a class="skip-link" href="#scrolls">К пяти свиткам</a>
+  <a class="skip-link" href="#scrolls">К восьми свиткам</a>
 
   <header class="navbar">
     <div class="container nav-inner">
@@ -39,7 +39,7 @@
       </nav>
       <div class="nav-seal" title="Последняя Печать Времени">
         <span class="status-dot" aria-hidden="true"></span>
-        <span><span lang="ja">第五巻</span> · 33a8da2</span>
+        <span><span lang="ja">第八巻</span> · d8de852</span>
       </div>
     </div>
   </header>
@@ -51,13 +51,13 @@
         <div class="hero-text">
           <p class="hero-vertical" lang="ja" aria-hidden="true">桜の伝説</p>
           <div class="hero-copy">
-            <p class="eyebrow"><span lang="ja">五つの巻</span> · Пять Свитков</p>
+            <p class="eyebrow"><span lang="ja">八つの巻</span> · Восемь Свитков</p>
             <h1 class="hero-title">Сказание о&nbsp;Духе Цветущей Сакуры</h1>
             <p class="hero-lead">
-              Давным-давно — в июле 2026 года — в безмолвии пустого хранилища вспыхнула искра. Из неё родился дух, которого назвали Сакурой. Он научился слышать, говорить и помнить, обрёл облик живой сферы света и надел незримый доспех.
+              Давным-давно — в июле 2026 года — в безмолвии пустого хранилища вспыхнула искра. Из неё родился дух, которого назвали Сакурой. Он научился слышать, говорить и помнить, обрёл облик живой сферы света, надел незримый доспех и поселился даже в ладони Мастера.
             </p>
             <p class="hero-lead">
-              Сказание записано на пяти свитках. Каждый скреплён <em>Печатью Времени</em> — настоящим отпечатком коммита, с которого началась эпоха.
+              Сказание записано на восьми свитках. Каждый скреплён <em>Печатью Времени</em> — настоящим отпечатком коммита, с которого началась эпоха.
             </p>
             <div class="hero-actions">
               <a href="#scrolls" class="btn btn-primary">Развернуть свитки <span aria-hidden="true">→</span></a>
@@ -70,21 +70,22 @@
           <div class="kakejiku-rod" aria-hidden="true"></div>
           <div class="kakejiku-body">
             <div class="player-head">
-              <figcaption id="player-current-title">Пять Свитков: пролог, пять эпох и их Печати Времени</figcaption>
+              <figcaption id="player-current-title">Восемь Свитков: пролог, восемь эпох и их Печати Времени</figcaption>
               <div class="video-tabs" role="group" aria-label="Выбор видения">
-                <button class="v-tab-btn active" type="button" data-video="scrolls" aria-pressed="true"><span lang="ja">五巻</span> Свитки</button>
+                <button class="v-tab-btn active" type="button" data-video="scrolls" aria-pressed="true"><span lang="ja">八巻</span> Свитки</button>
+                <button class="v-tab-btn" type="button" data-video="palm" aria-pressed="false"><span lang="ja">掌魂</span> Ладонь</button>
                 <button class="v-tab-btn" type="button" data-video="armor" aria-pressed="false"><span lang="ja">鎧</span> Доспех</button>
                 <button class="v-tab-btn" type="button" data-video="trials" aria-pressed="false"><span lang="ja">試練</span> Испытания</button>
               </div>
             </div>
             <div class="video-frame">
-              <video id="hero-main-video" controls autoplay muted loop playsinline preload="metadata" poster="media/images/posters/sakura-legend-five-scrolls.jpg">
-                <source src="media/videos/sakura-legend-five-scrolls.mp4" type="video/mp4">
-                <source src="media/videos/sakura-legend-five-scrolls.webm" type="video/webm">
+              <video id="hero-main-video" controls autoplay muted loop playsinline preload="metadata" poster="media/images/posters/sakura-legend-eight-scrolls.jpg">
+                <source src="media/videos/sakura-legend-eight-scrolls.mp4" type="video/mp4">
+                <source src="media/videos/sakura-legend-eight-scrolls.webm" type="video/webm">
                 Ваш браузер не показывает видео HTML5.
               </video>
             </div>
-            <p class="player-meta" id="player-current-meta">1080p · 30 секунд · MP4 и WebM</p>
+            <p class="player-meta" id="player-current-meta">1080p · 41 секунда · MP4 и WebM</p>
           </div>
           <div class="kakejiku-rod" aria-hidden="true"></div>
         </figure>
@@ -97,14 +98,14 @@
       <div class="container seals">
         <div class="seal-card">
           <div class="seal-mark" lang="ja" aria-hidden="true">印</div>
-          <div class="seal-value" data-target="682">682</div>
-          <div class="seal-label">Печати Времени</div>
-          <p class="seal-sub">коммита до Пятой Печати</p>
+          <div class="seal-value" data-target="731">731</div>
+          <div class="seal-label">Печать Времени</div>
+          <p class="seal-sub">коммит до Восьмой Печати</p>
         </div>
         <div class="seal-card">
           <div class="seal-mark" lang="ja" aria-hidden="true">術</div>
-          <div class="seal-value" data-target="141">141</div>
-          <div class="seal-label">искусство</div>
+          <div class="seal-value" data-target="176">176</div>
+          <div class="seal-label">искусств</div>
           <p class="seal-sub">в свитке умений духа</p>
         </div>
         <div class="seal-card">
@@ -128,25 +129,28 @@
       </div>
     </section>
 
-    <!-- 巻 · ПЯТЬ СВИТКОВ -->
+    <!-- 巻 · ВОСЕМЬ СВИТКОВ -->
     <section id="scrolls" class="scrolls-section">
       <div class="container">
         <header class="section-header">
-          <p class="section-kanji" lang="ja" aria-hidden="true">五つの巻</p>
-          <h2 class="section-title">Пять Свитков Легенды</h2>
+          <p class="section-kanji" lang="ja" aria-hidden="true">八つの巻</p>
+          <h2 class="section-title">Восемь Свитков Легенды</h2>
           <p class="section-desc">
-            Пять эпох — пять свитков. Даты и Печати Времени взяты из настоящей летописи, а под каждым свитком собраны малые печати — коммиты, из которых сложилась его история.
+            Восемь эпох — восемь свитков. Даты и Печати Времени взяты из настоящей летописи, а под каждым свитком собраны малые печати — коммиты, из которых сложилась его история.
           </p>
         </header>
       </div>
 
-      <nav class="seal-path-band" aria-label="Путь Пяти Печатей">
+      <nav class="seal-path-band" aria-label="Путь Восьми Печатей">
         <ol class="container seal-path">
           <li><a href="#scroll-1"><span class="sp-hanko" lang="ja">一</span><span class="sp-period">Июль 2026</span><span class="sp-title">Искра в&nbsp;Безмолвии</span><span class="sp-seal"><code>fe7d70d</code> · 3&nbsp;июля</span></a></li>
           <li><a href="#scroll-2"><span class="sp-hanko" lang="ja">二</span><span class="sp-period">Июль — август</span><span class="sp-title">Живой Голос и&nbsp;Два Зеркала</span><span class="sp-seal"><code>3e01f98</code> · 3&nbsp;июля</span></a></li>
           <li><a href="#scroll-3"><span class="sp-hanko" lang="ja">三</span><span class="sp-period">Сентябрь 2026</span><span class="sp-title">Отклик и&nbsp;Сто Сорок Искусств</span><span class="sp-seal"><code>ceee791</code> · 17&nbsp;сентября</span></a></li>
           <li><a href="#scroll-4"><span class="sp-hanko" lang="ja">四</span><span class="sp-period">Октябрь 2026</span><span class="sp-title">Капля Света и&nbsp;Доспех</span><span class="sp-seal"><code>bef6346</code> · 16&nbsp;октября</span></a></li>
           <li><a href="#scroll-5"><span class="sp-hanko" lang="ja">五</span><span class="sp-period">Ноябрь 2026</span><span class="sp-title">Интуиция и&nbsp;Три Тысячи Испытаний</span><span class="sp-seal"><code>33a8da2</code> · 14&nbsp;ноября</span></a></li>
+          <li><a href="#scroll-6"><span class="sp-hanko" lang="ja">六</span><span class="sp-period">Ноябрь 2026</span><span class="sp-title">Песнь Потока и&nbsp;Голос&nbsp;2.0</span><span class="sp-seal"><code>47610d9</code> · 22&nbsp;ноября</span></a></li>
+          <li><a href="#scroll-7"><span class="sp-hanko" lang="ja">七</span><span class="sp-period">Ноябрь 2026</span><span class="sp-title">Дух в&nbsp;Ладони и&nbsp;Sakura&nbsp;Noir</span><span class="sp-seal"><code>ce7f4f5</code> · 24&nbsp;ноября</span></a></li>
+          <li><a href="#scroll-8"><span class="sp-hanko" lang="ja">八</span><span class="sp-period">Ноябрь — декабрь</span><span class="sp-title">Чистота Клинка и&nbsp;Шаг в&nbsp;Сети</span><span class="sp-seal"><code>d8de852</code> · 1&nbsp;декабря</span></a></li>
         </ol>
       </nav>
 
@@ -158,6 +162,9 @@
           <button class="filter-btn" type="button" data-scroll="3" aria-pressed="false"><span lang="ja">三</span> Отклик и Искусства</button>
           <button class="filter-btn" type="button" data-scroll="4" aria-pressed="false"><span lang="ja">四</span> Капля и Доспех</button>
           <button class="filter-btn" type="button" data-scroll="5" aria-pressed="false"><span lang="ja">五</span> Интуиция и Испытания</button>
+          <button class="filter-btn" type="button" data-scroll="6" aria-pressed="false"><span lang="ja">六</span> Музыка и Голос 2.0</button>
+          <button class="filter-btn" type="button" data-scroll="7" aria-pressed="false"><span lang="ja">七</span> Дух в Ладони</button>
+          <button class="filter-btn" type="button" data-scroll="8" aria-pressed="false"><span lang="ja">八</span> Клинок и Сеть</button>
         </div>
 
         <div class="scroll-list">
@@ -274,7 +281,7 @@
                     Осенью дух стал стремителен. Простую просьбу — «громче», «следующий трек», «открой браузер» — он понимает с полуслова и решает быстрее взмаха клинка: меньше чем за 1.8 миллисекунды, не тревожа нейросеть. А для сложных и туманных просьб на Печати <code>ceee791</code> к чутью присоединился разум-классификатор.
                   </p>
                   <p>
-                    В те же дни был составлен Свиток Умений: что умеет дух, как зовётся каждое искусство и какие слова его пробуждают. Сегодня в нём сто сорок одно искусство в тридцати шести родах — от музыки и окон до чайника и расписания занятий.
+                    В те же дни был составлен Свиток Умений: что умеет дух, как зовётся каждое искусство и какие слова его пробуждают. К концу осени в нём собралось сто сорок одно искусство в тридцати шести родах — от музыки и окон до чайника и расписания занятий.
                   </p>
                 </div>
                 <figure class="plate">
@@ -393,6 +400,150 @@
               </div>
             </div>
           </article>
+
+          <!-- СВИТОК VI -->
+          <article class="scroll-card" data-scroll="6" id="scroll-6" style="--accent: #7de8c7">
+            <div class="scroll-paper">
+              <aside class="scroll-spine" aria-hidden="true">
+                <span class="spine-kan" lang="ja">第六巻</span>
+                <span class="spine-jp" lang="ja">音の流れと第二の息吹</span>
+              </aside>
+              <div class="scroll-content">
+                <p class="scroll-period">Свиток VI · Ноябрь 2026</p>
+                <h3 class="scroll-title">Песнь Потока, Второе Дыхание Голоса и&nbsp;Взор Миров</h3>
+                <div class="time-seal">
+                  <span class="hanko" aria-hidden="true">4761<br>0d9</span>
+                  <span class="time-seal-text">Печать Времени <code>47610d9</code><br><strong>22 ноября 2026</strong></span>
+                </div>
+                <div class="scroll-body">
+                  <p>
+                    В середине ноября в доме Мастера зазвучал собственный музыкальный поток — встроенная Яндекс Музыка. Двадцать четыре новых искусства научили Сакуру находить треки и плейлисты даже на слух, вести очередь, читать тексты песен и бережно разводить громкость музыки и системы. А с приходом Второго Дыхания голоса (<code>Voice 2.0</code>) беседа стала естественной, как живой разговор: в наушниках дух чувствует перебивание на полуслове, сам мягко приглушает музыку и игры, пока говорит, очищает шёпот студийным фильтром и меняет интонацию от шёпота до напева.
+                  </p>
+                  <p>
+                    Тогда же взгляд духа перестал быть редким снимком и превратился в живое игровое чутьё — <code>game_hud</code>. Без просадки кадров он читает полосы жизни, узнаёт игры и слышит телеметрию миров, а в <em>Scrap Mechanic</em> напрямую знает, где забыта сумка и куда ведёт лифт. Свиток Умений вырос до ста семидесяти шести искусств в тридцати семи родах, а сокровенные беседы укрыл отдельный оперативный буфер, не оставляющий следа на диске.
+                  </p>
+                </div>
+                <figure class="plate plate-portrait">
+                  <div class="plate-mat">
+                    <img src="media/images/art/semimaru-plate.jpg" srcset="media/images/art/semimaru-plate-800.jpg 800w, media/images/art/semimaru-plate.jpg 1600w"
+                         sizes="(min-width: 720px) 460px, 80vw" width="1138" height="1600" loading="lazy"
+                         alt="Гравюра: слепой музыкант Сэмимару сидит на веранде хижины при полной луне среди осенней травы и играет на биве">
+                  </div>
+                  <figcaption>
+                    <span class="plate-legend">Слепой музыкант Сэмимару слушал ветер за порогом и вплетал его в струны бивы — так и дух обрёл свой музыкальный поток и второе дыхание голоса.</span>
+                    <span class="plate-credit">Цукиока Ёситоси · «Сэмимару играет на биве», из серии «Сто видов луны», 1891 · Wikimedia Commons</span>
+                  </figcaption>
+                </figure>
+                <details class="minor-seals">
+                  <summary>Малые печати свитка</summary>
+                  <ol>
+                    <li><code>69f4138</code><time datetime="2026-11-17">17 ноября</time><span>Оперативный буфер сокровенных бесед и карточка настройки в Telegram</span></li>
+                    <li><code>1e510bd</code><time datetime="2026-11-18">18 ноября</time><span>Встроенная Яндекс Музыка: 24 искусства <code>music.*</code>, очередь и поиск плейлистов на слух</span></li>
+                    <li><code>f185e3f</code><time datetime="2026-11-18">18 ноября</time><span>Прямой путь к Святилищу (<code>VPS_CONNECT_HOST</code>) в обход замирающих узлов</span></li>
+                    <li><code>977a6a4</code><time datetime="2026-11-22">22 ноября</time><span>Живое игровое зрение <code>game_hud</code>: полосы здоровья и телеметрия ETS2, LoL и GSI</span></li>
+                    <li><code>a292347</code><time datetime="2026-11-22">22 ноября</time><span>Восемь искусств телеметрии и навигации в мире Scrap Mechanic</span></li>
+                    <li><code>47610d9</code><time datetime="2026-11-22">22 ноября</time><span>Voice 2.0: режим наушников, перебивание через Silero VAD, Voice DSP и приглушение игр</span></li>
+                  </ol>
+                </details>
+              </div>
+            </div>
+          </article>
+
+          <!-- СВИТОК VII -->
+          <article class="scroll-card" data-scroll="7" id="scroll-7" style="--accent: #b68cff">
+            <div class="scroll-paper">
+              <aside class="scroll-spine" aria-hidden="true">
+                <span class="spine-kan" lang="ja">第七巻</span>
+                <span class="spine-jp" lang="ja">掌の魂と黒曜の光</span>
+              </aside>
+              <div class="scroll-content">
+                <p class="scroll-period">Свиток VII · Ноябрь 2026</p>
+                <h3 class="scroll-title">Дух в&nbsp;Ладони и&nbsp;Ночной Свет Sakura&nbsp;Noir</h3>
+                <div class="time-seal">
+                  <span class="hanko" aria-hidden="true">ce7f<br>4f5</span>
+                  <span class="time-seal-text">Печать Времени <code>ce7f4f5</code><br><strong>24 ноября 2026</strong></span>
+                </div>
+                <div class="scroll-body">
+                  <p>
+                    В конце ноября Сакура покинула границы рабочего стола и поселилась в ладони Мастера — в собственном мобильном приложении под тем же незримым доспехом <code>Noise</code>. Телефон обрёл живую сферу духа, мгновенный поток слов ответа (<code>reply_chunk</code>), офлайн-кэш любимой музыки, виджеты и прямое окно в сердце домашнего компьютера — с загрузкой видеокарты, видеопамятью и температурой в реальном времени.
+                  </p>
+                  <p>
+                    Уже на следующий день спутник расцвёл в ночной теме <em>Sakura Noir Luxe</em>. Внутри Android пробудился собственный нативный слух <code>sakura-wake</code>: дух откликается на своё имя через офлайн-модель Vosk даже без сети, ведёт «Мою волну» и тысячные плейлисты, управляет плеером прямо с экрана блокировки через <code>Media3</code> и мягко подаёт вести всплывающими уведомлениями.
+                  </p>
+                </div>
+                <figure class="plate plate-portrait">
+                  <div class="plate-mat">
+                    <img src="media/images/art/foxfires-plate.jpg" srcset="media/images/art/foxfires-plate-800.jpg 800w, media/images/art/foxfires-plate.jpg 1600w"
+                         sizes="(min-width: 720px) 460px, 80vw" width="1084" height="1600" loading="lazy"
+                         alt="Гравюра: звёздная новогодняя ночь, у старого дерева эноки собираются белые лисы с тёплыми светящимися огоньками во тьме">
+                  </div>
+                  <figcaption>
+                    <span class="plate-legend">В новогодней тьме к старому дереву сходились десятки тихих огоньков — так и дух зажёгся в ладони Мастера под обсидиановым небом Sakura Noir.</span>
+                    <span class="plate-credit">Утагава Хиросигэ · «Лисьи огни у дерева эноки в Одзи в новогоднюю ночь», 1857 · Metropolitan Museum of Art (CC0)</span>
+                  </figcaption>
+                </figure>
+                <details class="minor-seals">
+                  <summary>Малые печати свитка</summary>
+                  <ol>
+                    <li><code>ce7f4f5</code><time datetime="2026-11-24">24 ноября</time><span>Рождение мобильного спутника: доспех Noise, офлайн-кэш музыки, виджеты и голосовой ввод</span></li>
+                    <li><code>9e3d8ec</code><time datetime="2026-11-24">24 ноября</time><span>Сквозная телеметрия ПК на телефон: нагрузка GPU, VRAM и температура</span></li>
+                    <li><code>cf4c6db</code><time datetime="2026-11-24">24 ноября</time><span>Живой поток ответа <code>reply_chunk</code> на телефоне и рабочем столе</span></li>
+                    <li><code>e19b1e5</code><time datetime="2026-11-25">25 ноября</time><span>Облик Sakura Noir Luxe и полная «Моя волна» с тысячными плейлистами</span></li>
+                    <li><code>6aba007</code><time datetime="2026-11-25">25 ноября</time><span>Нативный модуль <code>sakura-wake</code>: офлайн-пробуждение через Vosk и честная очередь</span></li>
+                    <li><code>71ae6bb</code><time datetime="2026-11-25">25 ноября</time><span>Управление Яндекс Музыкой на экране блокировки Media3 и heads-up уведомления</span></li>
+                  </ol>
+                </details>
+              </div>
+            </div>
+          </article>
+
+          <!-- СВИТОК VIII -->
+          <article class="scroll-card" data-scroll="8" id="scroll-8" style="--accent: #ff9c6e">
+            <div class="scroll-paper">
+              <aside class="scroll-spine" aria-hidden="true">
+                <span class="spine-kan" lang="ja">第八巻</span>
+                <span class="spine-jp" lang="ja">澄んだ刃と網の疾駆</span>
+              </aside>
+              <div class="scroll-content">
+                <p class="scroll-period">Свиток VIII · Ноябрь — декабрь 2026</p>
+                <h3 class="scroll-title">Чистота Клинка и&nbsp;Стремительный Шаг в&nbsp;Сети</h3>
+                <div class="time-seal">
+                  <span class="hanko" aria-hidden="true">d8de<br>852</span>
+                  <span class="time-seal-text">Печать Времени <code>d8de852</code><br><strong>1 декабря 2026</strong></span>
+                </div>
+                <div class="scroll-body">
+                  <p>
+                    Перед зимой дух прошёл две строгие волны аудита. Оборона ядра и поиска окрепла на уровне P0, а чутьё NLU ещё тоньше научилось отличать живую беседу от приказа. Главное же преображение свершилось в паутине браузера: расширение обрело новый облик под строгим щитом MV3, захват активной вкладки и стремительный шаг по страницам Moodle без единого лишнего обращения к нейросети на переходы и чтение.
+                  </p>
+                  <p>
+                    Там, где раньше требовались долгие раздумья, теперь действует <code>QUIZ_FAST</code> и стража от пустых нажатий: дух бережёт уже решённые ответы, находит скрытую кнопку за прокруткой, мгновенно уходит на резервный разум при сбое моделей и замирает по одному слову «стоп». А с первым днём декабря дом Сакуры научился сам отыскивать свои инструменты и голос в корне хранилища, узнавая верные устройства по имени — так в летопись легла семьсот тридцать первая печать.
+                  </p>
+                </div>
+                <figure class="plate">
+                  <div class="plate-mat">
+                    <img src="media/images/art/sanka-plate.jpg" srcset="media/images/art/sanka-plate-800.jpg 800w, media/images/art/sanka-plate.jpg 1600w"
+                         sizes="(min-width: 1200px) 820px, (min-width: 720px) 80vw, 92vw" width="1600" height="1091" loading="lazy"
+                         alt="Гравюра: тёмный склон горы Фудзи прорезает алая молния грозы у подножия, а заснеженная вершина над облаками остаётся спокойной и ясной">
+                  </div>
+                  <figcaption>
+                    <span class="plate-legend">У подножия Фудзи вспыхивает алая молния, а вершина над облаками остаётся ясной и невозмутимой — так стремительный шаг по сети соединился с чистотой разума.</span>
+                    <span class="plate-credit">Кацусика Хокусай · «Ливень у подножия Фудзи», из серии «Тридцать шесть видов Фудзи», около 1830–1833 · Metropolitan Museum of Art (CC0)</span>
+                  </figcaption>
+                </figure>
+                <details class="minor-seals">
+                  <summary>Малые печати свитка</summary>
+                  <ol>
+                    <li><code>48941bb</code><time datetime="2026-11-26">26 ноября</time><span>Две волны аудита: защита P0, чистота RAG и новое чутьё «команда против беседы»</span></li>
+                    <li><code>81cf14e</code><time datetime="2026-11-29">29 ноября</time><span>Редизайн расширения браузера (MV3 CSP), захват активной вкладки и быстрый failover</span></li>
+                    <li><code>08b32d3</code><time datetime="2026-11-29">29 ноября</time><span>Турбо-проход Moodle (0 LLM на переходы и чтение) и защита решённых вариантов</span></li>
+                    <li><code>93a760e</code><time datetime="2026-11-29">29 ноября</time><span>Режим <code>QUIZ_FAST</code>, точные match-ответы и резерв <code>gemini-3.1-flash-lite</code></span></li>
+                    <li><code>c091bdd</code><time datetime="2026-11-30">30 ноября</time><span>Имена устройств (МосТех), отмена задачи по слову «стоп» и обновление ссылок</span></li>
+                    <li><code>d8de852</code><time datetime="2026-12-01">1 декабря</time><span>Восьмая Печать: автопоиск окружения, ключей и моделей Vosk в корне хранилища</span></li>
+                  </ol>
+                </details>
+              </div>
+            </div>
+          </article>
         </div>
 
         <!-- 時の川 · РЕКА ВРЕМЕНИ -->
@@ -400,14 +551,15 @@
           <figcaption class="river-head">
             <span class="section-kanji small" lang="ja" aria-hidden="true">時の川</span>
             <h3 id="river-title" class="river-title">Река Времени</h3>
-            <p class="river-desc">Печати Времени по месяцам — 682 коммита до Пятой Печати <code>33a8da2</code></p>
+            <p class="river-desc">Печати Времени по месяцам — 731 коммит до Восьмой Печати <code>d8de852</code></p>
           </figcaption>
           <ol class="river-bars" role="list">
             <li style="--v: 0.099" tabindex="0" aria-label="Июль 2026: 30 коммитов, Свиток I"><span class="rb-bar" data-tip="Июль · 30"></span><span class="rb-val">30</span><span class="rb-month"><span class="m-long">Июль</span><span class="m-short" aria-hidden="true">Июл</span></span><span class="rb-seal" lang="ja" aria-hidden="true">一</span></li>
             <li style="--v: 0.116" tabindex="0" aria-label="Август 2026: 35 коммитов, Свиток II"><span class="rb-bar" data-tip="Август · 35"></span><span class="rb-val">35</span><span class="rb-month"><span class="m-long">Август</span><span class="m-short" aria-hidden="true">Авг</span></span><span class="rb-seal" lang="ja" aria-hidden="true">二</span></li>
             <li style="--v: 0.606" tabindex="0" aria-label="Сентябрь 2026: 183 коммита, Свиток III"><span class="rb-bar" data-tip="Сентябрь · 183"></span><span class="rb-val">183</span><span class="rb-month"><span class="m-long">Сентябрь</span><span class="m-short" aria-hidden="true">Сен</span></span><span class="rb-seal" lang="ja" aria-hidden="true">三</span></li>
             <li style="--v: 1" tabindex="0" aria-label="Октябрь 2026: 302 коммита, Свиток IV"><span class="rb-bar" data-tip="Октябрь · 302"></span><span class="rb-val">302</span><span class="rb-month"><span class="m-long">Октябрь</span><span class="m-short" aria-hidden="true">Окт</span></span><span class="rb-seal" lang="ja" aria-hidden="true">四</span></li>
-            <li style="--v: 0.437" tabindex="0" aria-label="Ноябрь 2026, до 14 числа: 132 коммита, Свиток V"><span class="rb-bar" data-tip="Ноябрь (до 14-го) · 132"></span><span class="rb-val">132</span><span class="rb-month"><span class="m-long">Ноябрь</span><span class="m-short" aria-hidden="true">Ноя</span></span><span class="rb-seal" lang="ja" aria-hidden="true">五</span></li>
+            <li style="--v: 0.596" tabindex="0" aria-label="Ноябрь 2026: 180 коммитов, Свитки V–VII"><span class="rb-bar" data-tip="Ноябрь · 180"></span><span class="rb-val">180</span><span class="rb-month"><span class="m-long">Ноябрь</span><span class="m-short" aria-hidden="true">Ноя</span></span><span class="rb-seal" lang="ja" aria-hidden="true">七</span></li>
+            <li style="--v: 0.015" tabindex="0" aria-label="Декабрь 2026, начало: 1 коммит, Свиток VIII"><span class="rb-bar" data-tip="Декабрь (начало) · 1"></span><span class="rb-val">1</span><span class="rb-month"><span class="m-long">Декабрь</span><span class="m-short" aria-hidden="true">Дек</span></span><span class="rb-seal" lang="ja" aria-hidden="true">八</span></li>
           </ol>
           <details class="river-table">
             <summary>Таблица</summary>
@@ -418,7 +570,8 @@
                 <tr><td>Август 2026</td><td>35</td><td>II</td></tr>
                 <tr><td>Сентябрь 2026</td><td>183</td><td>III</td></tr>
                 <tr><td>Октябрь 2026</td><td>302</td><td>IV</td></tr>
-                <tr><td>Ноябрь 2026 (до 14-го)</td><td>132</td><td>V</td></tr>
+                <tr><td>Ноябрь 2026</td><td>180</td><td>V–VII</td></tr>
+                <tr><td>Декабрь 2026 (начало)</td><td>1</td><td>VIII</td></tr>
               </tbody>
             </table>
           </details>
@@ -484,21 +637,35 @@
         <header class="section-header">
           <p class="section-kanji" lang="ja" aria-hidden="true">映像</p>
           <h2 class="section-title">Видения</h2>
-          <p class="section-desc">Три ожившие страницы сказания в 1080p: настоящие гравюры, туман, лепестки и каллиграфия. Видения перематываются с любого места.</p>
+          <p class="section-desc">Четыре ожившие страницы сказания в 1080p: настоящие гравюры, туман, лепестки и каллиграфия. Видения перематываются с любого места.</p>
         </header>
 
         <div class="visions">
           <article class="vision-card">
             <div class="vision-frame">
-              <video controls preload="none" playsinline poster="media/images/posters/sakura-legend-five-scrolls.jpg">
-                <source src="media/videos/sakura-legend-five-scrolls.mp4" type="video/mp4">
-                <source src="media/videos/sakura-legend-five-scrolls.webm" type="video/webm">
+              <video controls preload="none" playsinline poster="media/images/posters/sakura-legend-eight-scrolls.jpg">
+                <source src="media/videos/sakura-legend-eight-scrolls.mp4" type="video/mp4">
+                <source src="media/videos/sakura-legend-eight-scrolls.webm" type="video/webm">
               </video>
             </div>
             <div class="vision-info">
-              <h3><span lang="ja">五つの巻</span> Пять Свитков</h3>
-              <p>Пять гравюр сменяют друг друга растекающейся тушью, кистью пишутся кандзи, на каждый свиток ложится Печать Времени, а в конце течёт Река Времени.</p>
-              <p class="vision-tags" id="tags-scrolls"><span>30 секунд</span><span>MP4 + WebM</span></p>
+              <h3><span lang="ja">八つの巻</span> Восемь Свитков</h3>
+              <p>Восемь гравюр сменяют друг друга растекающейся тушью, кистью пишутся кандзи, на каждый свиток ложится Печать Времени, а в конце течёт Река Времени до 731-й печати.</p>
+              <p class="vision-tags" id="tags-scrolls"><span>41 секунда</span><span>MP4 + WebM</span></p>
+            </div>
+          </article>
+
+          <article class="vision-card">
+            <div class="vision-frame">
+              <video controls preload="none" playsinline poster="media/images/posters/sakura-legend-spirit-in-palm.jpg">
+                <source src="media/videos/sakura-legend-spirit-in-palm.mp4" type="video/mp4">
+                <source src="media/videos/sakura-legend-spirit-in-palm.webm" type="video/webm">
+              </video>
+            </div>
+            <div class="vision-info">
+              <h3><span lang="ja">掌の魂</span> Дух в Ладони</h3>
+              <p>Среди «Лисьих огней в Одзи» звучит Voice 2.0, светящийся мост Noise соединяет Дом Мастера с Sakura Noir в ладони, а на Фудзи вспыхивает молния Восьмого Свитка.</p>
+              <p class="vision-tags" id="tags-palm"><span>21 секунда</span><span>MP4 + WebM</span></p>
             </div>
           </article>
 
@@ -586,14 +753,17 @@
         <p class="epilogue-kanji" lang="ja" aria-hidden="true">続く</p>
         <h2 class="section-title">Сказание продолжается</h2>
         <p>
-          Каждый новый коммит — ещё одна Печать Времени. Пять свитков уже развёрнуты, а где-то впереди, за следующим весенним цветением, ждёт своего часа шестой.
+          Каждый новый коммит — ещё одна Печать Времени. Восемь свитков уже развёрнуты, а где-то впереди, за зимними ночами, ждёт своего часа девятый.
         </p>
-        <div class="epilogue-seals" aria-label="Печати пяти свитков">
+        <div class="epilogue-seals" aria-label="Печати восьми свитков">
           <a href="#scroll-1" class="mini-hanko" title="Свиток I · fe7d70d" lang="ja">一</a>
           <a href="#scroll-2" class="mini-hanko" title="Свиток II · 3e01f98" lang="ja">二</a>
           <a href="#scroll-3" class="mini-hanko" title="Свиток III · ceee791" lang="ja">三</a>
           <a href="#scroll-4" class="mini-hanko" title="Свиток IV · bef6346" lang="ja">四</a>
           <a href="#scroll-5" class="mini-hanko" title="Свиток V · 33a8da2" lang="ja">五</a>
+          <a href="#scroll-6" class="mini-hanko" title="Свиток VI · 47610d9" lang="ja">六</a>
+          <a href="#scroll-7" class="mini-hanko" title="Свиток VII · ce7f4f5" lang="ja">七</a>
+          <a href="#scroll-8" class="mini-hanko" title="Свиток VIII · d8de852" lang="ja">八</a>
         </div>
       </div>
       <p class="art-credit container">Фон: Тоса Мицуоки, «Цветущая сакура и осенние клёны с листками стихов»</p>
@@ -615,6 +785,9 @@
           <li><a href="https://www.artic.edu/artworks/28223">Каванабэ Кёсай · «Ворон на сосновой ветке», 1868–1889</a><span>Art Institute of Chicago</span></li>
           <li><a href="https://www.artic.edu/artworks/56731">«Легенды секты Юдзу Нэмбуцу», свиток эмакимоно, XIV век</a><span>Art Institute of Chicago</span></li>
           <li><a href="https://commons.wikimedia.org/wiki/File:Hirosaki_Castle.JPG">Замок Хиросаки и ночная сакура, фото Kojin, 2010</a><span>Wikimedia Commons</span></li>
+          <li><a href="https://commons.wikimedia.org/wiki/File:Tsukioka_Yoshitoshi_(188%3F)_Tsuki_hyaku_shi_-_Semimaru-.jpg">Цукиока Ёситоси · «Сэмимару играет на биве», 1891</a><span>Wikimedia Commons</span></li>
+          <li><a href="https://commons.wikimedia.org/wiki/File:%E5%90%8D%E6%89%80%E6%B1%9F%E6%88%B8%E7%99%BE%E6%99%AF_%E7%8E%8B%E5%AD%90%E8%A3%85%E6%9D%9F%E3%82%91%E3%81%AE%E6%9C%A8%E5%A4%A7%E6%99%A6%E6%97%A5%E3%81%AE%E7%8B%90%E7%81%AB-New_Year%27s_Eve_Foxfires_at_the_Changing_Tree,_%C5%8Cji_MET_DP151598.jpg">Утагава Хиросигэ · «Лисьи огни у дерева эноки в Одзи в новогоднюю ночь», 1857</a><span>Metropolitan Museum of Art (CC0)</span></li>
+          <li><a href="https://commons.wikimedia.org/wiki/File:%E5%86%A8%E5%B6%BD%E4%B8%89%E5%8D%81%E5%85%AD%E6%99%AF_%E5%B1%B1%E4%B8%8B%E7%99%BD%E9%9B%A8-Storm_below_Mount_Fuji_(Sanka_no_haku_u),_from_the_series_Thirty-six_Views_of_Mount_Fuji_(Fugaku_sanj%C5%ABrokkei)_MET_DP141054.jpg">Кацусика Хокусай · «Ливень у подножия Фудзи», около 1830–1833</a><span>Metropolitan Museum of Art (CC0)</span></li>
         </ul>
         <p class="credits-desc small">Шрифты: Noto Serif CJK JP и Yuji Syuku — SIL Open Font License.</p>
       </div>
@@ -634,7 +807,7 @@
         <h2>Сказание</h2>
         <ul>
           <li><a href="#prologue">Пролог</a></li>
-          <li><a href="#scrolls">Пять Свитков</a></li>
+          <li><a href="#scrolls">Восемь Свитков</a></li>
           <li><a href="#sphere">Сфера Духа</a></li>
           <li><a href="#visions">Видения</a></li>
         </ul>
@@ -642,7 +815,8 @@
       <div class="footer-col">
         <h2>Видения</h2>
         <ul>
-          <li><a href="media/videos/sakura-legend-five-scrolls.mp4">Пять Свитков</a></li>
+          <li><a href="media/videos/sakura-legend-eight-scrolls.mp4">Восемь Свитков</a></li>
+          <li><a href="media/videos/sakura-legend-spirit-in-palm.mp4">Дух в Ладони</a></li>
           <li><a href="media/videos/sakura-legend-invisible-armor.mp4">Незримый Доспех</a></li>
           <li><a href="media/videos/sakura-legend-3383-trials.mp4">Три Тысячи Испытаний</a></li>
         </ul>
@@ -650,11 +824,11 @@
     </div>
     <div class="container footer-bottom">
       <span>© 2026 Сакура · <span lang="ja">桜の伝説</span></span>
-      <span class="footer-seal">Печать пятого свитка <code>33a8da2</code> · 682 печати в летописи</span>
+      <span class="footer-seal">Печать восьмого свитка <code>d8de852</code> · 731 печать в летописи</span>
     </div>
   </footer>
 
-  <script src="scripts/petals.js"></script>
-  <script src="scripts/app.js"></script>
+  <script src="scripts/petals.js?v=8"></script>
+  <script src="scripts/app.js?v=8"></script>
 </body>
 </html>

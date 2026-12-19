@@ -63,10 +63,13 @@ _FC_PATTERNS = {
     "sans_bold": ["Noto Sans CJK JP:style=Bold", "Source Han Sans JP:style=Bold"],
     "mono": ["Noto Sans Mono CJK JP:style=Regular", "DejaVu Sans Mono"],
 }
+_CACHE_NOTO = Path.home() / ".cache" / "sakura-legend-art" / "fonts" / "notoserifcjk"
 _FILE_FALLBACKS = {
     "serif": ["/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+              str(_CACHE_NOTO / "NotoSerifCJKjp-Regular.otf"),
               r"C:\Windows\Fonts\yumin.ttf"],
     "serif_bold": ["/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+                   str(_CACHE_NOTO / "NotoSerifCJKjp-Bold.otf"),
                    r"C:\Windows\Fonts\yumindb.ttf"],
     "sans": ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
              r"C:\Windows\Fonts\YuGothR.ttc"],
@@ -394,23 +397,32 @@ def render_video(name: str, frame_fn, seconds: float, fps: int = 30, size=(1920,
 
 
 def verify_video(path: Path, min_seconds: float) -> str:
-    """ffprobe + полное декодирование: файл не пустой и читается до конца без ошибок."""
+    """ffprobe (или ffmpeg) + полное декодирование: файл не пустой и читается до конца без ошибок."""
     if not path.exists() or path.stat().st_size < 50_000:
         raise SystemExit(f"{path} пустой или отсутствует")
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
-         "-show_entries", "stream=codec_name,width,height,nb_read_packets:format=duration",
-         "-of", "default=nw=1", str(path)], capture_output=True, text=True, check=True).stdout
-    info = dict(line.split("=", 1) for line in probe.split() if "=" in line)
-    if float(info.get("duration", 0)) < min_seconds - 0.2:
-        raise SystemExit(f"{path}: длительность {info.get('duration')} < {min_seconds}")
+    if shutil.which("ffprobe"):
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+             "-show_entries", "stream=codec_name,width,height,nb_read_packets:format=duration",
+             "-of", "default=nw=1", str(path)], capture_output=True, text=True, check=True).stdout
+        info = dict(line.split("=", 1) for line in probe.split() if "=" in line)
+        dur = float(info.get("duration", 0))
+        summary = f"{info['codec_name']} {info['width']}x{info['height']}, {dur:.1f} с, {info['nb_read_packets']} кадров"
+    else:
+        import re
+        meta = subprocess.run([ffmpeg_bin(), "-i", str(path)], capture_output=True, text=True).stderr
+        dm = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", meta)
+        vm = re.search(r"Video:\s*([a-z0-9_]+).*?,\s*(\d{3,4}x\d{3,4})", meta)
+        dur = (int(dm.group(1)) * 3600 + int(dm.group(2)) * 60 + float(dm.group(3))) if dm else 0.0
+        codec, dim = (vm.group(1), vm.group(2)) if vm else ("video", "?")
+        summary = f"{codec} {dim}, {dur:.1f} с"
+    if dur < min_seconds - 0.2:
+        raise SystemExit(f"{path}: длительность {dur:.2f} < {min_seconds}")
     dec = subprocess.run([ffmpeg_bin(), "-v", "error", "-i", str(path), "-f", "null", "-"],
                          capture_output=True, text=True)
     if dec.returncode != 0 or dec.stderr.strip():
         raise SystemExit(f"{path}: ошибки декодирования:\n{dec.stderr[:800]}")
-    return (f"{path.name}: {info['codec_name']} {info['width']}x{info['height']}, "
-            f"{float(info['duration']):.1f} с, {info['nb_read_packets']} кадров, "
-            f"{path.stat().st_size / 1e6:.1f} МБ — декодируется без ошибок")
+    return f"{path.name}: {summary}, {path.stat().st_size / 1e6:.1f} МБ — декодируется без ошибок"
 
 
 # ── пять свитков: общая канва для роликов ───────────────────
@@ -440,4 +452,19 @@ SCROLLS = [
          color=SAKURA,
          lines=["Взгляд сквозь грани игровых миров и рисунки светом.",
                 "Беседа и приказ различимы сердцем. 3\u00a0383 испытания."]),
+    dict(num="六", kan="第六巻", jp="音の流れと第二の息吹", period="Ноябрь 2026",
+         title="Песнь Потока, Второе Дыхание Голоса и Взор Миров", seal="47610d9", date="22 ноября 2026",
+         color=(125, 232, 199),
+         lines=["Встроенная Яндекс Музыка, Voice 2.0 и живой игровой HUD.",
+                "В свитке умений — сто семьдесят шесть искусств."]),
+    dict(num="七", kan="第七巻", jp="掌の魂と黒曜の光", period="Ноябрь 2026",
+         title="Дух в Ладони и Ночной Свет Sakura Noir", seal="ce7f4f5", date="24 ноября 2026",
+         color=(182, 140, 255),
+         lines=["Мобильное воплощение под доспехом Noise и телеметрия GPU.",
+                "Sakura Noir Luxe, офлайн-слух Vosk и Media3 на экране блокировки."]),
+    dict(num="八", kan="第八巻", jp="澄んだ刃と網の疾駆", period="Ноябрь — декабрь 2026",
+         title="Чистота Клинка и Стремительный Шаг в Сети", seal="d8de852", date="1 декабря 2026",
+         color=(255, 156, 110),
+         lines=["Аудит P0, турбо-проход Moodle без лишних обращений к LLM.",
+                "QUIZ_FAST, резерв моделей и 731 печать в летописи."]),
 ]

@@ -1,8 +1,9 @@
 """Все ролики «Сказания о Духе Цветущей Сакуры» (1080p, MP4 H.264 + WebM VP9).
 
-  sakura-legend-five-scrolls      — Пять Свитков: пять гравюр, кандзи кистью, Печати Времени, Река Времени
+  sakura-legend-eight-scrolls     — Восемь Свитков: восемь гравюр, кандзи кистью, Печати Времени, Река Времени
   sakura-legend-invisible-armor   — Незримый Доспех: снег Хиросигэ, две вести, купол и ворон Кёсая
   sakura-legend-3383-trials       — Три Тысячи Испытаний: ночной Хиросаки, 3 383 бутона и печать 合格
+  sakura-legend-spirit-in-palm    — Дух в Ладони: лисьи огни Хиросигэ, Voice 2.0, Sakura Noir и молния Фудзи
 
 Фоны — настоящие гравюры и фото из кэша fetch_art.py (сначала python -I site/tools/fetch_art.py).
 
@@ -23,11 +24,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # работает и под python -I
 
 import generate_video_armor  # noqa: E402
+import generate_video_palm  # noqa: E402
 import generate_video_scrolls  # noqa: E402
 import generate_video_trials  # noqa: E402
 import legend_common as L  # noqa: E402
 
-MODULES = (generate_video_scrolls, generate_video_armor, generate_video_trials)
+MODULES = (generate_video_scrolls, generate_video_armor, generate_video_trials, generate_video_palm)
 
 
 def main():
