@@ -12,6 +12,8 @@ from sakura_core.callbacks import make_reminder_cb
 
 @pytest.fixture(autouse=True)
 def isolate(monkeypatch, tmp_path):
+    from sakura_core import initiative
+    monkeypatch.setattr(initiative, "_blocked", {})
     monkeypatch.setattr(policy, "PROACTIVE_FILE", str(tmp_path / "policy.json"))
     monkeypatch.setattr(tasks, "TASKS_FILE", str(tmp_path / "tasks.json"))
     monkeypatch.setattr(reminders, "REMINDERS_FILE", str(tmp_path / "timers.json"))
@@ -161,17 +163,19 @@ def test_two_reconnecting_devices_share_generation(monkeypatch):
     from sakura_core import ws_protocol as ws
     monkeypatch.setattr(policy, "can_send_message", lambda **kw: True)
     bot = AsyncMock()
-    ask = AsyncMock(return_value="Привет")
+    ask = AsyncMock()
+    llm.generate.return_value = "Привет"
     ctx = dict(ask_gemini=ask, bot=bot)
     done = Mock()
     async def reconnect():
         await asyncio.gather(*(ws._optional_message(ctx, "greeting", lambda: "prompt", done)
                                for _ in range(2)))
     asyncio.run(reconnect())
-    ask.assert_awaited_once()
+    ask.assert_not_awaited()
+    llm.generate.assert_awaited_once()
     bot.send_message.assert_awaited_once()
     done.assert_called_once()
-    assert not ask.await_args.kwargs["search"]
+    assert not llm.generate.await_args.kwargs.get("tools")
 
 
 def test_morning_waits_for_receipt(monkeypatch):

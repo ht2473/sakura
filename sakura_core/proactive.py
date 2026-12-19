@@ -146,18 +146,12 @@ def _choose():
 
 async def _render(event):
     if event.prompt:
-        from config import BACKGROUND_MODEL_CHAIN
-        from sakura_core import spending
-        from sakura_core.llm import generate
-        try:
-            if not await spending.room("background"):
-                return event.text
-            text = await generate(event.prompt, chain=BACKGROUND_MODEL_CHAIN,
-                                  max_tokens=250, thinking=False, timeout=6)
-            if text and text.strip():
-                return f"{text.strip()}\n{event.text}" if event.kind == "capsule" else text
-        except Exception as exc:
-            log.warning("Using local text for %s (%s)", event.kind, type(exc).__name__)
+        from sakura_core.initiative import compose
+        text = await compose(event.kind, event.prompt)
+        if text:
+            return f"{text}\n{event.text}" if event.kind == "capsule" else text
+        if event.kind == "sakura_capsule":
+            return ""  # Do not expose a raw generated observation on rejection.
     return event.text
 
 
@@ -195,6 +189,9 @@ async def _deliver(event, send):
     if event.important and not await available():
         return "deferred"
     text = await _render(event)
+    if not text:
+        _failures[event.key] = (0, time.monotonic() + 1800)
+        return "deferred"
     allowed = await available() if event.important else await optional_allowed(event.kind)
     if not allowed:
         return "deferred"
@@ -218,6 +215,7 @@ async def _deliver(event, send):
     return "sent"
 
 
+@one_at_a_time
 async def _game_check(ws, device):
     import base64
     from modules import state
@@ -239,7 +237,10 @@ async def _game_check(ws, device):
     if event and await allowed():
         reply = await _render(Event("game", device, "", prompt=make_event_prompt(event)))
         if reply and await allowed():
-            await stream_tts_to_device(reply, ws, device, literal=True, reply_kind="proactive")
+            delivered = await stream_tts_to_device(reply, ws, device, literal=True, reply_kind="proactive")
+            if delivered is True:
+                from modules.proactive import mark_sent
+                await asyncio.to_thread(mark_sent, "game", text=reply)
 
 
 async def _maintenance():

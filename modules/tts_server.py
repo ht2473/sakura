@@ -1477,15 +1477,15 @@ async def ensure_turn_end(websocket, device_id: str, since: float) -> None:
 MIN_TTS_LEN = 2
 
 
-async def send_spoken_reply(text: str, websocket, device_id: str, kind: str) -> None:
+async def send_spoken_reply(text: str, websocket, device_id: str, kind: str) -> bool:
     """reply со сказанным: proactive — всем master-устройствам, иначе источнику."""
     try:
         if kind == "proactive":
-            await voice_turns.broadcast_reply(text, kind)
-        else:
-            await voice_turns.send_reply(websocket, device_id, text, kind)
+            return await voice_turns.broadcast_reply(text, kind) > 0
+        return bool(await voice_turns.send_reply(websocket, device_id, text, kind))
     except Exception as e:
         log.debug(f"[tts] reply не отправлен: {type(e).__name__}: {e}")
+        return False
 
 
 async def stream_tts_to_device(
@@ -1544,7 +1544,7 @@ async def stream_tts_to_device(
     if voice_turns.is_silent():
         # speak:false: текст уходит reply-ем (и в журнал), звука и Live-сессии нет.
         if reply_kind:
-            await send_spoken_reply(text, websocket, device_id, reply_kind)
+            return await send_spoken_reply(text, websocket, device_id, reply_kind)
         return
 
     t0 = time.monotonic()
@@ -1564,13 +1564,15 @@ async def stream_tts_to_device(
         else:
             sent = await _stream_two_stage(
                 parts[0], " ".join(parts[1:]), websocket, device_id, emotion, t0, stop)
+    delivered = False
     if reply_kind:
-        await send_spoken_reply(text, websocket, device_id, reply_kind)
+        delivered = await send_spoken_reply(text, websocket, device_id, reply_kind)
     await _send_end(websocket, device_id, listen=listen)
     if sent == -1:
         log.info(f"[TTS] Озвучка прервана по стоп-сигналу | {device_id}")
     else:
         log.info(f"[TTS] Готово за {time.monotonic()-t0:.1f}с | {sent} пакетов")
+    return delivered or (isinstance(sent, int) and sent > 0)
 
 
 async def stream_llm_to_tts(

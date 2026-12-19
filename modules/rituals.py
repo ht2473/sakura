@@ -78,12 +78,7 @@ def mark_greeted():
 
 
 def get_greeting_prompt() -> str:
-    """
-    Промпт для утреннего/дневного приветствия при подключении устройства.
-    Эволюционирует с близостью — после 100 дней не как после 7.
-    Ссылается на недавние эпизоды если были.
-    Учитывает ощущение времени — «как быстро прошло».
-    """
+    """Первое подключение за день. Близость влияет только на тон."""
     hour = datetime.now().hour
     if hour < 11:
         period_hint = "Утро. "
@@ -92,60 +87,10 @@ def get_greeting_prompt() -> str:
     else:
         period_hint = "Вечер. "
 
-    # Учитываем близость
-    try:
-        from modules.relationship import get_closeness, get_relationship_age_days
-        closeness = get_closeness()
-        days = get_relationship_age_days()
-    except Exception:
-        closeness = 0.0
-        days = 0
-
-    if closeness < 0.3:
-        base = (
-            f"{period_hint}Устройство Мастера только что подключилось. "
-            "Напиши одно короткое приветствие. Одно предложение."
-        )
-    elif closeness < 0.6:
-        base = (
-            f"{period_hint}Мастер за компом. "
-            "Напиши что-нибудь тёплое и своё — одно предложение."
-        )
-    else:
-        base = (
-            f"{period_hint}Мастер вернулся. "
-            "Напиши как будто она его заметила — тепло, по-свойски, одно предложение."
-        )
-
-    # Ощущение времени — не «100 дней», а «как быстро»
-    if days > 30:
-        time_feel = ""
-        if days > 180:
-            time_feel = "Иногда кажется что мы вместе целую вечность, а иногда — что только вчера познакомились. "
-        elif days > 90:
-            time_feel = "Уже не первый месяц — и как будто ты всегда был. "
-        elif days > 60:
-            time_feel = "Помню как в первый раз — а сейчас уже привыкла. "
-        elif days > 30:
-            time_feel = "Недавно казалось что я тебя не знаю, а теперь — по-другому. "
-
-        if time_feel:
-            base += f"\nОщущение времени: {time_feel}Можешь обронить это вскользь — не объясняя откуда знаешь."
-
-    # Добавляем контекст последнего эпизода
-    try:
-        from modules.episodes import get_recent_episodes
-        eps = get_recent_episodes(limit=1)
-        if eps and closeness > 0.4:
-            ep = eps[0]
-            ep_text = ep.get("text", "")[:80]
-            base += (
-                f"\nПоследнее что было: «{ep_text}». "
-                "Можешь вскользь обронить это — не объясняя откуда знаешь."
-            )
-    except Exception:
-        pass
-
+    base = (
+        f"{period_hint}Устройство подключилось. Коротко поприветствуй Мастера, "
+        "не делай выводов о его местонахождении. Можно промолчать."
+    )
     return base
 
 
@@ -219,6 +164,9 @@ def should_farewell() -> bool:
         return False
 
     # Прощаемся только если сегодня был хоть один диалог
+    from modules.proactive import load_state
+    if load_state().get("last_dialogue") == today:
+        return True
     last = state.get("last_interaction")
     if not last:
         return False
@@ -229,39 +177,17 @@ def should_farewell() -> bool:
     except Exception:
         return False
 
-    state["farewell_sent_today"] = today
-    _save(state)
     return True
 
 
+def mark_farewell():
+    state = _load()
+    state["farewell_sent_today"] = str(date.today())
+    _save(state)
+
+
 def get_farewell_prompt() -> str:
-    """Промпт прощания при уходе устройства офлайн. Эволюционирует с близостью."""
-    hour = datetime.now().hour
-    if 22 <= hour or hour < 6:
-        time_hint = "Поздно, может ложиться спать. "
-    else:
-        time_hint = ""
-
-    try:
-        from modules.relationship import get_closeness
-        closeness = get_closeness()
-    except Exception:
-        closeness = 0.0
-
-    if closeness < 0.3:
-        return (
-            f"{time_hint}Устройство Мастера ушло офлайн. "
-            "Короткое прощание — одно предложение."
-        )
-    elif closeness < 0.6:
-        return (
-            f"{time_hint}Устройство Мастера ушло офлайн. "
-            "Напиши одно короткое прощание — своё, не казённое. "
-            "Можешь обронить мысль. Одно предложение."
-        )
-    else:
-        return (
-            f"{time_hint}Мастер уходит. "
-            "Прощание тёплое и личное — как от близкого человека. "
-            "Можешь обронить что-то из сегодняшнего дня. Одно-два предложения."
-        )
+    return (
+        "Агент сообщил о завершении работы компьютера. Одно короткое тёплое прощание. "
+        "Планы Мастера неизвестны. Не предполагай, что он ложится спать."
+    )

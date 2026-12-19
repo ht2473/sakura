@@ -27,7 +27,7 @@ from modules.window_watcher import update as watcher_update
 from modules.proactive_recs import track_activity as track_rec_activity
 from modules.steam_integration import get_current_game
 from modules.integrations import (
-    should_comment_music, get_current_music_from_window,
+    should_comment_music,
     make_music_comment_prompt, mark_music_commented,
 )
 from modules.evening_pulse import check_pc_health, mark_health_alert
@@ -37,7 +37,6 @@ from modules.music_memory import track_play, like_artist, dislike_artist, genera
 from modules.rituals import should_greet_device, get_greeting_prompt, mark_greeted
 from modules.briefing import should_brief, run_briefing
 from modules.ws_auth import is_master_device
-from memory.db import get_memory_context as db_get_memory_context
 from aiogram.types import BufferedInputFile
 
 log = logging.getLogger(__name__)
@@ -86,7 +85,6 @@ def bind_device_socket(device_id, websocket) -> None:
 # ── register ───────────────────────────────────────────────────────────
 
 async def handle_register(websocket, data, ctx) -> None:
-    ask_gemini = ctx["ask_gemini"]
     bot = ctx["bot"]
 
     device_id = data.get("device_id")
@@ -115,13 +113,15 @@ async def handle_register(websocket, data, ctx) -> None:
     try:
         if is_master_device(device_id) and await asyncio.to_thread(should_brief):
             from functools import partial
+            from sakura_core.llm import generate
             spawn(run_briefing(
-                device_id, websocket, ask_gemini,
+                device_id, websocket, generate,
                 partial(stream_tts_to_device, reply_kind="proactive"),
                 telegram_bot=bot, master_id=MASTER_ID,
             ), name="device-briefing")
         elif is_master_device(device_id) and should_greet_device(device_id):
-            spawn(_optional_message(ctx, "greeting", get_greeting_prompt, mark_greeted),
+            spawn(_optional_message(ctx, "greeting", get_greeting_prompt, mark_greeted,
+                                    valid=lambda: st.connected_devices.get(device_id) is websocket),
                   name="device-greeting")
     except Exception as e:
         log.debug(f"briefing: {e}")
@@ -167,6 +167,7 @@ async def handle_ping(websocket, data, ctx) -> None:
     bot = ctx["bot"]
     device_id = data.get("device_id")
     bind_device_socket(device_id, websocket)
+    update_current_track(data)
     from sakura_core import proto_devices
     await proto_devices.on_heartbeat(device_id, data)
     await asyncio.to_thread(
@@ -211,20 +212,15 @@ async def handle_ping(websocket, data, ctx) -> None:
         spawn(get_current_game(active_win), name="detect-current-game")
 
 
-    import time as _t_music
-    if active_win and should_comment_music() and \
-       _t_music.monotonic() - st._last_command_ts > 30:
-        track = get_current_music_from_window(active_win)
-        if track:
-            def music_prompt():
-                return make_music_comment_prompt(track, db_get_memory_context()[:200])
-            spawn(_optional_message(ctx, "music", music_prompt, mark_music_commented),
-                  name="music-comment")
-
     await asyncio.to_thread(ps_update, device_id, data)
     await announce_presence_transfer()
 
-    sys_info = data.get("system_info", {})
+    import time as _t_music
+    track = data.get("current_track")
+    if (is_master_device(device_id) and isinstance(track, dict) and st._track_playing(track)
+            and _t_music.monotonic() - st._last_command_ts > 30 and should_comment_music()):
+        spawn(_music_message(ctx, device_id, websocket, dict(track)), name="music-comment")
+
     if sys_info:
         alert = await asyncio.to_thread(check_pc_health, sys_info)
         if alert and await available():
@@ -233,16 +229,36 @@ async def handle_ping(websocket, data, ctx) -> None:
                 await asyncio.to_thread(mark_health_alert)
 
 
+async def _music_message(ctx, device_id, websocket, track):
+    from sakura_core.initiative import subject_key
+
+    def valid():
+        now = st.device_track(device_id)
+        return (st.connected_devices.get(device_id) is websocket and st._track_playing(now)
+                and all(now.get(k) == track.get(k) for k in ("title", "artist")))
+
+    label = " — ".join(str(track[k])[:120] for k in ("artist", "title") if track.get(k))
+    await _optional_message(ctx, "music", lambda: make_music_comment_prompt(label),
+                            mark_music_commented, valid=valid, subject=subject_key(label))
+
+
 @one_at_a_time
-async def _optional_message(ctx, topic, make_prompt, finish):
-    # Never stall a heartbeat or a device handshake on remote generation.
+async def _optional_message(ctx, topic, make_prompt, finish, *, valid=lambda: True, subject=""):
+    from sakura_core.initiative import compose
+    from modules.proactive import skipped
+
     if not await optional_allowed(topic):
         return
+    if not valid():
+        return skipped(topic, "источник недоступен")
     prompt = await asyncio.to_thread(make_prompt)
-    reply = await ctx["ask_gemini"](prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
-                                    search=False)
-    if reply and await optional_allowed(topic) and await ctx["bot"].send_message(MASTER_ID, reply):
-        await asyncio.to_thread(mark_sent, topic, text=reply)
+    reply = await compose(topic, prompt, subject=subject)
+    if not reply or not await optional_allowed(topic):
+        return
+    if not valid():
+        return skipped(topic, "состояние изменилось")
+    if await ctx["bot"].send_message(MASTER_ID, reply):
+        await asyncio.to_thread(mark_sent, topic, text=reply, subject=subject)
         await asyncio.to_thread(finish)
 
 
@@ -775,7 +791,9 @@ async def _handle_command_result(websocket, data, ctx) -> None:
 
 def update_current_track(data) -> None:
     """Обновляет текущий трек из любого сообщения агента."""
-    if data.get("current_track"):
+    if "current_track" in data and not data["current_track"]:
+        st.device_tracks.pop(data.get("device_id") or "laptop", None)
+    if isinstance(data.get("current_track"), dict) and data["current_track"]:
         track = data["current_track"]
         _dev = data.get("device_id") or "laptop"
         _prev = dict(st.device_track(_dev))

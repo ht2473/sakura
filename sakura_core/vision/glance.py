@@ -215,12 +215,18 @@ class Glance:
         if ws is None:
             return False
         from modules.tts_server import stream_tts_to_device
-        await stream_tts_to_device(line, ws, device, literal=True, reply_kind="proactive")
-        try:
-            from modules.proactive import add_recent_message
-            add_recent_message(line, topic="glance", source="glance")
-        except Exception as e:
-            log.debug(f"[glance] recent: {type(e).__name__}: {e}")
+        from modules.proactive import mark_sent
+        from sakura_core.initiative import accept
+        from sakura_core.proactive import optional_allowed
+
+        if not await optional_allowed("glance") or not await asyncio.to_thread(accept, "glance", line):
+            return False
+        if st.connected_devices.get(device) is not ws:
+            return False
+        sent = await stream_tts_to_device(line, ws, device, literal=True, reply_kind="proactive")
+        if sent is not True:
+            return False
+        await asyncio.to_thread(mark_sent, "glance", text=line)
         return True
 
 
@@ -236,12 +242,14 @@ def instance() -> Glance:
 
 async def loop() -> None:
     """Фоновая задача (main.py, background)."""
+    from sakura_core.proactive import optional_allowed, one_at_a_time
     g = instance()
+    tick = one_at_a_time(g.tick)
     await asyncio.sleep(60)
     while True:
         try:
-            outcome = await g.tick()
-            if outcome not in ("not_due", "disabled") and not outcome.startswith("blocked:"):
+            outcome = await tick() if g.enabled() and await optional_allowed("glance") else None
+            if outcome and outcome not in ("not_due", "disabled") and not outcome.startswith("blocked:"):
                 log.info(f"[glance] итог: {outcome}")
         except Exception as e:
             log.error(f"[glance] такт: {type(e).__name__}: {e}")

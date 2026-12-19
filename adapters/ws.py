@@ -157,13 +157,13 @@ async def _presence_input(device_id: str) -> None:
 
 
 async def ws_handler(websocket):
-    from adapters.telegram import bot, send_to_master, send_safe
+    from adapters.telegram import bot, send_safe
     from modules.ws_auth import check_token, is_master_device, reject
     from modules.ws_auth import WS_AUTH_TIMEOUT_SECONDS
     from modules.device_manager import set_device_offline
     from modules.presence_sync import set_offline as ps_offline
     from modules import presence_sync
-    from modules.rituals import should_farewell, get_farewell_prompt
+    from modules.rituals import should_farewell, get_farewell_prompt, mark_farewell
     from modules.app_mapping import find_vip_by_name
     from sakura_core.memory_tasks import clean_slate
     from sakura_core.apps import analyze_apps
@@ -174,6 +174,7 @@ async def ws_handler(websocket):
     from securechannel.frames import is_secure_frame
 
     device_id = None
+    shutdown = False
     log.info(f"[ws] connection open {_peer(websocket)}")
     try:
         try:
@@ -348,7 +349,10 @@ async def ws_handler(websocket):
                 if msg_type in ("register", "ping", "voice_command"):
                     device_id = data.get("device_id")
 
-                update_current_track(data)
+                if msg_type in ("register", "ping", "bye"):
+                    shutdown = msg_type == "bye" and data.get("reason") == "shutdown" and dev_from_msg == device_id
+                if msg_type != "ping":
+                    update_current_track(data)
 
             except Exception as e:
                 log.error(f"[ws_handler] {e}")
@@ -367,6 +371,7 @@ async def ws_handler(websocket):
                      f"(активен другой)")
         elif device_id:
             connected_devices.pop(device_id, None)
+            st.device_tracks.pop(device_id, None)
             from sakura_core import proto_devices, proto_v2
             proto_v2.forget(device_id)
             from sakura_core.vision import capture as _vision_capture
@@ -382,14 +387,16 @@ async def ws_handler(websocket):
                 except Exception:
                     pass
 
-            if is_master_device(device_id) and should_farewell():
-                from config import VOICE_MODEL_CHAIN
-                farewell = await ask_gemini(
-                    get_farewell_prompt(), save_history=False,
-                    chain=VOICE_MODEL_CHAIN, search=False,
-                )
-                if farewell:
-                    await send_to_master(farewell)
+            if (shutdown and is_master_device(device_id) and presence_sync.is_pc(device_id)
+                    and await asyncio.to_thread(should_farewell)):
+                from sakura_core.ws_protocol import _optional_message
+
+                def still_away():
+                    return not any(is_master_device(d) and presence_sync.is_pc(d)
+                                   for d in connected_devices)
+
+                await _optional_message({"bot": bot}, "farewell", get_farewell_prompt,
+                                        mark_farewell, valid=still_away)
 
 
 import modules.state as st

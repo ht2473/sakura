@@ -121,3 +121,34 @@ def test_only_socket_closed_marks_device_offline(offline, caplog):
     assert "замена сокета" not in caplog.text
     assert f"device_id={DEVICE} code=1000" in caplog.text
     assert f"Устройство отключено: {DEVICE}" in caplog.text
+
+@pytest.mark.parametrize("shutdown,second_pc,expected", [(False, False, 0), (True, True, 0), (True, False, 1)])
+def test_farewell_requires_explicit_last_pc_shutdown(offline, monkeypatch, shutdown, second_pc, expected):
+    from unittest.mock import AsyncMock
+    from modules import ws_auth
+    from sakura_core import initiative
+    from adapters import telegram
+
+    monkeypatch.setattr(ws_auth, "is_master_device", lambda _: True)
+    monkeypatch.setattr(presence_sync, "is_pc", lambda _: True)
+    monkeypatch.setattr(rituals, "should_farewell", lambda: True)
+    monkeypatch.setattr(rituals, "mark_farewell", lambda: None)
+    monkeypatch.setattr(proto, "handle_bye", AsyncMock())
+    monkeypatch.setattr(proto, "optional_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(proto, "mark_sent", lambda *a, **k: None)
+    monkeypatch.setattr(telegram, "bot", AsyncMock())
+    draft = AsyncMock(return_value="До встречи!")
+    monkeypatch.setattr(initiative, "compose", draft)
+    if second_pc:
+        st.connected_devices["laptop"] = object()
+
+    async def scenario(uri):
+        client = await _register(uri)
+        await _until(lambda: DEVICE in st.connected_devices)
+        if shutdown:
+            await client.send(json.dumps({"type": "bye", "device_id": DEVICE, "token": _WS_SECRET, "reason": "shutdown"}))
+        await client.close()
+
+    asyncio.run(_with_server(scenario))
+    assert draft.await_count == expected
+    assert telegram.bot.send_message.await_count == expected

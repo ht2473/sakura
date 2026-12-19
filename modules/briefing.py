@@ -10,7 +10,7 @@ modules/briefing.py — Утренний брифинг (бэклог №17).
 
   # В ws_handler, блок "register", после ритуального приветствия:
   if is_master_device(device_id) and await asyncio.to_thread(should_brief):
-      asyncio.create_task(run_briefing(device_id, ws, ask_gemini_fn))
+      asyncio.create_task(run_briefing(device_id, ws, generate_fn))
 
 Формат брифинга: одно связное голосовое сообщение, 4-6 предложений.
 Не список — нарратив от лица Сакуры.
@@ -23,8 +23,6 @@ import logging
 import os
 import tempfile
 from datetime import datetime, date
-from sakura_core.tasks import spawn
-from config import BACKGROUND_MODEL_CHAIN
 
 log = logging.getLogger("sakura.briefing")
 
@@ -116,7 +114,8 @@ def _get_self_snippet() -> str:
         from memory.db import _conn
         conn = _conn()
         rows = conn.execute(
-            "SELECT text FROM self_memory ORDER BY RANDOM() LIMIT 1"
+            "SELECT text FROM self_memory WHERE created_at BETWEEN datetime('now','-24 hours') "
+            "AND datetime('now') AND tag IN ('insight', 'observation') ORDER BY id DESC LIMIT 1"
         ).fetchall()
         return rows[0]["text"] if rows else ""
     except Exception:
@@ -212,12 +211,15 @@ async def build_briefing_facts() -> str:
     if anniversaries:
         parts.append(anniversaries)
     if self_mem:
-        parts.append(f"Из вчерашних мыслей: {self_mem}")
+        parts.append(f"Недавняя личная мысль Сакуры (субъективно): {self_mem[:240]}")
     return "\n".join(parts)
 
 
 async def build_briefing_prompt() -> str:
-    content = await build_briefing_facts()
+    return _briefing_prompt(await build_briefing_facts())
+
+
+def _briefing_prompt(content):
 
     return (
         f"Данные для брифинга:\n{content}\n\n"
@@ -234,7 +236,7 @@ async def build_briefing_prompt() -> str:
 async def run_briefing(
     device_id: str,
     websocket,
-    ask_gemini_fn,
+    generate_fn,
     stream_tts_fn,
     telegram_bot=None,
     master_id=None,
@@ -244,14 +246,17 @@ async def run_briefing(
         from modules.proactive import mark_sent
         if not await optional_allowed("briefing"):
             return
-        prompt = await build_briefing_prompt()
-        reply  = await ask_gemini_fn(
-            prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN, search=False,
-        )
-        if not reply or not await optional_allowed("briefing"):
+        from sakura_core.initiative import compose
+        from modules import state
+        if state.connected_devices.get(device_id) is not websocket:
             return
-
-        log.info(f"[briefing] Брифинг для {device_id}: {reply[:80]}…")
+        facts = await build_briefing_facts()
+        if not any(line and not line.startswith("Недавняя личная мысль") for line in facts.splitlines()[1:]):
+            return
+        reply = await compose("briefing", _briefing_prompt(facts), generate=generate_fn)
+        if (not reply or not await optional_allowed("briefing")
+                or state.connected_devices.get(device_id) is not websocket):
+            return
 
         await websocket.send(json.dumps({
             "type":      "reply",
