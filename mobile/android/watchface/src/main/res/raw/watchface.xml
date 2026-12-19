@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WatchFace width="450" height="450" clipShape="CIRCLE">
+    <Metadata key="CLOCK_TYPE" value="DIGITAL" />
+    <Metadata key="PREVIEW_TIME" value="10:08:32" />
+    <Scene backgroundColor="#FF000000">
+        <!-- Animated Neural Core Orb (tap launches Sakura Voice Assistant) -->
+        <PartAnimatedImage x="0" y="0" width="450" height="450" name="sakura_neural_core">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <AnimationController play="ON_VISIBLE" />
+            <AnimatedImage resource="sakura_orb_animated" format="WEBP" />
+            <Thumbnail resource="sakura_orb_thumb" />
+            <Launch target="ru.sakura.mobile" />
+        </PartAnimatedImage>
+
+        <!-- Dim Ambient / AoD Contour -->
+        <PartImage x="0" y="0" width="450" height="450" alpha="0">
+            <Variant mode="AMBIENT" target="alpha" value="160" />
+            <Image resource="sakura_orb_aod" />
+        </PartImage>
+
+        <!-- Top Digital Clock via PartText + Orbitron (below One UI charging icon) -->
+        <PartText x="95" y="50" width="260" height="58">
+            <Text align="CENTER">
+                <Font family="orbitron_medium" size="44" color="#FFFAEFF5">
+                    <Template>%s:%s
+                        <Parameter expression="[HOUR_0_23_Z]" />
+                        <Parameter expression="[MINUTE_Z]" />
+                    </Template>
+                </Font>
+            </Text>
+        </PartText>
+
+        <!-- Date (strictly numeric for Orbitron compatibility) -->
+        <PartText x="135" y="106" width="180" height="22">
+            <Variant mode="AMBIENT" target="alpha" value="120" />
+            <Text align="CENTER">
+                <Font family="orbitron_regular" size="12" color="#CCFF9ECF">
+                    <Template>%s.%s
+                        <Parameter expression="[DAY_Z]" />
+                        <Parameter expression="[MONTH_Z]" />
+                    </Template>
+                </Font>
+            </Text>
+        </PartText>
+
+        <!-- Left Stats (x >= 48, avoiding One UI notification dot at y=215..235) -->
+        <Group x="48" y="146" width="108" height="142" name="left_stats">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <PartImage x="0" y="4" width="14" height="14">
+                <Image resource="ic_stat_bat" />
+            </PartImage>
+            <PartText x="18" y="0" width="88" height="22">
+                <Text align="START">
+                    <Font family="orbitron_regular" size="12" color="#E6FF9ECF">
+                        <Template>BAT %d%%
+                            <Parameter expression="[BATTERY_PERCENT]" />
+                        </Template>
+                    </Font>
+                </Text>
+            </PartText>
+
+            <PartImage x="0" y="36" width="14" height="14">
+                <Image resource="ic_stat_hr" />
+            </PartImage>
+            <PartText x="18" y="32" width="88" height="22">
+                <Text align="START">
+                    <Font family="orbitron_regular" size="12" color="#E6FAEFF5">
+                        <Template>HR %d
+                            <Parameter expression="[HEART_RATE]" />
+                        </Template>
+                    </Font>
+                </Text>
+            </PartText>
+
+            <PartImage x="0" y="120" width="14" height="14">
+                <Image resource="ic_stat_step" />
+            </PartImage>
+            <PartText x="18" y="116" width="90" height="22">
+                <Text align="START">
+                    <Font family="orbitron_regular" size="12" color="#E672EFFF">
+                        <Template>ST %d
+                            <Parameter expression="[STEP_COUNT]" />
+                        </Template>
+                    </Font>
+                </Text>
+            </PartText>
+        </Group>
+
+        <!-- Right Stats: Clan Telemetry ComplicationSlots (PC, A34, VPS) -->
+        <PartImage x="388" y="150" width="14" height="14">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <Image resource="ic_stat_pc" />
+        </PartImage>
+        <ComplicationSlot x="292" y="146" width="92" height="26" slotId="0"
+            displayName="PC status" supportedTypes="SHORT_TEXT EMPTY">
+            <BoundingBox x="0" y="0" width="92" height="26" />
+            <DefaultProviderPolicy
+                primaryProvider="ru.sakura.mobile/ru.sakura.mobile.wear.SakuraComplicationDataSourceService"
+                primaryProviderType="SHORT_TEXT"
+                defaultSystemProvider="EMPTY"
+                defaultSystemProviderType="EMPTY" />
+            <Complication type="SHORT_TEXT">
+                <PartText x="0" y="0" width="92" height="26">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Text align="END" ellipsis="TRUE">
+                        <Font family="orbitron_regular" size="12" color="#E672EFFF">
+                            <Template>%s
+                                <Parameter expression="[COMPLICATION.TEXT]" />
+                            </Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+            <Complication type="EMPTY">
+                <PartText x="0" y="0" width="92" height="26">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Text align="END">
+                        <Font family="orbitron_regular" size="12" color="#E672EFFF">
+                            <Template>PC --</Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+
+        <PartImage x="388" y="198" width="14" height="14">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <Image resource="ic_stat_a34" />
+        </PartImage>
+        <ComplicationSlot x="292" y="194" width="92" height="26" slotId="1"
+            displayName="A34 status" supportedTypes="SHORT_TEXT EMPTY">
+            <BoundingBox x="0" y="0" width="92" height="26" />
+            <DefaultProviderPolicy
+                primaryProvider="ru.sakura.mobile/ru.sakura.mobile.wear.SakuraComplicationDataSourceService"
+                primaryProviderType="SHORT_TEXT"
+                defaultSystemProvider="EMPTY"
+                defaultSystemProviderType="EMPTY" />
+            <Complication type="SHORT_TEXT">
+                <PartText x="0" y="0" width="92" height="26">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Text align="END" ellipsis="TRUE">
+                        <Font family="orbitron_regular" size="12" color="#E680FFC4">
+                            <Template>%s
+                                <Parameter expression="[COMPLICATION.TEXT]" />
+                            </Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+            <Complication type="EMPTY">
+                <PartText x="0" y="0" width="92" height="26">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Text align="END">
+                        <Font family="orbitron_regular" size="12" color="#E680FFC4">
+                            <Template>A34 --</Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+
+        <PartImage x="388" y="246" width="14" height="14">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <Image resource="ic_stat_vps" />
+        </PartImage>
+        <ComplicationSlot x="292" y="242" width="92" height="26" slotId="2"
+            displayName="VPS status" supportedTypes="SHORT_TEXT EMPTY">
+            <BoundingBox x="0" y="0" width="92" height="26" />
+            <DefaultProviderPolicy
+                primaryProvider="ru.sakura.mobile/ru.sakura.mobile.wear.SakuraComplicationDataSourceService"
+                primaryProviderType="SHORT_TEXT"
+                defaultSystemProvider="EMPTY"
+                defaultSystemProviderType="EMPTY" />
+            <Complication type="SHORT_TEXT">
+                <PartText x="0" y="0" width="92" height="26">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Text align="END" ellipsis="TRUE">
+                        <Font family="orbitron_regular" size="12" color="#E6FF9ECF">
+                            <Template>%s
+                                <Parameter expression="[COMPLICATION.TEXT]" />
+                            </Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+            <Complication type="EMPTY">
+                <PartText x="0" y="0" width="92" height="26">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Text align="END">
+                        <Font family="orbitron_regular" size="12" color="#E6FF9ECF">
+                            <Template>VPS --</Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+
+        <!-- Bottom Status ComplicationSlot -->
+        <ComplicationSlot x="95" y="376" width="260" height="28" slotId="3"
+            displayName="Sakura status" supportedTypes="SHORT_TEXT EMPTY">
+            <BoundingBox x="0" y="0" width="260" height="28" />
+            <DefaultProviderPolicy
+                primaryProvider="ru.sakura.mobile/ru.sakura.mobile.wear.SakuraComplicationDataSourceService"
+                primaryProviderType="SHORT_TEXT"
+                defaultSystemProvider="EMPTY"
+                defaultSystemProviderType="EMPTY" />
+            <Complication type="SHORT_TEXT">
+                <PartText x="0" y="0" width="260" height="28">
+                    <Variant mode="AMBIENT" target="alpha" value="100" />
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="orbitron_regular" size="12" color="#E672EFFF">
+                            <Template>%s
+                                <Parameter expression="[COMPLICATION.TEXT]" />
+                            </Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+            <Complication type="EMPTY">
+                <PartText x="0" y="0" width="260" height="28">
+                    <Variant mode="AMBIENT" target="alpha" value="100" />
+                    <Text align="CENTER">
+                        <Font family="orbitron_regular" size="12" color="#E6FF9ECF">
+                            <Template>SAKURA - STANDBY</Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+    </Scene>
+</WatchFace>
