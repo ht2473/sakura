@@ -119,6 +119,7 @@ agent/logs/
 *.jpeg
 !agent/extension/icon*.png
 !desktop/extension/icon*.png
+!mobile/android/watchface/src/main/res/**/*.png
 memory/rituals.json
 
 # A/B-стенд STT: голос пользователя и отдельный тестовый venv
@@ -163,3 +164,5 @@ memory/backup/
 backups/
 scripts/bench_models_results.jsonl
 *.env.bak*
+.gradle/
+.edge_profile/
