@@ -167,6 +167,9 @@ def test_command_episodes_flag(monkeypatch, flag, expected):
                                            "", AsyncMock()))
     ws.send.assert_awaited_once()
     assert len(calls) == expected
+    if flag:
+        assert "без подтверждения" in calls[0]["text"]
+        assert "заблокируй" not in calls[0]["text"]
 
 
 def test_command_episodes_default_off():

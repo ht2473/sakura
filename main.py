@@ -332,7 +332,7 @@ async def main(*, lifecycle=None, stop_event=None):
     from config import MASTER_ID, MASTER_LAT, MASTER_LON
     from memory.memory import (
         get_history, clear_history,
-        load_session_summary, save_session_summary,
+        load_morning_summary, save_session_summary,
     )
     from memory.db import ensure_ready, add_to_category as db_add_to_category
     from modules.vps_monitor import start_monitor
@@ -425,8 +425,8 @@ async def main(*, lifecycle=None, stop_event=None):
                 bot=bot, master_id=MASTER_ID, ask_gemini_fn=ask_gemini,
                 add_to_category_fn=lambda cat, item: guarded_add(db_add_to_category, cat, item),
                 clear_history_fn=clear_history,
-                save_session_summary_fn=save_session_summary,
-                load_session_summary_fn=load_session_summary,
+                save_session_summary_fn=lambda text: save_session_summary(text, reflection=True),
+                load_session_summary_fn=load_morning_summary,
                 get_history_fn=get_history, on_night_done=reset_reflection_flag,
             )),
         ],

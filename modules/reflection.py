@@ -121,8 +121,18 @@ async def run_night_reflection(ask_gemini_fn, add_to_category_fn,
     часть записей — о ней самой, а не о Мастере.
     """
 
-    history = await asyncio.to_thread(get_history_fn)
-    if len(history) < 4:
+    # Keep the conversational window intact. Undated legacy turns are useful
+    # for dialogue, but cannot establish what happened in this interval.
+    until = datetime.now().timestamp()
+    state = await asyncio.to_thread(load_reflection_state)
+    cursor = state.get("reflected_until", 0)
+    since = until - 86400
+    if isinstance(cursor, (int, float)) and since < cursor <= until:
+        since = cursor
+    history = [m for m in await asyncio.to_thread(get_history_fn)
+               if isinstance(m.get("at"), (float, int)) and since < m["at"] <= until
+               and m.get("parts") and m.get("role") in ("model", "user")][-60:]
+    if len(history) < 4 or not any(m["role"] == "user" for m in history):
         log.info("[Рефлексия] История мала, оставляю скользящее окно без анализа.")
         state = await asyncio.to_thread(load_reflection_state)
         state["last_reflection"] = datetime.now().strftime("%Y-%m-%d")
@@ -131,13 +141,18 @@ async def run_night_reflection(ask_gemini_fn, add_to_category_fn,
 
     try:
         hist_text = "\n".join([
+            f"{datetime.fromtimestamp(m['at']):%d.%m %H:%M} "
             f"{'Мастер' if m['role'] == 'user' else 'Сакура'}: {m['parts'][0]}"
-            for m in history[-60:]
+            for m in history
         ])
 
         # Расширенный промпт: теперь просим и самонаблюдения
         prompt = (
-            f"Диалог за сегодня:\n{hist_text}\n\n"
+            f"Новые реплики за последние сутки:\n{hist_text}\n\n"
+            "Вопрос, шутка, план и слова самой Сакуры не подтверждают события. "
+            "Для фактов о Мастере опирайся на его прямые утверждения. "
+            "Сохраняй значимые изменения, пропускай разовые бытовые вопросы. "
+            "Пустые списки и пустое резюме допустимы.\n"
             "Ты — Сакура. Проанализируй день от первого лица и извлеки:\n"
             "1. Важные факты о Мастере которые стоит помнить\n"
             "2. Его интересы и предпочтения упомянутые сегодня\n"
@@ -230,6 +245,7 @@ async def run_night_reflection(ask_gemini_fn, add_to_category_fn,
             pass
 
         state = await asyncio.to_thread(load_reflection_state)
+        state["reflected_until"] = until
         state["last_reflection"] = datetime.now().strftime("%Y-%m-%d")
         await asyncio.to_thread(save_reflection_state, state)
 
@@ -453,33 +469,20 @@ async def run_morning_summary(bot, master_id: int, load_session_summary_fn):
         return
 
     try:
-        # Добавляем самопамять в контекст утра
-        self_ctx = ""
-        try:
-            from memory.db import get_self_context
-            self_ctx = await asyncio.to_thread(get_self_context)
-        except Exception:
-            pass
-
+        from sakura_core.initiative import compose, subject_key
         prompt = (
-            f"Резюме вчерашнего дня:\n{summary}\n"
-            + (f"\n{self_ctx}\n" if self_ctx else "")
-            + "\nНапиши одно короткое утреннее сообщение Мастеру — "
-            "как Сакура, которая помнит вчера. "
-            "Не больше двух предложений. Живо, не формально. "
-            "Не начинай с 'Доброе утро'. Не упоминай работу. "
-            "Иногда можешь обронить что-то из своих ночных мыслей — "
-            "не объясняя откуда это, просто как мысль с утра."
+            f"Недавний разговор, краткий пересказ (могут быть неточности):\n{summary[:800]}\n"
+            "Утро. Если осталась важная открытая тема, задай один тёплый вопрос. "
+            "Не пересказывай прошлые действия и не додумывай результат. "
+            "Если есть только бытовая деталь или законченная задача, верни SKIP."
         )
-
-        reply = await _llm_generate(prompt, model=MAIN_MODEL, safety=False,
-                        thinking=False, chain=BACKGROUND_MODEL_CHAIN)
-
+        subject = subject_key(summary)
+        reply = await compose("morning", prompt, generate=_llm_generate, subject=subject)
         if not reply or not await optional_allowed("morning"):
             return
         if not await bot.send_message(master_id, reply):
             return
-        await asyncio.to_thread(mark_sent, "morning", text=reply)
+        await asyncio.to_thread(mark_sent, "morning", text=reply, subject=subject)
         log.info("[Рефлексия] Утреннее резюме отправлено.")
 
         state = await asyncio.to_thread(load_reflection_state)

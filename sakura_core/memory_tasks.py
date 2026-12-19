@@ -522,7 +522,10 @@ async def daily_analysis():
             continue
         if not get_active_key():
             continue
-        history = await asyncio.to_thread(get_history)
+        now = datetime.now().timestamp()
+        history = [row for row in await asyncio.to_thread(get_history)
+                   if row.get("role") == "user" and isinstance(row.get("at"), (float, int))
+                   and now - 86400 < row["at"] <= now and row.get("parts")]
         if len(history) < 4:
             continue
         try:

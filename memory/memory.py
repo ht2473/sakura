@@ -58,7 +58,9 @@ _PRIORITY = ["notes", "facts", "patterns", "preferences", "interests", "events",
 
 def _atomic_write(path: str, data):
     from modules.jsonio import save_json
-    save_json(path, data)
+    # Turn timestamps add a field to every row. Keep the hot file compact
+    # without changing its schema, fsync or atomic replacement.
+    save_json(path, data, indent=None if path == HISTORY_FILE else 2)
 
 
 # ─────────────────────────────────────────────
@@ -281,7 +283,7 @@ def add_to_history(role: str, text: str):
         pass
     with _history_lock:
         history = load_history()
-        history.append({"role": role, "parts": [text]})
+        history.append({"role": role, "parts": [text], "at": datetime.now().timestamp()})
         if len(history) > MAX_HISTORY:
             history = history[-MAX_HISTORY:]
         save_history(history)
@@ -321,8 +323,24 @@ def load_session_summary() -> str:
         return json.load(f).get("summary", "")
 
 
-def save_session_summary(summary: str):
-    _atomic_write(SESSION_FILE, {"summary": summary, "updated": str(datetime.now())})
+def save_session_summary(summary: str, *, reflection=False):
+    _atomic_write(SESSION_FILE, {"summary": summary, "updated": str(datetime.now()),
+                                 "reflection": reflection})
+
+
+def load_morning_summary() -> str:
+    """Only tonight's reflection can initiate a morning message."""
+    try:
+        with open(SESSION_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        updated = datetime.fromisoformat(data["updated"])
+        now = datetime.now()
+        if (data.get("reflection") is True and updated.date() == now.date()
+                and updated <= now and isinstance(data.get("summary"), str)):
+            return data["summary"].strip()
+    except (OSError, KeyError, ValueError, TypeError):
+        pass
+    return ""
 
 
 def clear_session_summary():

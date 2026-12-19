@@ -229,7 +229,7 @@ async def execute_critical_action(critical_action: str, ws_dev, device_id,
         from modules.episodes import add_episode
         _dep = _disp_ep()
         add_episode(
-            text=f"Выполнила команду: {text[:80]} → {critical_action}",
+            text=f"Команда отправлена без подтверждения: {critical_action.split(':', 1)[0]}",
             emotion=_dep["stance"],
             valence=_dep["valence"],
             arousal=_dep["arousal"],

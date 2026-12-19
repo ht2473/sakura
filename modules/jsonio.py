@@ -5,7 +5,7 @@ import os
 import tempfile
 
 
-def save_json(path: str, data, *, indent: int = 2) -> None:
+def save_json(path: str, data, *, indent: int | None = 2) -> None:
     """Пишет во временный файл и подменяет цель через os.replace (атомарно)."""
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
