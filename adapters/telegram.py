@@ -410,9 +410,18 @@ async def handle_message(message: Message):
         return
 
     # ── Мастер ────────────────────────────────────────────────────
-    text       = message.text
+    await _process_master_text(message, message.text, is_voice=False)
+
+
+async def _process_master_text(message: Message, text: str, *, is_voice: bool = False) -> None:
+    """Единый конвейер обработки текста и расшифрованного голоса Мастера в Telegram."""
+    from modules.audio_control import handle_audio_command  # noqa: F401
+    from sakura_core.executor import execute_critical_action
+    from adapters.group_chat import handle_reply_to_notification, handle_device_command
+
+    text = text or ""
     text_lower = text.lower()
-    _text_raw  = text
+    _text_raw = text
     # Ввод значения для /база, /фигура после нажатия кнопки — до детектора
     # режима и журнала: значение не включает режим и не пишется в лог.
     from adapters.persona_commands import pending_input_impl as _pdoc_input
@@ -440,7 +449,7 @@ async def handle_message(message: Message):
         return
     if _now_im_tg:
         _im_track_msg(message.chat.id, getattr(message, "message_id", None))
-    log.info(f"[вход] {_im_redact(text[:300], 'tg_private')}")
+    log.info(f"[{'голос' if is_voice else 'вход'}] {_im_redact(text[:300], 'tg_private')}")
     _tg_forwarded = any(getattr(message, attr, None) for attr in (
         "forward_date", "forward_from", "forward_from_chat", "forward_origin"))
     if not _tg_forwarded and not _now_im_tg and not _was_im_tg:
@@ -546,7 +555,7 @@ async def handle_message(message: Message):
 
     if not _now_im_tg and message.chat.id == MASTER_ID and message.chat.type == "private":
         from sakura_core.work_requests import parse
-        job = parse(text)
+        job = parse(text, strict=True)
         if job:
             from sakura_core.workflow import handle
             await message.answer(await handle(job, "telegram", bot), parse_mode=None)
@@ -580,7 +589,7 @@ async def handle_message(message: Message):
                 # о сделанном модель узнаёт из sakura_core/action_note.
                 from config import CHAT_HISTORY_LIMIT
                 _hybrid = await ask_gemini(chat_text, history_limit=CHAT_HISTORY_LIMIT,
-                                           channel="tg_private",
+                                           channel="tg_private", chat_id=message.chat.id,
                                            **({"situation": dialog_turn.situation} if dialog_turn.situation else {}))
                 if _im_is_active("tg_private"):
                     await _send_im_reply(message.chat.id, _hybrid)
@@ -606,9 +615,11 @@ async def handle_message(message: Message):
     ):
         return
 
+    from sakura_core.work_requests import wants_llm_orchestration as _wants_orch
     asked   = parse_device_from_text(text)
     dev_id  = asked or next(iter(get_online_devices()), None) or "laptop"
-    if not dialog_turn.advisory and not _skip_v3_for_im and await handle_device_command(
+    if (not dialog_turn.advisory and not _skip_v3_for_im and not _wants_orch(text)
+            and await handle_device_command(
         message, text, dev_id, connected_devices,
         stream_tts_to_device=stream_tts_to_device,
         get_current_emotion=get_current_emotion,
@@ -616,13 +627,14 @@ async def handle_message(message: Message):
         get_online_devices=get_online_devices,
         resolve_app=resolve_app,
         device_parse=device_parse,
-    ):
+    )):
         return
 
     _t0 = __import__("time").monotonic()
-    from config import CHAT_HISTORY_LIMIT
+    from config import CHAT_HISTORY_LIMIT, VOICE_HISTORY_LIMIT
+    _hist_lim = VOICE_HISTORY_LIMIT if is_voice else CHAT_HISTORY_LIMIT
     reply = await ask_gemini(
-        _text_raw + reply_ctx, history_limit=CHAT_HISTORY_LIMIT,
+        _text_raw + reply_ctx, history_limit=_hist_lim,
         channel="tg_private", chat_id=message.chat.id, is_forwarded=_tg_forwarded,
         **({"advisory": True} if dialog_turn.advisory else {}),
         **({"situation": dialog_turn.situation} if dialog_turn.situation else {}),

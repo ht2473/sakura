@@ -1911,7 +1911,7 @@ def _vision_followup(user_message: str) -> tuple[str | None, str]:
         return None, ""
 
 
-MAX_TOOL_STEPS = 4
+MAX_TOOL_STEPS = 8
 
 
 def is_third_party_context(text: str, *, is_forwarded: bool = False) -> bool:
@@ -2173,8 +2173,16 @@ async def _run_mind_tool(name: str, args: dict) -> str:
                 return f"Команда {action_id} требует явного подтверждения Мастера."
             if decl.param is not None and decl.param.required == "ask" and not param:
                 return f"Для {action_id} нужен параметр {decl.param.name}."
-            dev_id = await asyncio.to_thread(get_active_device) or next(iter(connected_devices), None) or "laptop"
-            ws = connected_devices.get(dev_id)
+            tctx = _TURN_CONTEXT.get()
+            dev_id = (
+                tctx.get("device_id")
+                or await asyncio.to_thread(get_active_device)
+                or next(iter(connected_devices), None)
+                or "laptop"
+            )
+            ws = tctx.get("ws_dev") if tctx.get("device_id") == dev_id else connected_devices.get(dev_id)
+            if ws is None:
+                ws = connected_devices.get(dev_id)
             def _reg_cmd(action_name, target_dev, payload=None):
                 import uuid
                 cid = str(uuid.uuid4())[:8]
@@ -2196,8 +2204,16 @@ async def _run_mind_tool(name: str, args: dict) -> str:
             from sakura_core.bridge import execute_decision, get_router, resolve_context
             from modules.device_manager import get_active_device
             from modules.state import connected_devices, device_track, prompt_track, _pending_commands
-            dev_id = await asyncio.to_thread(get_active_device) or next(iter(connected_devices), None) or "laptop"
-            ws = connected_devices.get(dev_id)
+            tctx = _TURN_CONTEXT.get()
+            dev_id = (
+                tctx.get("device_id")
+                or await asyncio.to_thread(get_active_device)
+                or next(iter(connected_devices), None)
+                or "laptop"
+            )
+            ws = tctx.get("ws_dev") if tctx.get("device_id") == dev_id else connected_devices.get(dev_id)
+            if ws is None:
+                ws = connected_devices.get(dev_id)
             ctx_str = resolve_context("", device_track(dev_id) or prompt_track() or None)
             router = get_router()
             decision = await router.route(phrase, ctx_str, source="tool")
@@ -2370,7 +2386,7 @@ def _call_generate_compat(gen_fn, contents, **kwargs) -> dict:
         sig = inspect.signature(gen_fn)
         has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
         if has_varkw:
-            if gen_fn is not _ORIG_GENERATE:
+            if gen_fn is not _ORIG_GENERATE and "_raw_out" not in sig.parameters:
                 kwargs.pop("_raw_out", None)
             return kwargs
         return {k: v for k, v in kwargs.items() if k in sig.parameters}
@@ -2383,6 +2399,7 @@ async def ask_gemini(
     user_message: str, save_history: bool = True, history_limit: int = 60,
     chain=None, *, extra_system: str = "", search: bool | None = None,
     channel: str | None = None, chat_id: int | str | None = None,
+    device_id: str | None = None, ws_dev=None,
     third_party: Optional[bool] = None,
     is_forwarded: bool = False, situation=None, advisory: bool = False,
 ) -> str:
@@ -2513,6 +2530,8 @@ async def ask_gemini(
     _turn_ctx_tok = _TURN_CONTEXT.set({
         "channel": channel,
         "chat_id": _resolve_turn_chat_id(channel, chat_id),
+        "device_id": device_id,
+        "ws_dev": ws_dev,
     })
     try:
         _t_prep = _t_mono() - _t0
@@ -2572,17 +2591,35 @@ async def ask_gemini(
             if model_content is None:
                 model_content = _t.Content(role="model", parts=[_t.Part(function_call=fc) for fc in fcs])
             loop_contents.append(model_content)
-            tool_parts = []
-            for fc in fcs:
-                fc_name = getattr(fc, "name", "") or ""
-                fc_args = dict(getattr(fc, "args", None) or {})
+            async def _exec_one_fc(fc_obj):
+                fc_name = getattr(fc_obj, "name", "") or ""
+                fc_args = dict(getattr(fc_obj, "args", None) or {})
                 if advisory and fc_name in ("execute_action", "run_action"):
-                    tool_res = "Обсуждается план. Выполнение действий не запрошено."
+                    return fc_name, "Обсуждается план. Выполнение действий не запрошено.", False
+                try:
+                    res = await _run_mind_tool(fc_name, fc_args)
+                    return fc_name, res, False
+                except Exception as tool_err:
+                    log.warning("[tool:%s] parallel error: %s: %s", fc_name, type(tool_err).__name__, tool_err)
+                    return fc_name, f"{type(tool_err).__name__}: {tool_err}", True
+
+            # Независимые вызовы одного шага исполняются параллельно и отказоустойчиво.
+            raw_results = await asyncio.gather(
+                *(_exec_one_fc(fc) for fc in fcs),
+                return_exceptions=True,
+            )
+            tool_parts = []
+            for fc, item in zip(fcs, raw_results):
+                if isinstance(item, Exception):
+                    fc_name = getattr(fc, "name", "") or ""
+                    log.warning("[tool:%s] gather exception: %s", fc_name, item)
+                    tool_parts.append(_t.Part.from_function_response(
+                        name=fc_name, response={"error": f"{type(item).__name__}: {item}"},
+                    ))
                 else:
-                    tool_res = await _run_mind_tool(fc_name, fc_args)
-                tool_parts.append(_t.Part.from_function_response(
-                    name=fc_name, response={"result": tool_res},
-                ))
+                    fc_name, tool_res, is_err = item
+                    payload = {"error": tool_res} if is_err else {"result": tool_res}
+                    tool_parts.append(_t.Part.from_function_response(name=fc_name, response=payload))
             loop_contents.append(_t.Content(role="user", parts=tool_parts))
 
         _t_llm = _t_mono() - _t0

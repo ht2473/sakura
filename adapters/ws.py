@@ -673,8 +673,9 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
         if _handled:
             return
 
-    from sakura_core.work_requests import parse
-    job = parse(text)
+    from sakura_core.work_requests import parse, wants_llm_orchestration
+    _needs_orch = wants_llm_orchestration(text)
+    job = parse(text, strict=True)
     if job is not None:
         from modules.intimacy_mode import is_active
         from modules.ws_auth import is_master_device
@@ -813,41 +814,42 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                 log.debug(f"[voice] предконнект: {type(_pc_err).__name__}: {_pc_err}")
 
         try:
-            from sakura_core.bridge import v3_fast_path
-            async def _v3_speak(phrase: str, listen=None):
-                if ws_dev:
-                    await stream_tts_to_device(
-                        phrase, ws_dev, device_id or "laptop", literal=True,
-                        listen=listen)
-            async def _arm_ack(decision, cmd_id):
-                acks.arm(cmd_id, ws=ws_dev, device_id=device_id or "laptop",
-                         action=decision.action, param=decision.param)
-            async def _v3_chat(chat_text: str):
-                # Гибрид «команда + разговор»: команды уже исполнены, prefetch
-                # снят вердиктом. Отвечаем заново — модель узнаёт о сделанном
-                # из sakura_core/action_note (блок системного промпта).
-                turn_timing.set_kind("conversation")
-                await ask_gemini_voice(
-                    user_message  = chat_text,
-                    **_voice_context(),
-                    websocket     = ws_dev,
-                    device_id     = device_id or "laptop",
-                    active_window = data.get("active_window", ""),
-                    received_at   = t_recv,
-                    channel       = channel,
-                )
-            if await v3_fast_path(text, data=data, device_ws=ws_dev,
-                                  device_id=device_id,
-                                  register_command=ctx.get("_register_command"),
-                                  speak=_v3_speak,
-                                  resolve_reply=_ws_resolve_reply,
-                                  on_llm=_prefetch_voice,
-                                  on_command=_on_command_verdict,
-                                  on_agent_command=_arm_ack,
-                                  on_chat=_v3_chat if ws_dev is not None else None,
-                                  source=device_id, turn=dialog_turn):
-                await _cancel_voice_prefetch()
-                return
+            if not _needs_orch:
+                from sakura_core.bridge import v3_fast_path
+                async def _v3_speak(phrase: str, listen=None):
+                    if ws_dev:
+                        await stream_tts_to_device(
+                            phrase, ws_dev, device_id or "laptop", literal=True,
+                            listen=listen)
+                async def _arm_ack(decision, cmd_id):
+                    acks.arm(cmd_id, ws=ws_dev, device_id=device_id or "laptop",
+                             action=decision.action, param=decision.param)
+                async def _v3_chat(chat_text: str):
+                    # Гибрид «команда + разговор»: команды уже исполнены, prefetch
+                    # снят вердиктом. Отвечаем заново — модель узнаёт о сделанном
+                    # из sakura_core/action_note (блок системного промпта).
+                    turn_timing.set_kind("conversation")
+                    await ask_gemini_voice(
+                        user_message  = chat_text,
+                        **_voice_context(),
+                        websocket     = ws_dev,
+                        device_id     = device_id or "laptop",
+                        active_window = data.get("active_window", ""),
+                        received_at   = t_recv,
+                        channel       = channel,
+                    )
+                if await v3_fast_path(text, data=data, device_ws=ws_dev,
+                                      device_id=device_id,
+                                      register_command=ctx.get("_register_command"),
+                                      speak=_v3_speak,
+                                      resolve_reply=_ws_resolve_reply,
+                                      on_llm=_prefetch_voice,
+                                      on_command=_on_command_verdict,
+                                      on_agent_command=_arm_ack,
+                                      on_chat=_v3_chat if ws_dev is not None else None,
+                                      source=device_id, turn=dialog_turn):
+                    await _cancel_voice_prefetch()
+                    return
         except Exception as _v3_err:
             log.debug(f"[v3] быстрый путь: {type(_v3_err).__name__}: {_v3_err}")
 
@@ -970,7 +972,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
         # ext.page_content_youtube, этап 5 2/2) — ветка снята.
         # Написать VIP — в conversation/vip_message (этап 5, 3/3).
         # ── отправка в Telegram по голосу ──
-        if not dialog_turn.advisory and _has_tg_trigger(text_lower):
+        if not dialog_turn.advisory and not _needs_orch and _has_tg_trigger(text_lower):
             await _cancel_voice_prefetch()
             payload = _strip_payload_words(text_lower)
 
@@ -1005,7 +1007,45 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
         log.info(f"[voice] → ask_gemini_voice ws_dev={ws_dev is not None} device={device_id}")
         turn_timing.mark("verdict")
         turn_timing.set_kind("conversation")
-        if voice_task is not None:
+        if channel == "text" or _needs_orch:
+            # Текстовый чат ПК/телефона (proto_chat) и сложные/файловые/multi-intent
+            # голосовые запросы идут напрямую в ask_gemini() с полными _mind_tools().
+            await _cancel_voice_prefetch()
+            from config import CHAT_HISTORY_LIMIT
+            from sakura_core.voice_turns import send_reply
+            _extra_parts = []
+            if dialog_turn.hint:
+                _extra_parts.append(dialog_turn.hint)
+            if channel == "voice":
+                _extra_parts.append(
+                    "[ГОЛОСОВОЙ ОТВЕТ ПОСЛЕ ВЫПОЛНЕНИЯ ИНСТРУМЕНТОВ: "
+                    "подведи итог естественно и кратко для речи (2–5 предложений). "
+                    "НЕ зачитывай вслух технические пути файлов, file_id, sha256 и длинные URL — "
+                    "просто назови суть: что создала, куда отправила, какие команды выполнила, "
+                    "и ответь на разговорную часть.]"
+                )
+            _reply = await ask_gemini(
+                text,
+                history_limit=CHAT_HISTORY_LIMIT,
+                channel=channel,
+                chat_id=MASTER_ID,
+                device_id=device_id or "laptop",
+                ws_dev=ws_dev,
+                **({"situation": dialog_turn.situation} if dialog_turn.situation else {}),
+                **({"extra_system": "\n\n".join(_extra_parts)} if _extra_parts else {}),
+            )
+            handed_off = True
+            if _reply:
+                dialog_turn.remember(_reply)
+                if ws_dev:
+                    await send_reply(ws_dev, device_id or "laptop", _reply)
+                    if data.get("speak") is not False:
+                        await stream_tts_to_device(
+                            _reply, ws_dev, device_id or "laptop",
+                            literal=True, reply_kind="llm",
+                        )
+            spoken = (_reply, "neutral")
+        elif voice_task is not None:
             # Классификатор вернул «не команда» (и ветки-команды выше не
             # сработали): удержанный звук — на устройство, ждём стрим.
             voice_gate.open()

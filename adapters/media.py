@@ -72,19 +72,10 @@ async def handle_voice_impl(message: "Message", *, bot, is_master, get_active_ke
         if not recognized:
             await message.answer("Не смогла разобрать.")
             return
-        from config import VOICE_HISTORY_LIMIT
-        from sakura_core.work_requests import parse
-        job = parse(recognized)
-        if job and message.chat.type == "private":
-            from config import MASTER_ID
-            from sakura_core.workflow import handle
-            if message.chat.id == MASTER_ID and job.op != "erase":
-                await message.answer(await handle(job, "telegram", bot), parse_mode=None)
-            return
-        reply = await ask_gemini(
-            recognized, history_limit=VOICE_HISTORY_LIMIT
-        )
-        await send_as_conversation(message.chat.id, reply)
+        # Единый конвейер с текстовыми сообщениями Telegram: сохраняет channel="tg_private",
+        # chat_id, power_confirm, intimacy_mode, reply_ctx, dialog_turn и strict work_requests.
+        from adapters.telegram import _process_master_text
+        await _process_master_text(message, recognized, is_voice=True)
     except Exception as e:
         await message.answer(f"Ошибка: {e}")
 

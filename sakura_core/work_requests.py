@@ -48,7 +48,50 @@ class Request:
     number: int | None = None
 
 
-def parse(text, *, upload=False):
+_FILE_OR_DELIVERY = re.compile(
+    r"(?<!\w)(?:"
+    r"файл\w*|документ\w*|таблиц\w*|отч[её]т\w*|презентаци\w*|архив\w*|скрипт\w*|"
+    r"pdf|пдф|docx|word|ворд\w*|xlsx|excel|экс[еэ]л\w*|pptx|powerpoint|"
+    r"csv|json|yaml|yml|markdown|маркдаун|md|html|zip|"
+    r"сгенерир\w*|конвертир\w*|передел\w*|перешли|переслать|"
+    r"рабоч\w*\s+стол\w*|в\s+загрузк\w*|на\s+комп\w*|на\s+пк|на\s+ноут\w*|на\s+оба\s+устройств\w*"
+    r")(?!\w)",
+    re.IGNORECASE,
+)
+_MULTI_HINT = re.compile(
+    r"(?<!\w)(?:и\s+ещ[её]|а\s+ещ[её]|а\s+также|заодно|плюс\s+(?:ещ[её]|сделай|найди|скинь|отправь|поставь|включи)|"
+    r"кроме\s+того|кстати\s+(?:сделай|найди|скинь|отправь|поставь|включи|создай)|"
+    r"не\s+то\s+а|ой\s+(?:нет|лучше)|лучше\s+не\s+|я\s+передумал\w*)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def wants_llm_orchestration(text: str) -> bool:
+    """True для файловых, составных или самопоправляемых запросов — в обход жёстких перехватчиков в ask_gemini()."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    if _FILE_OR_DELIVERY.search(raw):
+        return True
+    if _MULTI_HINT.search(raw):
+        return True
+    try:
+        from sakura_core.nlu import revision_parts, split_units
+
+        rev = revision_parts(raw)
+        if rev is not None and not rev.weak:
+            return True
+        if len(split_units(raw)) >= 3:
+            return True
+    except Exception:
+        pass
+    # Очень длинная смешанная диктовка без слэш-команды
+    if len(raw) >= 180 and not raw.startswith("/"):
+        return True
+    return False
+
+
+def parse(text, *, upload=False, strict=False):
     head, sep, body = text.strip().partition(":")
     if not sep and "\n" in head:
         head, _, body = head.partition("\n")
@@ -67,6 +110,50 @@ def parse(text, *, upload=False):
         return Request("help", s)
     if not upload and text.strip() == "/work_erase_confirm":
         return Request("erase", s)
+    if strict:
+        # В живом чате и голосе (strict=True) перехватываем ТОЛЬКО явные команды:
+        # /work, /muiv, /muiv_sync, журнал «…», явные ссылки №N и запросы сверки МУИВ.
+        # Свободная речь о создании/конвертации/отправке файлов уходит напрямую в LLM.
+        if s == "/work":
+            return Request("history", s)
+        if s == "/muiv":
+            return Request("study", s)
+        if s == "/muiv_sync":
+            return Request("sync", s)
+        if len(s) > 500 or _EXCLUDE.search(s):
+            return None
+        topic = re.search(r"\bжурнал[ае]?\s+[«\"]([^»\"]{1,60})[»\"]", s)
+        if topic:
+            formats = list(_FORMAT.finditer(s))
+            explicit = [m for m in formats if not m[0].startswith("таблиц")]
+            ext = (explicit or formats)[-1].lastgroup if formats else ""
+            if body.strip() and re.search(r"запиши|обнови|добавь", s):
+                return Request("register", topic[1], body=body.strip())
+            return Request("dataset", s, ext)
+        is_study = bool(_STUDY.search(s))
+        if is_study and not re.search(r"\b(?:реши|пройди|пересдай|сдай|начни|запусти тест)\b", s):
+            if re.search(r"\b(?:сверь|синхронизируй|проверь)\b", s) and not re.search(r"отчет|файл|таблиц", s):
+                return Request("sync", s)
+            if re.search(r"балл|оцен|тест|попыт|отчет|профил|успева|остал|измен|улучш|сдала|сделала|прошла", s) or s == "муив":
+                formats = list(_FORMAT.finditer(s))
+                explicit = [m for m in formats if not m[0].startswith("таблиц")]
+                ext = (explicit or formats)[-1].lastgroup if formats else ""
+                return Request("study", s, ext)
+        n = re.search(r"(?:№|#)\s*(\d{1,12})\b|\b(?:файл|отчет)\s+№\s*(\d{1,12})\b", s)
+        if n:
+            number = int(n[1] or n[2])
+            formats = list(_FORMAT.finditer(s))
+            explicit = [m for m in formats if not m[0].startswith("таблиц")]
+            ext = (explicit or formats)[-1].lastgroup if formats else ""
+            if re.search(r"прочитай|покажи|что в|проанализируй", s):
+                return Request("inspect", s, number=number)
+            if re.search(r"обнови", s):
+                return Request("refresh", s, ext, number=number)
+            if re.search(r"ячейк|замени|дополни|добавь строк", s):
+                return Request("edit", s, ext, body.strip(), number)
+            if re.search(r"пришли|отправь", s) or ext:
+                return Request("convert" if ext else "resend", s, ext, number=number)
+        return None
     if (
         len(s) > 500
         or _EXCLUDE.search(s)
