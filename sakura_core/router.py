@@ -667,7 +667,18 @@ class Router:
                         or parsed.answer and (not parsed.topic or parsed.topic == "new")):
                     return Decision(None, "conversation", topic="ambiguous")
                 if parsed.topic != "new":
-                    if parsed.actions or not config.INTENT_MIN_CONFIDENCE <= parsed.confidence <= 1:
+                    if not config.INTENT_MIN_CONFIDENCE <= parsed.confidence <= 1:
+                        return Decision(None, "conversation", topic="ambiguous")
+                    if parsed.actions:
+                        # На обычной теме (без ожидающего уточнения) уверенное действие
+                        # с параметром из контекста («запускай игру» -> app.launch) исполняем.
+                        is_waiting = any(
+                            t["id"] == parsed.topic and "waiting" in t for t in dialog["topics"]
+                        )
+                        if not is_waiting and not parsed.answer:
+                            decision = self._decision_from_parse(parsed, cleaned)
+                            if decision is not None:
+                                return self._hold_deferred(decision, cleaned)
                         return Decision(None, "conversation", topic="ambiguous")
                     if (suggestion and parsed.topic != suggestion
                             and any(t["id"] == parsed.topic and "waiting" not in t

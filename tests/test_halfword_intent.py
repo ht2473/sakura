@@ -1,5 +1,6 @@
-"""Тесты понимания реплик с полуслова (single-topic auto-continue и disambiguation)."""
+"""Тесты понимания реплик с полуслова (single-topic auto-continue, disambiguation, anaphoric app.launch)."""
 import asyncio
+from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -54,10 +55,8 @@ def test_single_topic_ambiguous_continues_instead_of_absurd_clarify(router):
 
     assert len(router.session.dialog.topics("pc")) == 1
 
-    # Классификатор возвращает ambiguous на короткое продолжение без названия игры.
     router._parse = AsyncMock(return_value=IntentParse((), chat=True, topic="ambiguous"))
-    t2 = DialogTurn()
-    decision = ask(router, "Ну запусти тогда давай проверим что там можно сделать.", turn=t2)
+    decision = ask(router, "Ну запусти тогда давай проверим что там можно сделать.", turn=DialogTurn())
 
     assert decision.reply is None or "Уточни, о чём речь" not in decision.reply
     assert decision.kind == "conversation"
@@ -112,3 +111,40 @@ def test_single_pending_question_topic_is_not_swallowed(router):
     assert decision.kind == "reply"
     assert decision.source == "session"
     assert decision.reply
+
+
+def test_anaphoric_game_launch_from_active_topic_dispatches(router):
+    """Регресс 00:06:54: «Запускай игру, пошли фармить.» с Моторфест в активной теме запускает app.launch."""
+    t1 = DialogTurn()
+    ask(router, "По поводу зекрю вот ты говорила что там на каких то гонках можно фармить", turn=t1)
+    t1.remember("В моторфесте лучше всего фармить в «Больших гонках» (Grand Race).")
+    tid = router.session.dialog.topics("pc")[0].id
+
+    router._parse = AsyncMock(
+        return_value=IntentParse((("app.launch", "Моторфест"),), chat=False, confidence=0.90, topic=tid)
+    )
+    decision = ask(router, "Запускай игру, пошли фармить.", turn=DialogTurn())
+
+    assert decision.action == "app.launch"
+    assert decision.param == "Моторфест"
+    assert decision.reply is None
+
+
+def test_prompt_and_capabilities_allow_game_launch(monkeypatch):
+    """Системные промпты NLU и возможностей не запрещают запуск игр из активного контекста."""
+    from sakura_core import llm
+    from modules import capabilities
+
+    assert "app.launch" in llm.INTENT_SYSTEM
+    assert "запускай игру" in llm.INTENT_SYSTEM.lower()
+
+    monkeypatch.setattr(
+        capabilities,
+        "load_devices",
+        lambda: {"devices": {"pc": {"online": True, "last_seen": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}}},
+    )
+    monkeypatch.setattr(capabilities, "get_online_devices", lambda snap=None: ["pc"])
+    monkeypatch.setattr("modules.presence_sync.get_active_device", lambda: "pc")
+    block = capabilities.get_capabilities_block()
+    assert "запускать игры" in block
+    assert "нет команды на запуск игр" in block
