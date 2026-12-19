@@ -17,6 +17,8 @@ import json
 import os
 import random
 import re
+import threading
+from functools import wraps
 from datetime import datetime, timedelta, date
 
 from modules.jsonio import save_json
@@ -42,6 +44,77 @@ LATE_NIGHT_START   = 22   # с 22:00 молчим (было 23)
 
 MIN_INTERVAL_HOURS = 2    # минимум между любыми сообщениями
 MAX_DAILY          = 10    # максимум в день (было 8-15)
+
+# Only unsolicited social messages are adjustable. Timers, user capsules,
+# concrete tasks and safety alerts must never inherit these preferences.
+SOCIAL = {
+    "morning": "свежая ночная сводка",
+    "briefing": "расписание и данные брифинга",
+    "greeting": "подключение устройства",
+    "farewell": "явное завершение работы ПК",
+    "music": "воспроизведение на подключённом устройстве",
+    "game": "событие на игровом кадре",
+    "glance": "наблюдение экрана",
+    "milestone": "годовщина знакомства",
+    "sakura_capsule": "старое наблюдение Сакуры",
+}
+_state_lock = threading.RLock()
+_last_skip = None
+
+
+def _serialized(fn):
+    @wraps(fn)
+    def update(*args, **kwargs):
+        with _state_lock:
+            return fn(*args, **kwargs)
+    return update
+
+
+def skipped(topic, reason):
+    global _last_skip
+    _last_skip = (datetime.now().strftime("%H:%M"), topic, reason)
+    return False
+
+
+@_serialized
+def initiative_report(args=""):
+    """Private owner command. Never echo message content or device IDs."""
+    state = load_state()
+    levels = state.setdefault("initiative_levels", {})
+    words = args.lower().split()
+    if words:
+        if (len(words) != 2 or words[0] not in SOCIAL
+                or words[1] not in ("+", "-", "off", "reset")):
+            return "Формат /initiative music -  (+, -, off, reset). Темы: " + ", ".join(SOCIAL)
+        topic, vote = words
+        level = levels.get(topic, 0)
+        if vote == "off":
+            levels[topic] = None
+        elif vote == "reset":
+            levels.pop(topic, None)
+        else:
+            levels[topic] = max(-2, min(2, (level or 0) + (1 if vote == "+" else -1)))
+        save_state(state)
+    lines = ["Инициатива · минимальный интервал по темам"]
+    if state.get("muted_by_owner"):
+        lines.append("Пауза по просьбе владельца. Чтобы снять, напиши «Можешь писать».")
+    for topic, desc in SOCIAL.items():
+        hours = _interval(state, topic)
+        lines.append(f"{topic} · {desc} · " + (f"{hours} ч" if hours else "выкл"))
+    last = state.get("last_social")
+    if last:
+        lines.append(f"Последняя отправка: {last['at']} · {last['topic']}")
+    if _last_skip:
+        lines.append("Последний пропуск с запуска: " + " · ".join(_last_skip))
+    lines.append("Пример /initiative music -  (+ чаще, - реже, off отключить, reset сбросить).")
+    return "\n".join(lines)
+
+
+def _interval(state, topic):
+    if topic not in SOCIAL:
+        return TOPIC_COOLDOWN.get(topic, 6)
+    level = state.get("initiative_levels", {}).get(topic, 0)
+    return {None: 0, -2: 48, -1: 24, 0: 6, 1: 4, 2: 3}.get(level, 6)
 
 
 def _normalize_text(text: str) -> str:
@@ -104,6 +177,7 @@ def _get_recent_messages(state: dict) -> list[dict]:
     return cleaned
 
 
+@_serialized
 def add_recent_message(text: str, topic: str = "", source: str = "proactive"):
     state = load_state()
     recent = _get_recent_messages(state)
@@ -178,22 +252,29 @@ def _reset_if_new_day(state: dict) -> dict:
     return state
 
 
+@_serialized
 def update_master_status(text: str):
-    text_lower = text.lower()
+    text_lower = text.strip().lower()
     state = load_state()
+    now = datetime.now()
+    # Temporary caution from an explicit first-person signal. No raw text stored.
+    if re.match(r"^(?:я (?:устал|расстроен|выгорел|на нервах)|мне (?:плохо|тяжело|грустно))\b", text_lower):
+        state["gentle_until"] = now.timestamp() + 7200
+    elif re.match(r"^(?:мне (?:уже )?лучше|я (?:уже )?в порядке)\b", text_lower):
+        state.pop("gentle_until", None)
+    state["last_dialogue"] = now.date().isoformat()
 
-    busy_triggers = ["завал", "занят", "не беспокой", "не мешай", "работаю",
-                     "некогда", "позже", "срочно", "пишу код", "в потоке"]
-    free_triggers = ["свободен", "освободился", "можешь писать", "скучно",
-                     "закончил", "готово", "отдыхаю", "дома", "приехал"]
-
-    if any(t in text_lower for t in busy_triggers):
-        state["master_status"] = "busy"
-    elif any(t in text_lower for t in free_triggers):
+    # Explicit silence persists across unrelated messages. Incidental substrings
+    # (e.g. «занятия», «срочно») should not change the user's preference.
+    if re.fullmatch(r"(?:сакура[, ]+)?(?:не беспокой(?: меня)?|не мешай|не пиши мне)[.! ]*", text_lower):
+        state["muted_by_owner"] = True
+    elif re.fullmatch(r"(?:сакура[, ]+)?(?:я )?(?:свободен|освободился|можешь писать|снова пиши|уже не занят)[.! ]*", text_lower):
+        state["muted_by_owner"] = False
         state["master_status"] = "free"
-    else:
-        if state.get("master_status") == "busy":
-            state["master_status"] = "normal"
+    elif re.search(r"\b(?:я занят|некогда|я работаю|пишу код|я в потоке|у меня завал)\b", text_lower):
+        state["master_status"] = "busy"
+    elif state.get("master_status") == "busy":
+        state["master_status"] = "normal"
 
     state["last_seen"] = str(datetime.now())
     save_state(state)
@@ -244,7 +325,7 @@ def _topic_on_cooldown(state: dict, topic: str) -> bool:
         return False
     try:
         last_dt  = datetime.fromisoformat(last_time)
-        cooldown = timedelta(hours=TOPIC_COOLDOWN.get(topic, 6))
+        cooldown = timedelta(hours=_interval(state, topic))
         return (datetime.now() - last_dt) < cooldown
     except Exception:
         return False
@@ -261,13 +342,18 @@ def can_send_message(is_critical: bool = False, topic: str = "") -> bool:
     if is_critical:
         return True
 
+    if state.get("muted_by_owner"):
+        return skipped(topic, "пауза по просьбе владельца")
+    if not _interval(state, topic):
+        return skipped(topic, "отключено владельцем")
+
     # Режим 18+ в любом канале — некритичные проактивные реплики молчат (I6)
     from modules.intimacy_mode import is_active as _im_active
     if _im_active():
         return False
 
     if status == "busy":
-        return False
+        return skipped(topic, "занят")
 
     # Глубокая ночь — молчим
     if NIGHT_SILENT_START <= hour < NIGHT_SILENT_END:
@@ -279,7 +365,7 @@ def can_send_message(is_critical: bool = False, topic: str = "") -> bool:
 
     # Дневной лимит — жёсткий
     if state.get("messages_today", 0) >= MAX_DAILY:
-        return False
+        return skipped(topic, "дневной лимит")
 
     # Минимальный интервал — 3 часа
     last = state.get("last_message")
@@ -288,18 +374,19 @@ def can_send_message(is_critical: bool = False, topic: str = "") -> bool:
             last_dt  = datetime.fromisoformat(last)
             elapsed  = now - last_dt
             if elapsed < timedelta(hours=MIN_INTERVAL_HOURS):
-                return False
+                return skipped(topic, "общий интервал")
         except Exception:
             pass
 
     # Кулдаун темы
     if topic and _topic_on_cooldown(state, topic):
-        return False
+        return skipped(topic, "интервал темы")
 
     return True
 
 
-def mark_sent(topic: str = "", text: str = "", *, receipt="", monitor=None):
+@_serialized
+def mark_sent(topic: str = "", text: str = "", *, receipt="", monitor=None, subject=""):
     state = _reset_if_new_day(load_state())
     if receipt:
         receipts = state.setdefault("receipts", {})
@@ -312,6 +399,8 @@ def mark_sent(topic: str = "", text: str = "", *, receipt="", monitor=None):
     state["last_message"]   = str(now)
     state["messages_today"] = state.get("messages_today", 0) + 1
     state["last_topic"]     = topic
+    if topic in SOCIAL:
+        state["last_social"] = {"topic": topic, "at": now.isoformat(timespec="minutes")}
 
     if topic:
         topics = state.get("topics_today", [])
@@ -325,11 +414,13 @@ def mark_sent(topic: str = "", text: str = "", *, receipt="", monitor=None):
 
     if text:
         recent = state.get("recent_messages", [])
-        recent.append({"text": text, "topic": topic, "source": "proactive", "ts": str(now)})
+        recent.append({"text": text, "topic": topic, "source": "proactive", "ts": str(now),
+                       "subject": subject})
         state["recent_messages"] = recent[-15:]
     save_state(state)
 
 
+@_serialized
 def mark_work_event(event: str):
     state = load_state()
     today = str(date.today())
@@ -340,6 +431,7 @@ def mark_work_event(event: str):
     save_state(state)
 
 
+@_serialized
 def get_fact_trigger(devices: dict, *, pending=None) -> tuple:
     """Закрытый список фактических поводов проактива. → (topic, is_critical, текст).
 

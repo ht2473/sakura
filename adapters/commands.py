@@ -76,6 +76,17 @@ async def cmd_diagnostics_impl(message: "Message"):
     await message.answer(await report(), parse_mode=None)
 
 
+async def cmd_initiative_impl(message: Message):
+    if message.chat.type != "private" or not _is_master(message):
+        return
+    if any(getattr(message, field, None) for field in ("forward_origin", "forward_date", "forward_from", "forward_from_chat")):
+        return
+    from modules.proactive import initiative_report
+    args = (message.text or "").split(maxsplit=1)
+    report = await asyncio.to_thread(initiative_report, args[1] if len(args) > 1 else "")
+    await message.answer(report, parse_mode=None)
+
+
 async def cmd_budget_impl(message: "Message"):
     from sakura_core import spending
     if message.chat.type != "private" or not _is_master(message):

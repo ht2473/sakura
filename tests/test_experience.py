@@ -312,3 +312,18 @@ def test_voice_context_uses_prior_solution_after_restart(monkeypatch):
     hint = voice.await_args.kwargs["dialog_hint"]
     assert A in hint and "не помогло" in hint
     ctx["_register_command"].assert_not_called()
+
+
+def test_social_style_respects_owner_corrections_and_source():
+    r = Router([])
+    say(r, "Пиши с юмором", source="pc")
+    assert not experience.background_styles()
+    say(r, "Отвечай без подколов", source="telegram")
+    say(r, "Пиши без эмодзи", source="telegram")
+    assert experience.background_styles() == {"без шуток", "без эмодзи"}
+    db.close()
+    store.warm()
+    say(r, "Теперь пиши с иронией", source="telegram")
+    assert experience.background_styles() == {"с юмором", "без эмодзи"}
+    say(r, "Забудь мой опыт", source="telegram")
+    assert not experience.background_styles()

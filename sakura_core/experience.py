@@ -19,11 +19,12 @@ _STYLE = re.compile(
     r"(?:(?:мне удобнее|мне нравится),? когда ты (?:пишешь|отвечаешь)|"
     r"отвечай(?: мне)?|пиши(?: мне)?|объясняй|я предпочитаю ответы|предпочитаю ответы) "
     r"(кратко|коротко|короче|лаконично|подробно|разв[её]рнуто|по пунктам|списком|"
-    r"таблицей|в таблице|сплошным текстом|без эмодзи|с эмодзи)", re.I)
+    r"таблицей|в таблице|сплошным текстом|без эмодзи|с эмодзи|без шуток|без подколов|с юмором|с иронией)", re.I)
 _STYLES = {
     "length": (("кратко", "коротко", "короче", "лаконично"), ("подробно", "развернуто")),
     "format": (("списком", "по пунктам"), ("таблицей", "в таблице"), ("сплошным текстом",)),
     "emoji": (("без эмодзи",), ("с эмодзи",)),
+    "humor": (("без шуток", "без подколов"), ("с юмором", "с иронией")),
 }
 _PREFERENCE = re.compile(
     r"(?:теперь )?(?:для|при|в) ([^,:;?!]{3,70}) (?:я )?(?:предпочитаю|выбираю) ([^?!;]{2,100})", re.I)
@@ -107,6 +108,15 @@ def device_hint(record, query):
     return ("Последние результаты команд. Учитывай только для той же задачи и устройства. "
             "Причина ошибки неизвестна. Не повторяй автоматически. "
             + json.dumps([device, outcomes], ensure_ascii=False))
+
+
+def background_styles():
+    """Only allowlisted owner-wide style choices from the private Telegram channel."""
+    if not store.notes("telegram") or not db.write_gate_open():
+        return set()
+    return {n.value for n in store.notes("telegram") if n.kind == "style" and not n.subject
+            and n.slot in ("humor", "emoji", "length")
+            and any(n.value == aliases[0] for aliases in _STYLES[n.slot])}
 
 
 def hint(source, query, anchor=""):

@@ -200,7 +200,8 @@ def _register_commands():
     """Register all TG command handlers as thin wrappers."""
     from adapters.commands import (
         cmd_help_impl, cmd_health_impl, cmd_restart_impl, cmd_start_impl,
-        cmd_status_impl, cmd_budget_impl, cmd_diagnostics_impl, cmd_memory_impl, cmd_tasks_impl, cmd_clear_impl,
+        cmd_status_impl, cmd_budget_impl, cmd_diagnostics_impl, cmd_initiative_impl,
+        cmd_memory_impl, cmd_tasks_impl, cmd_clear_impl,
         cmd_clean_slate_impl, cmd_guests_impl, cmd_vip_impl, cmd_trusted_impl,
         cmd_users_impl, cmd_unvip_impl, cmd_block_impl,
         cmd_pair_impl, cmd_devices_impl, cmd_revoke_impl,
@@ -212,6 +213,7 @@ def _register_commands():
     dp.message(Command("restart"))(_master_only(cmd_restart_impl))
     dp.message(CommandStart())(_master_only(cmd_start_impl, ask_gemini=ask_gemini))
     dp.message(Command("budget"))(_master_only(cmd_budget_impl))
+    dp.message(Command("initiative"))(_master_only(cmd_initiative_impl))
     dp.message(Command("diagnostics"))(_master_only(cmd_diagnostics_impl))
     dp.message(Command("status"))(_master_only(cmd_status_impl))
     dp.message(Command("memory"))(_master_only(cmd_memory_impl))
@@ -439,7 +441,10 @@ async def handle_message(message: Message):
     if _now_im_tg:
         _im_track_msg(message.chat.id, getattr(message, "message_id", None))
     log.info(f"[вход] {_im_redact(text[:300], 'tg_private')}")
-    await asyncio.to_thread(update_master_status, text)
+    _tg_forwarded = any(getattr(message, attr, None) for attr in (
+        "forward_date", "forward_from", "forward_from_chat", "forward_origin"))
+    if not _tg_forwarded and not _now_im_tg and not _was_im_tg:
+        await asyncio.to_thread(update_master_status, text)
 
     _explicit_sakura_cmd = bool(re.match(r"^\s*сакура\s*[,:]", text_lower))
     _skip_v3_for_im = (
@@ -565,8 +570,6 @@ async def handle_message(message: Message):
         )
 
     from sakura_core.dialog_context import DialogTurn
-    _tg_forwarded = any(getattr(message, attr, None) for attr in (
-        "forward_date", "forward_from", "forward_from_chat", "forward_origin"))
     dialog_turn = DialogTurn(private=_now_im_tg, forwarded=_tg_forwarded)
     if not _skip_v3_for_im:
         try:
