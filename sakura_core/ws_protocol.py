@@ -128,6 +128,16 @@ async def handle_register(websocket, data, ctx) -> None:
 
     await asyncio.to_thread(ps_update, device_id, data)
 
+    if device_id and is_master_device(device_id):
+        async def _flush_files():
+            try:
+                from sakura_core.delivery_router import get_router as _get_delivery_router
+                await _get_delivery_router().flush_pending_for_device(device_id, websocket)
+            except Exception as exc:
+                log.warning("[delivery] flush_pending %s: %s", device_id, exc)
+
+        spawn(_flush_files(), name=f"deliver-flush-{device_id}")
+
 
 async def announce_presence_transfer() -> None:
     """Сменилось активное устройство → сообщить клиентам (proto 2 — presence,
@@ -135,6 +145,19 @@ async def announce_presence_transfer() -> None:
     transfer = await asyncio.to_thread(check_device_transfer, st.connected_devices)
     if transfer:
         await broadcast_transfer(transfer, st.connected_devices)
+
+
+async def handle_delivery_ack(websocket, data, ctx) -> None:
+    """Подтверждение доставки файла от клиента с проверкой device_id."""
+    device_id = data.get("device_id")
+    if not device_id or not is_master_device(device_id):
+        log.warning("[delivery] отклонён delivery_ack от не-master device=%r", device_id)
+        return
+    try:
+        from sakura_core.delivery_router import get_router as _get_delivery_router
+        _get_delivery_router().handle_ack(device_id, data)
+    except Exception as exc:
+        log.warning("[delivery] handle_delivery_ack: %s", exc)
 
 
 # ── bye ────────────────────────────────────────────────────────────────

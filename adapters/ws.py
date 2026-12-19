@@ -315,6 +315,7 @@ async def ws_handler(websocket):
                     "notification": handle_notification,
                     "tg_message": handle_tg_message,
                     "voice_command": handle_voice_command,
+                    "delivery_ack": handle_delivery_ack,
                 }
                 _SPAWNED_V1_HANDLERS = frozenset({
                     "apps_list", "screen_context", "command_result", "kettle_ready",
@@ -466,6 +467,7 @@ from sakura_core.ws_protocol import (
     handle_notification,
     handle_tg_message,
     handle_command_result,
+    handle_delivery_ack,
     update_current_track,
 )
 

@@ -623,7 +623,7 @@ async def handle_message(message: Message):
     from config import CHAT_HISTORY_LIMIT
     reply = await ask_gemini(
         _text_raw + reply_ctx, history_limit=CHAT_HISTORY_LIMIT,
-        channel="tg_private", is_forwarded=_tg_forwarded,
+        channel="tg_private", chat_id=message.chat.id, is_forwarded=_tg_forwarded,
         **({"advisory": True} if dialog_turn.advisory else {}),
         **({"situation": dialog_turn.situation} if dialog_turn.situation else {}),
         **({"extra_system": dialog_turn.hint} if dialog_turn.hint else {}),

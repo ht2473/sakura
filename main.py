@@ -350,6 +350,7 @@ async def main(*, lifecycle=None, stop_event=None):
     from sakura_core.vision.glance import loop as vision_glance_loop
     from sakura_core.schedule.sync import loop as schedule_loop
     from sakura_core.schedule.push_server import serve as schedule_push_serve
+    from sakura_core.artifacts_http import serve as artifacts_http_serve
     from sakura_core.memory_tasks import daily_analysis
     from sakura_core.llm import ask_gemini
     from sakura_core.startup import guarded_add, init_japanese_vocab, init_weather
@@ -419,6 +420,7 @@ async def main(*, lifecycle=None, stop_event=None):
             ("vision_glance", vision_glance_loop()),
             ("schedule", schedule_loop()),
             ("schedule_push", schedule_push_serve()),
+            ("artifacts_http", artifacts_http_serve()),
             ("steam_library_loop", steam_library_loop()),
             ("steam_achievements_loop", steam_achievements_loop()),
             ("reflection_loop", reflection_loop(

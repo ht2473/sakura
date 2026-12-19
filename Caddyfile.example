@@ -37,6 +37,11 @@ your.domain.com {
         reverse_proxy 127.0.0.1:8771
     }
 
+    # Одноразовое скачивание сгенерированных артефактов (sakura_core/artifacts_http.py).
+    handle /artifacts/download/* {
+        reverse_proxy 127.0.0.1:8772
+    }
+
     # Опционально: блокировать все остальные пути
     handle {
         respond "Not Found" 404

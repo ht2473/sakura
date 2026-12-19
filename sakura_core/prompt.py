@@ -139,6 +139,7 @@ _BUILD_SYSTEM_TTL = 20.0   # секунд
 VOICE_LIGHT_DROP = frozenset({
     "graph", "vps", "threads", "focus", "screen", "timeline",
     "achievements", "patterns", "interests", "habits", "summary", "tasks",
+    "files_guide",
 })
 # Блоки «слоя души», которые отключаются при SOUL_LAYER=0.
 # Память о Мастере, граф, задачи, резюме, контекст устройств/экрана, правила
@@ -155,6 +156,7 @@ _ON_DEMAND = (
     (("timeline", "achievements"), r"достижен|за неделю|за месяц|что было|итог|вспомни"),
     (("threads",), r"продолжим|тема|вернемся"),
     (("screen",), r"экран|на мониторе|в окне"),
+    (("files_guide",), r"файл|документ|таблиц|отчет|отчёт|pdf|пдф|word|ворд|excel|эксел|pptx|презентац|архив|zip|скинь на|перешли"),
 )
 VOICE_LIGHT_ON_DEMAND = tuple((labels, re.compile(rx, re.IGNORECASE)) for labels, rx in _ON_DEMAND)
 
@@ -399,6 +401,20 @@ async def _build_system(
         from modules.app_launcher import get_context_for_prompt
         return get_context_for_prompt()
 
+    def _files_guide():
+        return (
+            "ФАЙЛЫ И КРОСС-ДЕВАЙСНАЯ ДОСТАВКА:\n"
+            "- Когда пользователь просит создать документ, таблицу, отчёт, PDF, презентацию, архив или скрипт — "
+            "НЕ вываливай простыню текста в чат, а создавай реальный файл через инструмент generate_file.\n"
+            "- По умолчанию отправляй в текущий канал (в Telegram, если запрос пришёл оттуда); если неоднозначно — уточни.\n"
+            "- Если просят отправить «на комп / на ПК / на рабочий стол / на оба устройства» — передавай deliver_to "
+            "в generate_file или используй send_file_to_device (для списка устройств — list_available_devices).\n"
+            "- Если просят переслать уже созданный файл — найди его через list_generated_files (или file_ref='latest') "
+            "и вызови send_file_to_device, НЕ перегенерируя файл с нуля.\n"
+            "- Всегда честно сообщай фактический статус доставки из ответа инструмента "
+            "(доставлено в Telegram / отправлено на ПК / поставлено в очередь, т.к. ПК оффлайн / ошибка)."
+        )
+
     def _coding():
         from capabilities.coding import is_available
         if not is_available():
@@ -430,7 +446,7 @@ async def _build_system(
         # и граф убираем для экономии лимита 16K TPM на gemma-4-31b-it.
         drop = drop | frozenset({
             "caps", "tasks", "summary", "coding", "apps", "fortune",
-            "ctx_block", "graph",
+            "ctx_block", "graph", "files_guide",
         })
     elif profile == "light":
         on_demand = light_blocks_for(query)
@@ -447,6 +463,7 @@ async def _build_system(
     tasks = [
         _identity(),
         _b("caps", _caps),
+        _b("files_guide", _files_guide),
         _b("rules", _rules),
         _b("ctx_block", _ctx_block),
         _b("devices", _devices),
@@ -507,6 +524,8 @@ async def _build_system(
 
     if d.get("caps"):
         _add("caps", d["caps"])
+    if d.get("files_guide"):
+        _add("files_guide", d["files_guide"])
     if d.get("rules"):
         _add("rules", d["rules"])
     if d.get("ctx_block"):

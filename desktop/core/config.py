@@ -110,6 +110,9 @@ DATA_DIR  = os.getenv("SAKURA_DATA_DIR") or os.path.join(
     os.getenv("LOCALAPPDATA") or os.path.expanduser("~"), "Sakura")
 LOG_DIR   = os.path.join(DATA_DIR, "logs")
 APPS_FILE = os.path.join(DATA_DIR, "apps.json")
+FILES_RECEIVE_DIR = os.getenv("FILES_RECEIVE_DIR", "").strip() or os.path.join(
+    os.path.expanduser("~"), "Downloads", "Sakura"
+)
 
 # ── Чайник (BLE) ────────────────────────────────────────────────────
 KETTLE_MAC      = os.getenv("KETTLE_MAC", "DA:55:99:95:24:76")

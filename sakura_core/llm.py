@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from sakura_core import spending
+import contextvars
 import inspect
 import json
 import logging
@@ -1932,6 +1933,17 @@ def is_third_party_context(text: str, *, is_forwarded: bool = False) -> bool:
     ))
 
 
+_TURN_CONTEXT: contextvars.ContextVar[dict] = contextvars.ContextVar("sakura_turn_context", default={})
+
+
+def _resolve_turn_chat_id(channel: str | None, chat_id: int | str | None) -> int | str | None:
+    if chat_id is not None:
+        return chat_id
+    if channel == "tg_private":
+        return getattr(config, "MASTER_ID", None)
+    return None
+
+
 def _mind_tools():
     """Декларации нативных инструментов Gemini Function Calling для Mind v4."""
     from google.genai import types as _t
@@ -2009,6 +2021,76 @@ def _mind_tools():
                 properties={
                     "phrase": _t.Schema(type="STRING", description="Короткая фраза-команда, например 'поставь музыку на паузу'"),
                 },
+            ),
+        ),
+        _t.FunctionDeclaration(
+            name="generate_file",
+            description=(
+                "Создать реальный файл и сохранить его в реестр артефактов VPS (при необходимости сразу отправить на устройства). "
+                "Форматы: txt, md, csv, json, yaml, html, py (и др. код), docx, xlsx, pdf, pptx, zip. "
+                "Для текстовых/кодовых форматов передавай в content готовый текст/код строкой. "
+                "Для структурированных форматов передавай в content JSON-строку: "
+                "docx/pdf: {\"title\": \"...\", \"subtitle\": \"...\", \"blocks\": [{\"type\": \"heading\", \"level\": 2, \"text\": \"...\"}, "
+                "{\"type\": \"paragraph\", \"text\": \"...\"}, {\"type\": \"bullet_list\", \"items\": [\"...\"]}, "
+                "{\"type\": \"numbered_list\", \"items\": [\"...\"]}, {\"type\": \"table\", \"headers\": [...], \"rows\": [[...]]}]}; "
+                "xlsx: {\"sheets\": [{\"name\": \"Лист1\", \"headers\": [...], \"rows\": [[..., \"=SUM(B2:B5)\"]]}]}; "
+                "pptx: {\"title\": \"...\", \"slides\": [{\"title\": \"...\", \"bullets\": [...], \"table\": {\"headers\": [...], \"rows\": [[...]]}}]}; "
+                "csv: {\"headers\": [...], \"rows\": [[...]]} или готовый CSV-текст; "
+                "zip: {\"files\": [{\"filename\": \"a.txt\", \"content\": \"...\"} или {\"file_id\": \"f_...\"}]}."
+            ),
+            parameters=_t.Schema(
+                type="OBJECT",
+                required=["filename", "format", "content"],
+                properties={
+                    "filename": _t.Schema(type="STRING", description="Имя файла с расширением, например 'report.pdf' или 'budget.xlsx'"),
+                    "format": _t.Schema(type="STRING", description="Формат: txt|md|csv|json|yaml|html|py|docx|xlsx|pdf|pptx|zip"),
+                    "content": _t.Schema(type="STRING", description="Текст/код или JSON-строка по схеме формата"),
+                    "description": _t.Schema(type="STRING", description="Краткое описание содержимого файла"),
+                    "deliver_to": _t.Schema(
+                        type="ARRAY",
+                        items=_t.Schema(type="STRING"),
+                        description="Куда сразу отправить: ['telegram'], ['pc'], ['telegram','pc'], ['all'] или конкретные device_id",
+                    ),
+                    "target_folder": _t.Schema(type="STRING", description="Папка на ПК: downloads|desktop|documents (по умолчанию downloads)"),
+                    "open_on_device": _t.Schema(type="BOOLEAN", description="Открыть файл на ПК после сохранения (только если пользователь явно попросил)"),
+                },
+            ),
+        ),
+        _t.FunctionDeclaration(
+            name="send_file_to_device",
+            description="Отправить ранее созданный файл (по file_id, 'latest' или ключевому слову) на выбранные устройства без повторной генерации.",
+            parameters=_t.Schema(
+                type="OBJECT",
+                required=["file_ref", "target_devices"],
+                properties={
+                    "file_ref": _t.Schema(type="STRING", description="file_id (например 'f_abc123'), 'latest' или часть имени/описания"),
+                    "target_devices": _t.Schema(
+                        type="ARRAY",
+                        items=_t.Schema(type="STRING"),
+                        description="Список получателей: 'telegram', 'pc', 'laptop', device_id или 'all'",
+                    ),
+                    "target_folder": _t.Schema(type="STRING", description="Папка на ПК: downloads|desktop|documents"),
+                    "open_on_device": _t.Schema(type="BOOLEAN", description="Открыть файл после сохранения на ПК (по умолчанию false)"),
+                },
+            ),
+        ),
+        _t.FunctionDeclaration(
+            name="list_generated_files",
+            description="Показать список недавних сгенерированных файлов в реестре артефактов VPS (с file_id, именем, форматом, размером и временем создания).",
+            parameters=_t.Schema(
+                type="OBJECT",
+                properties={
+                    "limit": _t.Schema(type="INTEGER", description="Максимум записей (по умолчанию 10)"),
+                    "query": _t.Schema(type="STRING", description="Необязательный фильтр по имени, формату или описанию"),
+                },
+            ),
+        ),
+        _t.FunctionDeclaration(
+            name="list_available_devices",
+            description="Показать все доступные устройства и каналы доставки файлов (telegram, pc, laptop и др.) и их статус online/offline.",
+            parameters=_t.Schema(
+                type="OBJECT",
+                properties={},
             ),
         ),
     ])]
@@ -2139,6 +2221,143 @@ async def _run_mind_tool(name: str, args: dict) -> str:
                 return f"Не удалось выполнить {decision.action}."
             return str(res[0] if isinstance(res, tuple) else (res or f"Выполнено: {decision.action}"))
 
+        if name == "generate_file":
+            from sakura_core.artifact_store import get_store as _get_artifact_store
+            from sakura_core.delivery_router import get_router as _get_delivery_router
+            from sakura_core.file_generator import generate_file as _gen_file
+
+            tctx = _TURN_CONTEXT.get()
+            cur_channel = tctx.get("channel")
+            cur_chat_id = _resolve_turn_chat_id(cur_channel, tctx.get("chat_id"))
+            filename = str(args.get("filename") or "").strip()
+            fmt = str(args.get("format") or "").strip()
+            content = args.get("content", "")
+            description = str(args.get("description") or "").strip()
+            deliver_to = args.get("deliver_to")
+            target_folder = str(args.get("target_folder") or "downloads")
+            open_on_device = bool(args.get("open_on_device", False))
+
+            store = _get_artifact_store()
+
+            def _resolve_existing(fid: str) -> tuple[bytes, str]:
+                rec = store.find(fid, source_chat_id=cur_chat_id)
+                if rec is None:
+                    raise ValueError(f"Файл '{fid}' не найден в реестре артефактов.")
+                return store.read_bytes(rec), rec.filename
+
+            generated = await asyncio.to_thread(
+                _gen_file,
+                filename,
+                fmt,
+                content,
+                artifact_resolver=_resolve_existing,
+            )
+            record = await asyncio.to_thread(
+                store.save_artifact,
+                filename=generated.filename,
+                fmt=generated.fmt,
+                data=generated.data,
+                mime_type=generated.mime_type,
+                source_chat_id=cur_chat_id,
+                description=description,
+            )
+            delivery_results: dict = {}
+            targets: list[str] = []
+            if isinstance(deliver_to, str) and deliver_to.strip():
+                targets = [deliver_to.strip()]
+            elif isinstance(deliver_to, (list, tuple)):
+                targets = [str(x).strip() for x in deliver_to if str(x).strip()]
+            elif cur_channel == "tg_private":
+                targets = ["telegram"]
+
+            if targets:
+                delivery_results = await _get_delivery_router().deliver(
+                    record,
+                    targets,
+                    chat_id=cur_chat_id,
+                    target_folder=target_folder,
+                    open_after_save=open_on_device,
+                    caption=description or record.filename,
+                )
+            return json.dumps(
+                {
+                    "file_id": record.file_id,
+                    "filename": record.filename,
+                    "format": record.fmt,
+                    "size_bytes": record.size_bytes,
+                    "delivery_results": delivery_results,
+                },
+                ensure_ascii=False,
+            )
+
+        if name == "send_file_to_device":
+            from sakura_core.artifact_store import get_store as _get_artifact_store
+            from sakura_core.delivery_router import get_router as _get_delivery_router
+
+            tctx = _TURN_CONTEXT.get()
+            cur_channel = tctx.get("channel")
+            cur_chat_id = _resolve_turn_chat_id(cur_channel, tctx.get("chat_id"))
+            file_ref = str(args.get("file_ref") or "latest").strip()
+            raw_targets = args.get("target_devices") or []
+            if isinstance(raw_targets, str):
+                targets = [raw_targets]
+            else:
+                targets = [str(x).strip() for x in raw_targets if str(x).strip()]
+            if not targets:
+                return "Не указаны целевые устройства (target_devices)."
+            target_folder = str(args.get("target_folder") or "downloads")
+            open_on_device = bool(args.get("open_on_device", False))
+
+            store = _get_artifact_store()
+            record = await asyncio.to_thread(store.find, file_ref, source_chat_id=cur_chat_id)
+            if record is None:
+                return f"Файл по ссылке '{file_ref}' не найден в реестре артефактов."
+            delivery_results = await _get_delivery_router().deliver(
+                record,
+                targets,
+                chat_id=cur_chat_id,
+                target_folder=target_folder,
+                open_after_save=open_on_device,
+                caption=record.description or record.filename,
+            )
+            return json.dumps(
+                {
+                    "file_id": record.file_id,
+                    "filename": record.filename,
+                    "size_bytes": record.size_bytes,
+                    "delivery_results": delivery_results,
+                },
+                ensure_ascii=False,
+            )
+
+        if name == "list_generated_files":
+            import datetime as _dt
+            from sakura_core.artifact_store import get_store as _get_artifact_store
+
+            tctx = _TURN_CONTEXT.get()
+            cur_chat_id = _resolve_turn_chat_id(tctx.get("channel"), tctx.get("chat_id"))
+            limit = int(args.get("limit") or 10)
+            query = str(args.get("query") or "").strip() or None
+            items = await asyncio.to_thread(
+                _get_artifact_store().list_artifacts,
+                limit=limit,
+                query=query,
+            )
+            if not items:
+                return "Сгенерированных файлов пока нет."
+            lines = []
+            for it in items:
+                ts = _dt.datetime.fromtimestamp(it.created_at).strftime("%Y-%m-%d %H:%M")
+                desc = f" — {it.description}" if it.description else ""
+                lines.append(f"{it.file_id} | {it.filename} ({it.fmt}, {it.size_bytes} Б, {ts}){desc}")
+            return "\n".join(lines)
+
+        if name == "list_available_devices":
+            from sakura_core.delivery_router import get_router as _get_delivery_router
+
+            devices = _get_delivery_router().list_devices()
+            return json.dumps([d.to_dict() for d in devices], ensure_ascii=False)
+
         return f"Неизвестный инструмент: {name}"
     except Exception as e:
         log.warning(f"[tool:{name}] {type(e).__name__}: {e}")
@@ -2163,7 +2382,8 @@ def _call_generate_compat(gen_fn, contents, **kwargs) -> dict:
 async def ask_gemini(
     user_message: str, save_history: bool = True, history_limit: int = 60,
     chain=None, *, extra_system: str = "", search: bool | None = None,
-    channel: str | None = None, third_party: Optional[bool] = None,
+    channel: str | None = None, chat_id: int | str | None = None,
+    third_party: Optional[bool] = None,
     is_forwarded: bool = False, situation=None, advisory: bool = False,
 ) -> str:
     """Ответ Сакуры с характером, историей и (при необходимости) поиском.
@@ -2290,6 +2510,10 @@ async def ask_gemini(
         user_message, extra_system=turn_extra, history_limit=history_limit,
         channel=channel,
     )
+    _turn_ctx_tok = _TURN_CONTEXT.set({
+        "channel": channel,
+        "chat_id": _resolve_turn_chat_id(channel, chat_id),
+    })
     try:
         _t_prep = _t_mono() - _t0
         if _im_turn:
@@ -2366,6 +2590,8 @@ async def ask_gemini(
     except Exception as e:
         log.error(f"[ask_gemini] {e}")
         reply = ""
+    finally:
+        _TURN_CONTEXT.reset(_turn_ctx_tok)
 
     if search_sources and reply and wants_sources(user_message):
         reply += format_sources(search_sources, limit=3)

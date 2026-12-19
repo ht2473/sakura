@@ -747,6 +747,10 @@ class Agent:
                     # в потоке, цикл сокета читает дальше.
                     spawn(self._vision_capture(data, peer), name="vision-capture")
 
+                elif kind == "deliver_file":
+                    # Приём файла от VPS — фоновой задачей, чтобы не блокировать heartbeat WS.
+                    spawn(self._handle_deliver_file(data, peer), name="deliver-file")
+
                 elif kind == "tts_chunk":
                     turn_id = data.get("turn_id")
                     if turn_id and turn_id in getattr(self, "_interrupted_tts_turns", ()):
@@ -1345,6 +1349,18 @@ class Agent:
         if not ba.start(task_id, str(fields.get("goal") or ""), fields.get("start_url")):
             return R.noop("задача уже выполняется")
         return R.done("задача в браузере начата")
+
+    async def _handle_deliver_file(self, data: dict, peer) -> None:
+        from desktop.core.file_receiver import receive_file
+
+        result = await receive_file(data)
+        ack = result.to_ack(config.DEVICE_ID)
+        target_ws = peer or getattr(self, "_ws", None)
+        if target_ws is not None:
+            try:
+                await target_ws.send(json.dumps(ack, ensure_ascii=False))
+            except Exception as exc:
+                log.warning("[file_receiver] не удалось отправить delivery_ack: %s", exc)
 
     async def _send_result(self, cmd_id: str | None, res: dict, extra: dict | None = None):
         """command_result серверу: {ok, status, detail} + доп. поля. Без id — некуда отвечать."""
