@@ -222,12 +222,29 @@ describe("музыкальный плеер", () => {
     test("текст песни открывается на экране, без текста — понятная ошибка", async () => {
       const { core, m } = setup();
       await m.getState().command("ym_play", { tracks: [ym(1)] });
-      core.handlers.media_yandex = (p) => (p.op === "lyrics" ? { text: "строка" } : { ok: true });
+      core.handlers.media_yandex = (p) => (p.op === "lyrics_synced"
+        ? { synced: false, lines: [], text: "строка" } : { ok: true });
       await m.getState().showLyrics();
-      expect(m.getState().yandexShow).toEqual({ view: "lyrics", title: "Y1", text: "строка" });
-      core.handlers.media_yandex = () => ({ text: null });
+      expect(ops(core, "lyrics_synced").map((c) => c.payload.id)).toEqual(["ym:1"]);
+      expect(m.getState().yandexShow).toEqual({
+        view: "lyrics", title: "Y1 — A", text: "строка", synced: false, lines: [],
+      });
+      m.getState().setYandexShow(null);
+      core.handlers.media_yandex = () => ({ synced: false, lines: [], text: null });
       await m.getState().showLyrics();
+      expect(m.getState().yandexShow).toBeNull();
       expect(m.getState().error).toBe("У этой песни нет текста");
+    });
+
+    test("караоке сохраняет время строк и собирает текст при отсутствии отдельного поля", async () => {
+      const { core, m } = setup();
+      await m.getState().command("ym_play", { tracks: [ym(1)] });
+      const lines = [{ time: 0, text: "Куплет" }, { time: 12.5, text: "Припев" }];
+      core.handlers.media_yandex = () => ({ synced: true, lines });
+      await m.getState().showLyrics();
+      expect(m.getState().yandexShow).toEqual({
+        view: "lyrics", title: "Y1 — A", text: "Куплет\nПрипев", synced: true, lines,
+      });
     });
 
     test("станция при перемешивании считает оставшиеся треки по порядку игры", async () => {

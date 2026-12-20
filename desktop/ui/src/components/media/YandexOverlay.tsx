@@ -6,7 +6,7 @@ import { Mic2, Music2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useMediaClient, useMusic } from "../../media/MediaContext";
-import { fmtTime, type LyricLine } from "../../media/types";
+import { fmtTime, type LyricLine, type YandexShow } from "../../media/types";
 import { MusicView } from "./MusicView";
 
 const SING_COOLDOWN_MS = 4500;
@@ -125,21 +125,21 @@ function SyncedLyrics({ lines, singAlong }: { lines: LyricLine[]; singAlong: boo
 
 export function YandexOverlay() {
   const show = useMusic((s) => s.yandexShow);
+  if (!show) return null;
+  // Подпевание действует только пока открыт экран текста песни.
+  return <OverlayContent key={show.view} show={show} />;
+}
+
+function OverlayContent({ show }: { show: YandexShow }) {
   const close = useMusic((s) => s.setYandexShow);
   const [singAlong, setSingAlong] = useState(false);
 
   useEffect(() => {
-    if (!show) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(null); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [show, close]);
+  }, [close]);
 
-  useEffect(() => {
-    if (!show || show.view !== "lyrics") setSingAlong(false);
-  }, [show]);
-
-  if (!show) return null;
   const lyrics = show.view === "lyrics";
   const synced = lyrics && show.synced && show.lines && show.lines.length > 0;
   return (

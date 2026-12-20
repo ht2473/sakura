@@ -89,5 +89,5 @@ test("со встроенной Яндекс.Музыкой в медиатек�
   });
   expect(screen.queryByText("Альбомы")).toBeNull();
   expect(screen.queryByLabelText("Пересканировать папки")).toBeNull();
-  expect(screen.getByText("Моя волна")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Моя волна" })).toBeTruthy();
 });
