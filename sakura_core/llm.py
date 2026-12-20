@@ -11,7 +11,7 @@ generate() / stream_tokens().
 from __future__ import annotations
 
 import asyncio
-from sakura_core import dialogue_sources, reply_checks, spending, verified_dialogue
+from sakura_core import conversation_style, dialogue_sources, reply_checks, spending, verified_dialogue
 import contextvars
 import inspect
 import json
@@ -1858,10 +1858,12 @@ def _im_note(channel: str | None, user_message: str) -> None:
         log.warning("[llm] заметка режима: %s", type(e).__name__)
 
 
-def _dialogue_mode(query, contents):
+def _dialogue_hints(query, contents, *, guest=False):
     prior = [p.text for c in contents[:-1] if getattr(c, "role", None) == "user"
              for p in c.parts if getattr(p, "text", None)]
-    return verified_dialogue.select_mode(query, prior)
+    mode = verified_dialogue.select_mode(query, prior)
+    return mode, (conversation_style.guidance(query, prior, guest=guest)
+                  + reply_checks.guidance(query) + verified_dialogue.instruction(mode))
 
 
 def _build_contents(
@@ -2601,9 +2603,8 @@ async def ask_gemini(
     awaiting_device = False
     mode = ""
     if save_history and not (_im_turn or is_3p):
-        full_system += reply_checks.guidance(user_message)
-        mode = _dialogue_mode(user_message, contents)
-        full_system += verified_dialogue.instruction(mode)
+        mode, hints = _dialogue_hints(user_message, contents)
+        full_system += hints
     _turn_ctx_tok = _TURN_CONTEXT.set({
         "channel": channel,
         "chat_id": _resolve_turn_chat_id(channel, chat_id),
@@ -2928,7 +2929,7 @@ async def ask_gemini_voice(
     )
 
     if not _im_voice:
-        full_system += reply_checks.guidance(user_message)
+        full_system += reply_checks.guidance(user_message) + conversation_style.guidance(user_message)
     voice_chain = config.VOICE_MODEL_CHAIN
     if _im_voice:
         voice_chain = tuple(voice_chain) if _INTIMATE_FALLBACK_MODEL in voice_chain else tuple(voice_chain) + (_INTIMATE_FALLBACK_MODEL,)
@@ -3096,9 +3097,8 @@ async def ask_gemini_as_guest(
     try:
         full_system = await asyncio.to_thread(_build_guest_system, role, user_name, user_id)
         contents    = await asyncio.to_thread(_build_guest_contents, user_id, user_message)
-        mode = _dialogue_mode(user_message, contents)
-        full_system += reply_checks.guidance(user_message)
-        full_system += verified_dialogue.instruction(mode)
+        mode, hints = _dialogue_hints(user_message, contents, guest=True)
+        full_system += hints
 
         gen_meta: dict = {}
         gen_kwargs = {

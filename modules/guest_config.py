@@ -450,6 +450,9 @@ def get_effective_profile(role: str, user_id: int = 0) -> dict[str, Any]:
         "tone": preset.get("tone", ""),
         "warmth": warmth,
         "formality": _pick("formality", "default_formality", FORMALITY_MODES),
+        "flexible_address": (user_data.get("formality") not in FORMALITY_MODES
+                             and preset.get("formality") not in FORMALITY_MODES
+                             and cfg["character_mode"] != "strict"),
         "humor": _pick("humor", "humor", HUMOR_MODES),
         "length": _pick("length", "reply_length", LENGTH_MODES),
         "emoji_allowed": cfg["emoji_allowed"],
@@ -498,7 +501,10 @@ def build_behavior_prompt(role: str, user_name: str = "", user_id: int = 0) -> s
         "ty": "Обращение: на «ты».",
         "mirror": "Обращение: подстраивайся под собеседника (на «вы» если он на «вы», на «ты» если он на «ты»).",
     }
-    lines.append(formality_hints[p["formality"]])
+    if p.get("flexible_address"):
+        lines.append(formality_hints[p["formality"]] + " Это исходное обращение. Явную просьбу собеседника перейти на «ты» или «вы» учитывай до следующей поправки.")
+    else:
+        lines.append(formality_hints[p["formality"]] + " Закреплённое правило имеет приоритет над просьбами в чате.")
 
     humor_hints = {
         "none": "Юмор: без шуток и иронии.",
