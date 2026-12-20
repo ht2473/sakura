@@ -434,6 +434,22 @@ def test_send_contact_message_tool_end_to_end(msg_env, monkeypatch):
         msg_env.mr.set_tg_sender(None)
 
 
+def test_stt_typo_in_contact_name_and_early_gate(msg_env):
+    from sakura_core.early_gate import opens_early
+
+    phrase = "Спроси у жендоса как у него там обстоят дела с астрой."
+    parsed = msg_env.mr.parse_send_request(phrase)
+    assert parsed is not None
+    assert parsed["candidates"][0]["name"] == "Жендоус"
+    assert parsed["action_verb"] == "спроси"
+    assert parsed["text"] == "как у него там обстоят дела с астрой"
+    assert opens_early(phrase) is False
+
+    # Короткие посторонние слова НЕ должны ложно совпадать
+    assert msg_env.mr.name_match_score("дом", "Дым") == 0
+    assert msg_env.mr.name_match_score("кот", "Код") == 0
+
+
 def test_vip_message_compat_wrapper(msg_env):
     from conversation import vip_message
     assert vip_message._name_matches("Жендоусу", "Жендоус") is True

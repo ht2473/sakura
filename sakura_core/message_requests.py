@@ -242,8 +242,24 @@ def _ru_stem(word: str) -> str:
     return w
 
 
+def _edit_distance(a: str, b: str) -> int:
+    """Расстояние Левенштейна с ранней отсечкой для STT-опечаток."""
+    if a == b:
+        return 0
+    if not a or not b:
+        return max(len(a), len(b))
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            curr.append(min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1]
+
+
 def name_match_score(token: str, target_name: str) -> int:
-    """0 — нет совпадения, 1 — основа, 2 — падежная форма, 3 — точное."""
+    """0 — нет совпадения, 1 — основа, 2 — падежная форма / STT-опечатка, 3 — точное."""
     t = _norm(token)
     n = _norm(target_name)
     if not t or not n or len(t) < 2 or len(n) < 2:
@@ -252,14 +268,23 @@ def name_match_score(token: str, target_name: str) -> int:
         return 3
     if len(n) < 3 or len(t) < 3:
         return 0
+    st = _ru_stem(t)
+    sn = _ru_stem(n)
     # Падежные формы: «Жендоусу» ↔ «Жендоус», «Диме» ↔ «Дима», «Евгению» ↔ «Евгений»
-    if _ru_stem(t) == _ru_stem(n) and len(_ru_stem(n)) >= 3 and abs(len(t) - len(n)) <= 2:
+    if st == sn and len(sn) >= 3 and abs(len(t) - len(n)) <= 2:
         return 2
     if len(n) >= 4 and len(t) >= 4 and abs(len(t) - len(n)) <= 2:
         stem_len = max(3, len(n) - 1)
         if n[:stem_len] == t[:stem_len]:
             return 2
-        if n[: max(3, len(n) - 2)] == t[: max(3, len(n) - 2)] and len(n) >= 5:
+    # Нечёткое совпадение для ошибок распознавания голоса: «жендоса» ↔ «Жендоус»
+    min_stem = min(len(st), len(sn))
+    if min_stem >= 5:
+        dist = _edit_distance(st, sn)
+        if dist == 1 or (min_stem >= 8 and dist <= 2):
+            return 2
+    if len(n) >= 5 and len(t) >= 5 and abs(len(t) - len(n)) <= 2:
+        if n[: max(3, len(n) - 2)] == t[: max(3, len(n) - 2)]:
             return 1
     return 0
 
