@@ -445,9 +445,15 @@ def test_stt_typo_in_contact_name_and_early_gate(msg_env):
     assert parsed["text"] == "как у него там обстоят дела с астрой"
     assert opens_early(phrase) is False
 
+    # Гласные ошибки STT: «жандоса» / «жиндос» ↔ «Жендоус» (единый согласный скелет «жндс»)
+    for variant in ("жендоса", "жандоса", "жиндосу", "жендоусу"):
+        p = msg_env.mr.parse_send_request(f"Спроси у {variant} как дела")
+        assert p is not None and p["candidates"][0]["name"] == "Жендоус", variant
+
     # Короткие посторонние слова НЕ должны ложно совпадать
     assert msg_env.mr.name_match_score("дом", "Дым") == 0
     assert msg_env.mr.name_match_score("кот", "Код") == 0
+    assert msg_env.mr.name_match_score("маша", "Миша") == 0
 
 
 def test_vip_message_compat_wrapper(msg_env):

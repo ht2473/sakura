@@ -258,6 +258,15 @@ def _edit_distance(a: str, b: str) -> int:
     return prev[-1]
 
 
+_VOWELS_RX = re.compile(r"[аеёиоуыэюяaeiouy]+")
+
+
+def _consonant_skeleton(word: str) -> str:
+    """Согласный скелет слова для устойчивости к безударным гласным в STT («жандос» == «жендоус» → «жндс»)."""
+    w = _VOWELS_RX.sub("", _ru_stem(word))
+    return re.sub(r"(.)\1+", r"\1", w)
+
+
 def name_match_score(token: str, target_name: str) -> int:
     """0 — нет совпадения, 1 — основа, 2 — падежная форма / STT-опечатка, 3 — точное."""
     t = _norm(token)
@@ -277,6 +286,11 @@ def name_match_score(token: str, target_name: str) -> int:
         stem_len = max(3, len(n) - 1)
         if n[:stem_len] == t[:stem_len]:
             return 2
+    # Согласный скелет для ошибок гласных STT: «жандоса» / «жиндос» ↔ «Жендоус»
+    sk_t = _consonant_skeleton(t)
+    sk_n = _consonant_skeleton(n)
+    if len(sk_n) >= 4 and sk_t == sk_n and t[0] == n[0] and abs(len(st) - len(sn)) <= 2:
+        return 2
     # Нечёткое совпадение для ошибок распознавания голоса: «жендоса» ↔ «Жендоус»
     min_stem = min(len(st), len(sn))
     if min_stem >= 5:
