@@ -39,6 +39,17 @@ _LOCK = threading.RLock()
 TG_DRAFT_TTL_S = 180.0
 VOICE_DRAFT_TTL_S = 90.0
 
+_tg_sender: Optional[Callable[[int, str], Any]] = None
+
+
+def set_tg_sender(fn: Optional[Callable[[int, str], Any]]) -> None:
+    global _tg_sender
+    _tg_sender = fn
+
+
+def get_tg_sender() -> Optional[Callable[[int, str], Any]]:
+    return _tg_sender
+
 _ROLE_LABELS = {
     "vip": "VIP",
     "trusted": "доверенный",
@@ -48,16 +59,58 @@ _ROLE_LABELS = {
 }
 
 _SEND_VERBS = (
+    # отправка / сообщение
     "напиши", "напишите", "написать",
     "отправь", "отправьте", "отправить",
     "передай", "передайте", "передать",
-    "скинь", "скиньте", "кинь",
+    "скинь", "скиньте", "кинь", "киньте",
     "сообщи", "сообщите",
     "скажи", "скажите",
+    "черкани", "черкни", "черкните", "черкнуть",
+    "чиркани", "чиркни", "чиркните",
+    "отпиши", "отпишите", "отпишись", "отписаться",
+    "маякни", "маякните", "маякнуть",
+    "стукни", "стукните",
+    "предупреди", "предупредите",
+    "оповести", "оповестите", "уведоми", "уведомите",
+    "свяжись", "свяжитесь",
+    "ответь", "ответьте",
+    "напомни", "напомните",
+    # вопросы
+    "спроси", "спросите", "спросить",
+    "переспроси", "переспросите",
+    "узнай", "узнайте", "узнать",
+    "уточни", "уточните", "уточнить",
+    "поинтересуйся", "поинтересуйтесь",
+    "выясни", "выясните",
+    # социальные действия
+    "поздравь", "поздравьте",
+    "поблагодари", "поблагодарите",
+    "поздоровайся", "поздоровайтесь",
+    "попрощайся", "попрощайтесь",
+    "пожелай", "пожелайте",
+    "подбодри", "подбодрите",
+    "позови", "позовите",
+    "пригласи", "пригласите",
+    "попроси", "попросите",
+    "извинись", "извинитесь",
+    "дай знать",
 )
 
+# Глаголы, которые осмысленны даже без отдельного текста («поздоровайся с Жендоусом»)
+_STANDALONE_ACTION_VERBS = {
+    "поздоровайся": "поздоровайся тепло от имени Мастера",
+    "поздоровайтесь": "поздоровайся тепло от имени Мастера",
+    "попрощайся": "попрощайся от имени Мастера",
+    "попрощайтесь": "попрощайся от имени Мастера",
+    "поблагодари": "поблагодари от имени Мастера",
+    "поблагодарите": "поблагодари от имени Мастера",
+    "извинись": "извинись от имени Мастера",
+    "извинитесь": "извинись от имени Мастера",
+}
+
 _SEND_VERB_RX = re.compile(
-    r"(?<!\w)(?:" + "|".join(_SEND_VERBS) + r")(?!\w)",
+    r"(?<!\w)(?:" + "|".join(re.escape(v) for v in _SEND_VERBS) + r")(?!\w)",
     re.IGNORECASE,
 )
 
@@ -130,6 +183,7 @@ class MessageDraft:
     mode: str = "literal"          # literal | sakura
     state: str = "confirm"         # confirm | awaiting_text | awaiting_edit | choose_recipient
     auto_send: bool = False
+    action_verb: str = "напиши"
     candidates: list[dict] = field(default_factory=list)
     source: str = "telegram"       # telegram | voice
     until: float = 0.0
@@ -337,16 +391,20 @@ def _clean_message_body(body: str) -> str:
     s = _FORCE_CONFIRM_RX.sub(" ", s)
     s = _FORCE_INSTANT_RX.sub(" ", s)
     s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"^(?:пожалуйста|пож|пару\s+слов|пару\s+строк|ему|ей|им)[,.\s]+", "", s, flags=re.IGNORECASE).strip()
     s = re.sub(r"^[,.:;!\-—\s]+", "", s)
-    s = re.sub(r"^(?:чтобы|что|будто)\s+", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"^(?:чтобы|что|будто|про\s+то\s+что)\s+", "", s, flags=re.IGNORECASE)
     s = s.strip(" ,.")
     # Если весь текст обёрнут в кавычки — снимаем внешние кавычки
     if len(s) >= 2 and ((s[0] == "«" and s[-1] == "»") or (s[0] == '"' and s[-1] == '"')):
         s = s[1:-1].strip()
     # Убираем одиночные висячие кавычки на краях
     s = s.strip("«»\"").strip()
-    # Если остался явный trailing предлог от вырезанного «в тг» — чистим
-    s = re.sub(r"\s+(?:в|на|для|ему|ей)\s*$", "", s, flags=re.IGNORECASE).strip(" ,.")
+    # Убираем висячие предлоги на краях («спроси у Жендоуса ...» / «поздоровайся с ...»)
+    s = re.sub(r"^(?:у|с|со|к|ко|перед|для|от|про)\s+", "", s, flags=re.IGNORECASE).strip(" ,.")
+    s = re.sub(r"\s+(?:в|на|для|ему|ей|у|с|со|перед)$", "", s, flags=re.IGNORECASE).strip(" ,.")
+    if re.fullmatch(r"(?:у|с|со|к|ко|перед|для|от|в|на|про|ему|ей|им)", s, flags=re.IGNORECASE):
+        return ""
     return s
 
 
@@ -386,12 +444,13 @@ def parse_send_request(text: str, contacts: Optional[list[dict]] = None) -> Opti
         vm = _SEND_VERB_RX.search(stripped)
         if not vm or vm.start() > 24:
             return None
-        # Не перехватываем вопросы («ты написала Жене?», «что я написал»)
-        if stripped.endswith("?") and vm.group(0).lower() in ("напиши", "передай", "отправь", "скинь", "скажи"):
+        # Не перехватываем вопросы в прошедшем времени («ты написала Жене?», «что я спросил»)
+        if stripped.endswith("?"):
             prefix = stripped[: vm.start()].strip()
-            if not re.match(r"^(?:(?:в|на)\s+\w+|можешь\s+)?$", prefix, re.IGNORECASE):
+            if not re.match(r"^(?:(?:в|на)\s+\w+|можешь\s+|сможешь\s+)?$", prefix, re.IGNORECASE):
                 return None
 
+    verb_low = vm.group(0).lower().strip()
     if _SAKURA_MODE_RX.search(stripped):
         mode = "sakura"
     elif _LITERAL_MODE_RX.search(stripped):
@@ -442,8 +501,13 @@ def parse_send_request(text: str, contacts: Optional[list[dict]] = None) -> Opti
     m_colon = re.match(r"^\s*[,.:;!\-—]*\s*(.+)$", body_raw, re.DOTALL)
     body = _clean_message_body(m_colon.group(1) if m_colon else body_raw)
 
-    # Убираем повторный глагол в начале («можешь написать: передай ...» оставляем как есть, но «пожалуйста» чистим)
-    body = re.sub(r"^(?:пожалуйста|пож|ему|ей|им)[,.\s]+", "", body, flags=re.IGNORECASE).strip()
+    # Убираем повторный служебный оборот/вежливость в начале
+    body = re.sub(r"^(?:пожалуйста|пож|пару\s+слов|пару\s+строк|ему|ей|им)[,.\s]+", "", body, flags=re.IGNORECASE).strip()
+
+    # Для «поздоровайся с Жендоусом» / «поблагодари Диму» без отдельного текста — смысл уже в глаголе
+    if not body and verb_low in _STANDALONE_ACTION_VERBS:
+        body = _STANDALONE_ACTION_VERBS[verb_low]
+        mode = "sakura"
 
     if _FORCE_CONFIRM_RX.search(stripped):
         auto_send = False
@@ -460,6 +524,7 @@ def parse_send_request(text: str, contacts: Optional[list[dict]] = None) -> Opti
         "text": body,
         "mode": mode,
         "auto_send": auto_send,
+        "action_verb": verb_low,
     }
 
 
@@ -497,13 +562,17 @@ async def rewrite_draft_as_sakura(draft: MessageDraft, *, variation: bool = Fals
         if variation and draft.draft_text and draft.draft_text != draft.raw_text
         else ""
     )
+    verb_ctx = (draft.action_verb or "напиши").strip()
     prompt = (
-        f"Мастер попросил тебя написать сообщение для «{draft.recipient_name}» в своём стиле "
-        f"(ты — Сакура, помощница Мастера, говоришь от своего лица, в женском роде).\n"
-        f"Что нужно передать: {draft.raw_text}{prev_hint}\n\n"
-        f"Напиши готовое короткое живое сообщение напрямую собеседнику — строго передав суть просьбы Мастера, "
-        f"в своём характере и с учётом отношения к этому человеку. "
-        f"Не добавляй кавычек, пояснений, подписей и не раскрывай личных секретов Мастера."
+        f"Мастер попросил тебя выполнить просьбу ({verb_ctx}) для собеседника «{draft.recipient_name}» "
+        f"в своём стиле.\n"
+        f"Суть просьбы Мастера: {draft.raw_text}{prev_hint}\n\n"
+        f"Строгие правила:\n"
+        f"— Пиши от СВОЕГО лица (женский род: «пишу», «спрашиваю», «передаю»). НЕ называй себя словом «Сакура».\n"
+        f"— Слова Мастера от первого лица («я», «мой», «мне», «калибрую», «проверяю») ОБЯЗАТЕЛЬНО переводи "
+        f"в третье лицо о Мастере («Мастер сейчас проверяет…», «он калибрует…»). Не приписывай действия Мастера себе!\n"
+        f"— Если просьба — вопрос («спроси», «узнай», «уточни»), задай прямой живой вопрос.\n"
+        f"— Выдай ТОЛЬКО готовое короткое сообщение напрямую собеседнику — без кавычек, без пояснений и без секретов Мастера."
     )
 
     api_key, key_source = config.get_guest_key()
@@ -708,6 +777,7 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
     body = parsed["text"]
     mode = parsed["mode"]
     auto_send = bool(parsed.get("auto_send", False))
+    action_verb = parsed.get("action_verb", "напиши")
 
     if len(candidates) > 1:
         draft = _set_pending(MessageDraft(
@@ -720,6 +790,7 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
             mode=mode,
             state="choose_recipient",
             auto_send=auto_send,
+            action_verb=action_verb,
             candidates=candidates,
             source=src,
             until=time.monotonic() + _ttl_for(src),
@@ -738,6 +809,7 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
         mode=mode,
         state=state,
         auto_send=auto_send,
+        action_verb=action_verb,
         source=src,
         until=time.monotonic() + _ttl_for(src),
     ))
@@ -746,6 +818,65 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
     if state == "confirm" and mode == "sakura":
         return Reply(actions=(("msg_rewrite_draft", draft.id),))
     return Reply(text=voice_preview_text(draft), send_draft_id=draft.id)
+
+
+async def send_contact_message_tool(
+    recipient: str,
+    text: str,
+    intent: str = "напиши",
+    mode: Optional[str] = None,
+) -> str:
+    """Безопасный вызов отправки сообщения контакту из LLM Function Calling."""
+    contacts = await asyncio.to_thread(_load_contacts)
+    cands, _ = _match_contact_in_text(recipient or "", contacts)
+    if not cands:
+        names = ", ".join(c["name"] for c in contacts if c["role"] != "blocked")[:200]
+        return f"Контакт «{recipient}» не найден. Доступные контакты: {names or 'список пуст'}."
+    if len(cands) > 1:
+        opts = ", ".join(f"{c['name']} ({_ROLE_LABELS.get(c['role'], c['role'])})" for c in cands)
+        return f"Найдено несколько подходящих контактов: {opts}. Уточни у Мастера, кому именно отправить."
+
+    c = cands[0]
+    body = _clean_message_body(text or "")
+    if not body:
+        return f"Не указан текст сообщения для {c['name']}. Спроси у Мастера, что передать."
+
+    from modules import guest_config
+    cfg = await asyncio.to_thread(guest_config.load)
+    eff_mode = mode if mode in ("sakura", "literal") else cfg.get("default_send_mode", "sakura")
+    confirm_needed = bool(cfg.get("send_confirm", False))
+
+    draft = MessageDraft(
+        id=_new_draft_id(),
+        recipient_id=c["user_id"],
+        recipient_name=c["name"],
+        recipient_role=c["role"],
+        raw_text=body,
+        draft_text=_capitalize_first(body) if eff_mode == "literal" else body,
+        mode=eff_mode,
+        state="confirm",
+        auto_send=not confirm_needed,
+        action_verb=(intent or "напиши").strip(),
+        source="telegram",
+        until=time.monotonic() + TG_DRAFT_TTL_S,
+    )
+
+    if eff_mode == "sakura":
+        draft.draft_text = await rewrite_draft_as_sakura(draft)
+
+    if confirm_needed:
+        _set_pending(draft)
+        return (
+            f"Черновик для {draft.recipient_name} готов, но включено подтверждение. "
+            f"Спроси у Мастера подтверждение на отправку точного текста: «{draft.draft_text}»."
+        )
+
+    sender = get_tg_sender()
+    if sender is None:
+        return "Telegram-отправитель сейчас недоступен."
+
+    await deliver_draft(draft, sender)
+    return f"Сообщение успешно отправлено контакту {draft.recipient_name} в Telegram. Ответь Мастеру кратко: «Отправила.»"
 
 
 # ── aiogram-обёртки для Telegram ─────────────────────────────────────

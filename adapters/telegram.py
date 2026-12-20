@@ -77,6 +77,9 @@ if not TELEGRAM_TOKEN:
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
+from sakura_core.message_requests import set_tg_sender as _set_tg_sender
+_set_tg_sender(lambda uid, txt: bot.send_message(uid, txt))
+
 # ── Send utilities ─────────────────────────────────────────────
 
 from sakura_core.send import (

@@ -349,6 +349,91 @@ def test_wants_llm_orchestration_allows_long_contact_message(msg_env):
     assert wants_llm_orchestration(long_msg) is False
 
 
+@pytest.mark.parametrize("phrase,expected_name,expected_verb,expected_text", [
+    ("спроси у Жендоуса, когда он будет", "Жендоус", "спроси", "когда он будет"),
+    ("черкани Жендоусу, что я опоздаю", "Жендоус", "черкани", "я опоздаю"),
+    ("чиркни Диме пару слов, что скоро буду", "Дима", "чиркни", "скоро буду"),
+    ("маякни Диме, что вышел", "Дима", "маякни", "вышел"),
+    ("уточни у Олега во сколько встреча", "Олег", "уточни", "во сколько встреча"),
+    ("предупреди Жендоуса что задерживаюсь", "Жендоус", "предупреди", "задерживаюсь"),
+    ("поздоровайся с Жендоусом", "Жендоус", "поздоровайся", "поздоровайся тепло от имени Мастера"),
+    ("поблагодари Диму", "Дима", "поблагодари", "поблагодари от имени Мастера"),
+])
+def test_broad_natural_phrasings(msg_env, phrase, expected_name, expected_verb, expected_text):
+    parsed = msg_env.mr.parse_send_request(phrase)
+    assert parsed is not None, f"не распозналась фраза: {phrase!r}"
+    assert parsed["candidates"][0]["name"] == expected_name
+    assert parsed["action_verb"] == expected_verb
+    assert parsed["text"] == expected_text
+
+
+@pytest.mark.parametrize("phrase", [
+    "узнай погоду на завтра",
+    "поздоровайся",
+    "ты спросила Жендоуса?",
+    "спроси у себя",
+])
+def test_broad_verbs_ignore_non_contact_phrases(msg_env, phrase):
+    assert msg_env.mr.parse_send_request(phrase) is None
+
+
+def test_rewrite_prompt_fixes_master_pov_and_name(msg_env, monkeypatch):
+    from sakura_core import llm
+
+    monkeypatch.setenv("TTS_API_KEY", "voice-free-key")
+    seen_prompt = {}
+
+    async def fake_generate(prompt, **kw):
+        seen_prompt["text"] = prompt
+        return "Привет! Мастер сейчас проверяет, как я отправляю сообщения, и калибрует часы."
+
+    monkeypatch.setattr(llm, "generate", fake_generate)
+    mr = msg_env.mr
+    mr.try_handle_message_request("спроси у Жендоуса, когда он будет", surface="telegram")
+    draft = mr.get_pending()
+    asyncio.run(mr.rewrite_draft_as_sakura(draft))
+    assert "третье лицо о Мастере" in seen_prompt["text"]
+    assert "НЕ называй себя словом «Сакура»" in seen_prompt["text"]
+    assert "(спроси)" in seen_prompt["text"]
+
+
+def test_send_contact_message_tool_end_to_end(msg_env, monkeypatch):
+    from sakura_core import llm
+
+    monkeypatch.setenv("TTS_API_KEY", "voice-free-key")
+
+    async def fake_generate(prompt, **kw):
+        return "Привет, подскажи, ты скоро будешь?"
+
+    monkeypatch.setattr(llm, "generate", fake_generate)
+    sent = []
+
+    async def _send(uid, txt):
+        sent.append((uid, txt))
+
+    msg_env.mr.set_tg_sender(_send)
+    try:
+        # Успешная автоотправка
+        out = asyncio.run(msg_env.mr.send_contact_message_tool("Жендоусу", "ты скоро будешь?", intent="спроси"))
+        assert "отправлено" in out.lower()
+        assert sent == [(1001, "Привет, подскажи, ты скоро будешь?")]
+        assert msg_env.users.get_guest_history(1001)[-1]["text"] == "Привет, подскажи, ты скоро будешь?"
+
+        # Неизвестный и заблокированный контакты отклоняются
+        assert "не найден" in asyncio.run(msg_env.mr.send_contact_message_tool("Несуществующему", "привет"))
+        assert "не найден" in asyncio.run(msg_env.mr.send_contact_message_tool("Спамеру", "привет"))
+
+        # При send_confirm=True создаётся черновик, сообщение НЕ уходит сразу
+        sent.clear()
+        msg_env.gc.update(send_confirm=True)
+        out2 = asyncio.run(msg_env.mr.send_contact_message_tool("Диме", "скоро буду", intent="предупреди"))
+        assert "подтверждение" in out2.lower()
+        assert sent == []
+        assert msg_env.mr.get_pending() is not None
+    finally:
+        msg_env.mr.set_tg_sender(None)
+
+
 def test_vip_message_compat_wrapper(msg_env):
     from conversation import vip_message
     assert vip_message._name_matches("Жендоусу", "Жендоус") is True

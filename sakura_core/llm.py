@@ -2051,6 +2051,22 @@ def _mind_tools():
             ),
         ),
         _t.FunctionDeclaration(
+            name="send_contact_message",
+            description=(
+                "Отправить, написать, спросить, передать, черкануть или уточнить что-то известному контакту "
+                "(VIP, доверенному, Химари, гостю) в Telegram от лица Сакуры в любой свободной формулировке."
+            ),
+            parameters=_t.Schema(
+                type="OBJECT",
+                required=["recipient", "text"],
+                properties={
+                    "recipient": _t.Schema(type="STRING", description="Имя контакта, которому нужно написать/спросить (например 'Жендоус', 'Дима')"),
+                    "text": _t.Schema(type="STRING", description="Суть сообщения или вопроса, который нужно передать"),
+                    "intent": _t.Schema(type="STRING", description="Характер просьбы: напиши, спроси, уточни, предупреди, поздоровайся, поздравь, поблагодари"),
+                },
+            ),
+        ),
+        _t.FunctionDeclaration(
             name="execute_action",
             description="Выполнить безопасную команду на ПК или сервере естественной фразой (музыка, громкость, приложение, задача, расписание). Опасные действия требуют явного подтверждения Мастера.",
             parameters=_t.Schema(
@@ -2234,6 +2250,14 @@ async def _run_mind_tool(name: str, args: dict) -> str:
             if not ok:
                 return f"Не удалось выполнить {action_id}."
             return str(res[0] if isinstance(res, tuple) else (res or f"Выполнено: {action_id}"))
+
+        if name == "send_contact_message":
+            from sakura_core.message_requests import send_contact_message_tool
+            return await send_contact_message_tool(
+                recipient=str(args.get("recipient") or "").strip(),
+                text=str(args.get("text") or "").strip(),
+                intent=str(args.get("intent") or "напиши").strip(),
+            )
 
         if name == "execute_action":
             phrase = str(args.get("phrase") or "").strip()
