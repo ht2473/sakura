@@ -54,7 +54,7 @@ _FILE_OR_DELIVERY = re.compile(
     r"pdf|пдф|docx|word|ворд\w*|xlsx|excel|экс[еэ]л\w*|pptx|powerpoint|"
     r"csv|json|yaml|yml|markdown|маркдаун|md|html|zip|"
     r"сгенерир\w*|конвертир\w*|передел\w*|перешли|переслать|"
-    r"рабоч\w*\s+стол\w*|в\s+загрузк\w*|на\s+комп\w*|на\s+пк|на\s+ноут\w*|на\s+оба\s+устройств\w*"
+    r"рабоч\w*\s+стол\w*|в\s+загрузк\w*|на\s+оба\s+устройств\w*"
     r")(?!\w)",
     re.IGNORECASE,
 )
@@ -71,6 +71,13 @@ def wants_llm_orchestration(text: str) -> bool:
     raw = (text or "").strip()
     if not raw:
         return False
+    from sakura_core.planning import interpret
+    if interpret(raw) is not None:
+        return False
+    # Local file operations rely on registry confirmation and device targeting.
+    if (re.match(r"^(?:сакура[ ,]+)?(?:открой|удали|перенеси|переименуй|перемести|скопируй)\s+файл\b", raw, re.I)
+            and not re.search(r"[,;]|\sи\s|\sпотом\s", raw, re.I)):
+        return False
     if _FILE_OR_DELIVERY.search(raw):
         return True
     try:
@@ -79,13 +86,16 @@ def wants_llm_orchestration(text: str) -> bool:
             return False
     except Exception:
         pass
-    if _MULTI_HINT.search(raw):
+    if _MULTI_HINT.search(raw) and not re.search(r",?\s+а я пока\b", raw, re.I):
         return True
     try:
         from sakura_core.nlu import revision_parts, split_units
 
         rev = revision_parts(raw)
         if rev is not None and not rev.weak:
+            if (not rev.replacement or re.fullmatch(r"(?:на |до )?\d+(?:\s*(?:%|градус\w*))?", rev.replacement, re.I)
+                    or re.match(r"^(?:добавь|запусти|включи|выключи|открой|отмени|поставь)\b", rev.replacement, re.I)):
+                return False
             return True
         if len(split_units(raw)) >= 3:
             return True
@@ -98,6 +108,9 @@ def wants_llm_orchestration(text: str) -> bool:
 
 
 def parse(text, *, upload=False, strict=False):
+    from sakura_core.reply_checks import discussion
+    if strict and discussion(text):
+        return None
     head, sep, body = text.strip().partition(":")
     if not sep and "\n" in head:
         head, _, body = head.partition("\n")
@@ -128,6 +141,10 @@ def parse(text, *, upload=False, strict=False):
             return Request("sync", s)
         if len(s) > 500 or _EXCLUDE.search(s):
             return None
+        if body.strip() and re.fullmatch(r"(?:создай|сделай|запиши|подготовь)\s+\S+", s):
+            fmt = _FORMAT.search(s)
+            if fmt:
+                return Request("new", s, fmt.lastgroup, body.strip())
         topic = re.search(r"\bжурнал[ае]?\s+[«\"]([^»\"]{1,60})[»\"]", s)
         if topic:
             formats = list(_FORMAT.finditer(s))

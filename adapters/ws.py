@@ -682,7 +682,8 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
             return
 
     from sakura_core.work_requests import parse, wants_llm_orchestration
-    _needs_orch = wants_llm_orchestration(text)
+    from sakura_core.reply_checks import discussion
+    _needs_orch = not discussion(text) and wants_llm_orchestration(text)
     job = parse(text, strict=True)
     if job is not None:
         from modules.intimacy_mode import is_active
@@ -1041,6 +1042,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
                 chat_id=MASTER_ID,
                 device_id=device_id or "laptop",
                 ws_dev=ws_dev,
+                **({"advisory": True} if dialog_turn.advisory else {}),
                 **({"situation": dialog_turn.situation} if dialog_turn.situation else {}),
                 **({"extra_system": "\n\n".join(_extra_parts)} if _extra_parts else {}),
             )

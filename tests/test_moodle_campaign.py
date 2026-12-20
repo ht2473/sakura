@@ -386,6 +386,8 @@ def test_router_matches_multi_quiz_commands(monkeypatch):
     """Команда «Пройди все тесты на 85+» маршрутизируется в browser.task без ухода в чат."""
     monkeypatch.setattr(config, "BROWSER_AGENT", True)
     from sakura_core import bridge
+    # bridge applies feature flags at import, which may precede this fixture.
+    monkeypatch.setattr(bridge, "_declarations", bridge._gate(bridge._load_registry()))
     monkeypatch.setattr(bridge, "_router", None)
     r = bridge.get_router()
     for phrase in ("Пройди все тесты на 85+", "Пройди все тесты в ЛК на 85+",
@@ -393,6 +395,12 @@ def test_router_matches_multi_quiz_commands(monkeypatch):
         d = asyncio.run(r.route(phrase))
         assert d.action == "browser.task", (phrase, d)
         assert d.param and "тест" in d.param.lower()
+
+
+def test_browser_commands_are_gated(monkeypatch):
+    from sakura_core import bridge
+    monkeypatch.setattr(config, "BROWSER_AGENT", False)
+    assert not any(d.id in bridge.BROWSER_AGENT_IDS for d in bridge._gate(bridge._load_registry()))
 
 
 

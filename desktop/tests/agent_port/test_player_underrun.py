@@ -34,6 +34,9 @@ def pull(p, times=1):
 
 
 def test_underrun_counted_and_logged(monkeypatch, caplog):
+    # Measure two independent gaps. Adaptive rebuffering deliberately joins
+    # them when only 10 ms arrive in between (covered by test_voice_2).
+    monkeypatch.setattr(voice.config, "PLAYER_REBUFFER_MS", 0)
     p = make_player(monkeypatch)
     caplog.set_level(logging.INFO, logger="sakura.voice")
     p.feed(b"\x01\x00" * FRAMES)   # 10 мс

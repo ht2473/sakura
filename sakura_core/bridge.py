@@ -247,9 +247,17 @@ async def v3_fast_path(text, *, data, device_ws, device_id, register_command,
 
     from sakura_core.experience import signal, trusted
     from sakura_core.work_requests import wants_llm_orchestration
+    from sakura_core.reply_checks import ambiguous, discussion
+    if discussion(text) or ambiguous(text):
+        if turn is not None:
+            turn.advisory = True
+        if ambiguous(text) and (ack or speak):
+            await _deliver("Что именно ты имеешь в виду?", ack, speak)
+            return True
+        return False
     clean = re.sub(r"^сакура[ ,.!:;-]+", "", text.strip(), flags=re.I)
     planning_turn = interpret(text) is not None or bool(handoff(clean) or turn and signal(clean))
-    if wants_llm_orchestration(text):
+    if not planning_turn and wants_llm_orchestration(text):
         log.info("[v3] файл/доставка/multi-intent/самопоправка → напрямую в ask_gemini()")
         return False
     if not planning_turn and is_share_request(text):
@@ -385,7 +393,9 @@ async def v3_fast_path(text, *, data, device_ws, device_id, register_command,
                 log.debug(f"[v3] ответ не доставлен: {type(e).__name__}: {e}")
     elif ack is not None and (speak is None or followup_for(decision.action) == "ack"):
         try:
-            await ack("Готово.")
+            from modules.state import _pending_commands
+            pending_id = isinstance(result, str) and result in _pending_commands
+            await ack("Команда отправлена." if pending_id else "Готово.")
         except Exception as e:
             log.debug(f"[v3] ответ не доставлен: {type(e).__name__}: {e}")
     return True
