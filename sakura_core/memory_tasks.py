@@ -477,6 +477,9 @@ def _schedule_idle_flush() -> None:
 
 async def extract_and_remember(user_message: str, reply: str, *, force: bool = False):
     """Буферизует содержательные реплики и запускает батч-экстракцию раз в N реплик или сразу по «запомни»."""
+    from sakura_core.dialogue_sources import hypothetical
+    if hypothetical(user_message):
+        return False
     from modules.intimacy_mode import is_active as _im_active, is_intimate_content
     if _im_active() or not write_gate_open() or is_intimate_content(user_message) or is_intimate_content(reply):
         log.info("[memory] extraction skipped: intimacy mode, write gate or content")

@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 
 from sakura_core.reasoning import SCOPED, Claim, distinct, norm as _norm
+from sakura_core.dialogue_sources import hypothetical
 
 MAX_OBJECTS = 4
 MAX_PROPERTIES = 5
@@ -125,6 +126,8 @@ _REPLACE = re.compile(r"^(.*?\s)не\s+[^,;?!]+,\s*а\s+([^,;?!]+)$", re.I)
 
 
 def _statements(text: str):
+    if hypothetical(text):
+        return
     for raw in re.split(r"[;\n]|[.!](?=\s|$)", text[:600]):
         clause = _CORRECTION.sub("", raw.strip())
         if not clause or _QUESTION.search(clause) or SCOPED.search(clause):
@@ -153,6 +156,8 @@ class ObjectMemory:
 
     def describe(self, text: str, reply: str, hints: tuple[Description, ...],
                  explicit: set[tuple[str, str]]) -> None:
+        if hypothetical(text):
+            return
         known = set(self.entities) | {_norm(h.name) for h in hints}
         for hint in hints:
             if hint.asked:

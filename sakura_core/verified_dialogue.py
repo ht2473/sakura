@@ -6,6 +6,13 @@ import re
 from itertools import permutations
 
 _SCHEMAS = {
+    "location": (
+        '{"moves":[["предмет","сумка"],["сумка","я"],["сумка","друг"]],"find":"предмет"}. '
+        'Для задачи о местонахождении предмета запиши по порядку начальную вложенность '
+        'и все прямые перемещения [что,куда или кому] с одинаковыми именами. '
+        '«я» обозначает собеседника. Перенос содержимого программа выведет сама. '
+        'Для варианта «а если бы» восстанови события заново с указанным изменением.'
+    ),
     "plan": (
         '{"deadline":120,"tasks":[["имя",40,"я",0,[]],["имя2",15,"фон",5,["имя"]]]}. '
         'Минуты от начала, deadline=null при отсутствии срока. Для каждой работы задай '
@@ -22,12 +29,16 @@ _SCHEMAS = {
 _PLAN = re.compile(r"минут|\bмин\b|\bчас(?:а|ов)?\b|полчас|расписани|параллельн", re.I)
 _ROLL = re.compile(r"посещаем|отсутств|пропуск|пропустил|прогул|присутств|не приш", re.I)
 _FOLLOW = re.compile(r"пересчит|перепров|проверь|поправ|уточн|ошиб|почему|успе|улож|а если|теперь|сколько|вдвое|дважды|в два раза|опоздал", re.I)
+_MOVE = re.compile(r"внутри|лежит|положил|вложил|находится в|вынул|достал|передал|отдал", re.I)
 
 
 def select_mode(query, prior):
     """Only request a record on relevant turns. Prior contains user turns only."""
     q = query[:2048]
     previous = " ".join(s[:600] for s in prior[-6:])
+    if (re.search(r"у кого|где|если бы|восстанови последовательность", q, re.I)
+            and len(_MOVE.findall(previous + " " + q)) >= 2):
+        return "location"
     if _ROLL.search(q) or (_FOLLOW.search(q) and _ROLL.search(previous)):
         return "roll"
     if _PLAN.search(q) and (len(_PLAN.findall(q)) >= 2 or _PLAN.search(previous)):
@@ -137,6 +148,29 @@ def attendance(data):
     return "\n".join(result + [" / ".join(days), "+ присутствие, - пропуск, ? нет данных"] + body)
 
 
+def locate(data):
+    moves = data["moves"]
+    if not isinstance(moves, list) or not 1 <= len(moves) <= 32:
+        raise ValueError
+    parent = {}
+    for pair in moves:
+        if not isinstance(pair, list):
+            raise ValueError
+        child, target = map(_label, pair)
+        node = target
+        while node in parent and node != child:
+            node = parent[node]
+        if node == child:
+            raise ValueError
+        parent[child] = target
+    path = [_label(data["find"])]
+    while path[-1] in parent:
+        path.append(parent[path[-1]])
+    if len(path) < 2:
+        raise ValueError
+    return "После всех перемещений — " + " → ".join(path) + ". Последнее звено — конечное место или владелец."
+
+
 def resolve(mode, response):
     if not mode or not isinstance(response, str):
         return response
@@ -146,6 +180,6 @@ def resolve(mode, response):
     try:
         if len(raw) > 8192:
             raise ValueError
-        return {"plan": schedule, "roll": attendance}[mode](json.loads(raw))
+        return {"plan": schedule, "roll": attendance, "location": locate}[mode](json.loads(raw))
     except (TypeError, KeyError, ValueError, RecursionError):
         return "Не смогла проверить расчёт. Можешь уточнить исходные условия?"

@@ -11,7 +11,7 @@ generate() / stream_tokens().
 from __future__ import annotations
 
 import asyncio
-from sakura_core import spending, verified_dialogue
+from sakura_core import dialogue_sources, spending, verified_dialogue
 import contextvars
 import inspect
 import json
@@ -1873,7 +1873,9 @@ def _build_contents(
     history = get_history()
     history = history[-history_limit:] if history_limit > 0 else []
     contents = [
-        _t.Content(role=m["role"], parts=[_t.Part(text=m["parts"][0])])
+        _t.Content(role=m["role"], parts=[_t.Part(text=(
+            dialogue_sources.annotate(m["parts"][0]) if m["role"] == "user" else m["parts"][0]
+        ))])
         for m in history
     ]
     # Режим 18+: ход разговора живёт в RAM (intimacy_mode), не в истории.
@@ -1894,13 +1896,13 @@ def _build_guest_contents(user_id: int, user_message: str) -> list:
         limit = int(_load_gcfg().get("history_limit", 20))
     except Exception:
         limit = 20
-    history = get_guest_history(user_id)[-max(1, limit):]
+    history = dialogue_sources.guest_window(get_guest_history(user_id), user_message, max(1, limit))
     contents = []
     for msg in history:
         gemini_role = "user" if msg["role"] == "user" else "model"
         contents.append(_t.Content(
             role  = gemini_role,
-            parts = [_t.Part(text=msg["text"])]
+            parts = [_t.Part(text=dialogue_sources.annotate(msg["text"]) if gemini_role == "user" else msg["text"])]
         ))
     contents.append(_t.Content(role="user", parts=[_t.Part(text=user_message)]))
     return contents
@@ -2734,7 +2736,7 @@ async def ask_gemini(
             from memory.memory import add_to_history
             await asyncio.to_thread(add_to_history, "user", user_message)
             await asyncio.to_thread(add_to_history, "model", reply)
-            if not is_3p:
+            if not is_3p and not dialogue_sources.hypothetical(user_message):
                 # Ленивый импорт: extract_and_remember → ask_gemini (цикл через функции)
                 from sakura_core.memory_tasks import extract_and_remember
                 spawn(extract_and_remember(user_message, reply), name="remember-from-chat")
