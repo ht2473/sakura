@@ -25,7 +25,7 @@ async function step(name, fn) {
     await fn();
     results.push(`OK   ${name}`);
   } catch (e) {
-    results.push(`FAIL ${name}: ${e.message.split("\n")[0]}`);
+    results.push(`FAIL ${name}: ${e.message.slice(0, 900)}`);
   }
 }
 
@@ -33,7 +33,12 @@ async function launch() {
   const app = await electron.launch({ args: [root], env });
   const page = await app.firstWindow();
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 1024));
-  await page.getByLabel("Доска виджетов").waitFor();
+  // Windows может ограничить нативное окно размером дисплея раннера. Для изменения
+  // ширины виджета нужна многоколоночная сетка, в одну колонку ширина фиксирована.
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  const board = page.getByLabel("Доска виджетов");
+  await board.waitFor();
+  await page.locator('[aria-label="Доска виджетов"][data-breakpoint="lg"]').waitFor({ timeout: 5000 });
   await page.waitForTimeout(800);
   return { app, page };
 }
@@ -52,10 +57,20 @@ let { app, page } = await launch();
 
 await step("галерея: перетаскивание «Заметки» на доску", async () => {
   await page.getByRole("button", { name: /Виджет/ }).click();
-  await page.screenshot({ path: path.join(shots, "board_gallery.png") });
-  await page.getByRole("listitem", { name: "Заметки" }).dragTo(page.getByLabel("Доска виджетов"), { targetPosition: { x: 300, y: 860 } });
-  await region(page, "Заметки").waitFor({ timeout: 3000 });
-  await page.getByLabel("Закрыть галерею").click();
+  const close = page.getByLabel("Закрыть галерею");
+  try {
+    await page.screenshot({ path: path.join(shots, "board_gallery.png") });
+    await page.getByLabel("Поиск виджета").fill("Заметки");
+    const board = page.getByLabel("Доска виджетов");
+    const bounds = await board.boundingBox();
+    // Галерея перекрывает правую сторону доски, оставляем точку сброса слева.
+    await page.getByRole("listitem", { name: "Заметки" }).dragTo(board, {
+      targetPosition: { x: 60, y: Math.floor(bounds.height * 0.65) },
+    });
+    await region(page, "Заметки").waitFor({ timeout: 3000 });
+  } finally {
+    if (await close.isVisible()) await close.click();
+  }
 });
 
 await step("переместить виджет за заголовок", async () => {
