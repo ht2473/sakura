@@ -9,7 +9,10 @@ from sakura_core.work_requests import parse
 
 
 def test_discussion_precedes_actions():
-    assert not parse("Пока только объясни, как отправь файл №7", strict=True)
+    assert not parse("Пока только объясни, как отправить файл №7", strict=True)
+    assert checks.discussion("Не надо ничего отправлять, покажи черновик.")
+    assert checks.discussion("Никому отправлять не нужно.")
+    assert not checks.discussion("Отправь документ по почте.")
     assert checks.discussion("Если я скажу «включи свет», что произойдёт?")
     assert checks.ambiguous("Останови это.")
     assert not checks.ambiguous("Останови музыку")

@@ -12,7 +12,6 @@ import re
 
 log = logging.getLogger("sakura.send")
 
-
 _STRIP_WORDS = ("пришли", "прошли", "отправь", "скинь", "кинь", "сбрось",
                 "напиши", "напишите", "передай", "сообщи", "скажи",
                 "дай", "выдай", "подай", "мне", "пожалуйста", "сакура")
@@ -23,8 +22,6 @@ _STRIP_PHRASES = ("в тг", "в телеграм", "в телегу", "в те�
 def _strip_tone(text: str) -> str:
     from sakura_core.llm import _strip_tone as _st
     return _st(text)
-
-
 
 
 async def send_to_master(bot, master_id, text: str, **kwargs):

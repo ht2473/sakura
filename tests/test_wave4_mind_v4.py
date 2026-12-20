@@ -33,11 +33,16 @@ from sakura_core.search import pipeline
 
 
 def _run(coro):
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        loop.close()
+    from sakura_core import rate_limiter
+
+    async def isolated():
+        try:
+            return await coro
+        finally:
+            await rate_limiter.drain()
+            await llm.close_clients()
+
+    return asyncio.run(isolated())
 
 
 @pytest.fixture(autouse=True)
