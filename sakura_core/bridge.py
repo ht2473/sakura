@@ -209,6 +209,33 @@ def target_device(text: str) -> tuple[str, str | None]:
     return text, None
 
 
+_PC_AGENT_PREFIXES = (
+    "system.", "power.", "app.", "process.", "music.", "volume.", "media.",
+    "browser.", "youtube.", "window.", "hotkey.", "screenshot.", "input.",
+    "clipboard.", "game_mode", "ext.", "open.", "type_text", "focus_window",
+)
+
+
+def _resolve_pc_for_agent(action: str | None, device_ws, device_id: str | None):
+    """When a PC agent command arrives from a phone/watch without explicit target, route it to the online PC."""
+    if not action or not action.startswith(_PC_AGENT_PREFIXES):
+        return device_ws, device_id
+    decl = next((d for d in _declarations if d.id == action), None)
+    if decl is None or getattr(decl, "executor", None) != "agent":
+        return device_ws, device_id
+    try:
+        from sakura_core import proto_devices, proto_mobile
+        if device_id and proto_devices.device(device_id).get("kind") == "pc":
+            return device_ws, device_id
+        pc_id, pc_ws = proto_mobile._pick_target_pc("auto")
+        if pc_ws is not None and pc_id:
+            log.info(f"[v3] агентная команда с {device_id or 'watch'} → {pc_id}: {action}")
+            return pc_ws, pc_id
+    except Exception as _pc_route_err:
+        log.debug(f"[v3] pc route skipped: {type(_pc_route_err).__name__}: {_pc_route_err}")
+    return device_ws, device_id
+
+
 async def v3_fast_path(text, *, data, device_ws, device_id, register_command,
                        ack=None, speak=None, resolve_reply=None,
                        on_llm=None, on_command=None, on_agent_command=None,
@@ -330,6 +357,8 @@ async def v3_fast_path(text, *, data, device_ws, device_id, register_command,
                 except Exception as e:
                     log.debug(f"[v3] ответ не доставлен: {type(e).__name__}: {e}")
         return True
+    if not target:
+        device_ws, device_id = _resolve_pc_for_agent(decision.action, device_ws, device_id)
     executed, result = await execute_decision(
         decision, device_ws=device_ws, device_id=device_id,
         register_command=register_command, text=text, source=source,
@@ -469,8 +498,9 @@ async def _run_plan(decision, *, text, device_ws, device_id, register_command,
         sub = Decision(step.action, decision.source, trigger=step.trigger, param=step.param)
         label = receipt.label
         try:
+            step_ws, step_dev = _resolve_pc_for_agent(sub.action, device_ws, device_id)
             executed, result = await execute_decision(
-                sub, device_ws=device_ws, device_id=device_id,
+                sub, device_ws=step_ws, device_id=step_dev,
                 register_command=register_command, text=step.text or text, source=source)
         except Exception as e:
             log.warning(f"[v3] шаг плана {step.action}: {type(e).__name__}: {e}")
