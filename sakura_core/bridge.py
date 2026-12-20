@@ -698,7 +698,7 @@ async def resolve_conv_reply(reply, *, text, deliver, ask_gemini_fn,
                     draft.draft_text = await rw(draft)
                 sent = await _mr.deliver_draft(draft, send_vip_fn)
                 if short_send_ack:
-                    await deliver(f"Отправила {draft.recipient_name}.")
+                    await deliver("Отправила.")
                 else:
                     await deliver(f"✅ Отправила {draft.recipient_name}:\n«{sent}»")
             except Exception as e:
@@ -746,7 +746,7 @@ async def resolve_conv_reply(reply, *, text, deliver, ask_gemini_fn,
             except Exception as _he:
                 log.debug(f"conv reply->contact history save failed: {_he}")
             if short_send_ack:
-                await deliver(f"Отправила {vip_name}.")
+                await deliver("Отправила.")
             else:
                 await deliver(reply.text or (f"Передала {vip_name.capitalize()}: «{to_send}»" if strip_tone_fn
                               else f"Передала {vip_name}."))

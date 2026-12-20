@@ -307,7 +307,7 @@ def test_auto_send_without_confirmation_and_force_confirm(msg_env, monkeypatch):
         send_vip_fn=lambda uid, txt: _async_append(sent, (uid, txt)),
         short_send_ack=True,
     ))
-    assert delivered_short == ["Отправила Жендоус."]
+    assert delivered_short == ["Отправила."]
 
     # Явное «с черновиком» / «покажи сначала» включает подтверждение на один раз
     r_chk = mr.try_handle_message_request("Напиши Жендоусу с черновиком, что опоздаю", surface="telegram")
