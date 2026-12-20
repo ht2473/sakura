@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import base64
 import io
 import json
 import logging
 import os
 import time
-from typing import Any, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -56,6 +54,31 @@ def denormalize_bbox(
     return [x1, y1, max(x1 + 1, x2), max(y1 + 1, y2)]
 
 
+def _valid_elements(elements: object) -> list[dict]:
+    """Сохраняем корректные области даже при частично повреждённом ответе модели."""
+    if not isinstance(elements, list):
+        return []
+    valid = []
+    seen = set()
+    for item in elements:
+        if not isinstance(item, dict):
+            continue
+        if not all(isinstance(item.get(k), str) and item[k].strip() for k in ("id", "label")):
+            continue
+        if item["id"] in seen or item.get("type") not in tuple(HudElementType):
+            continue
+        if not isinstance(item.get("color_hint", ""), str):
+            continue
+        box = item.get("bbox_1000")
+        if not isinstance(box, list) or len(box) != 4 or any(type(v) is not int for v in box):
+            continue
+        y1, x1, y2, x2 = box
+        if 0 <= y1 < y2 <= 1000 and 0 <= x1 < x2 <= 1000:
+            seen.add(item["id"])
+            valid.append(item)
+    return valid
+
+
 class AutoHudMapper:
     """Генератор разметки игрового интерфейса с кэшированием в profiles/."""
 
@@ -77,10 +100,19 @@ class AutoHudMapper:
         if not force_rescan and os.path.exists(profile_path):
             loaded = HudProfile.load(profile_path)
             if loaded and len(loaded.elements) > 0:
-                log.info("[hud_mapper] Загружен готовый профиль из кэша: %s (%d элементов)", profile_path, len(loaded.elements))
+                log.info(
+                    "[hud_mapper] Загружен готовый профиль из кэша: %s (%d элементов)",
+                    profile_path,
+                    len(loaded.elements),
+                )
                 return loaded
 
-        log.info("[hud_mapper] Кэш не найден или запрошен рескан. Запуск VLM Auto-HUD Mapper для %s (%dx%d)...", game_name, w, h)
+        log.info(
+            "[hud_mapper] Кэш не найден или запрошен рескан. Запуск VLM Auto-HUD Mapper для %s (%dx%d)...",
+            game_name,
+            w,
+            h,
+        )
         profile = self.map_frame_with_vlm(game_id, game_name, frame_rgb, genre)
         profile.save(profile_path)
         log.info("[hud_mapper] Профиль успешно размечен и сохранен: %s", profile_path)
@@ -107,7 +139,8 @@ class AutoHudMapper:
         prompt = (
             f"You are an expert game HUD analyzer. Identify key HUD/UI elements for the game '{game_name}' ({genre}).\n"
             "Return a strictly valid JSON matching the schema.\n"
-            "CRITICAL: Bounding boxes MUST use Gemini native format [ymin, xmin, ymax, xmax] in normalized 0..1000 coordinates.\n"
+            "CRITICAL: Bounding boxes MUST use Gemini native format [ymin, xmin, ymax, xmax] "
+            "in normalized 0..1000 coordinates.\n"
             "Find elements such as:\n"
             "- Health / HP bar (type: 'bar', color_hint: 'lime'/'green'/'red', orientation: 'ltr')\n"
             "- Shield / Armor bar (type: 'bar', color_hint: 'blue'/'cyan')\n"
@@ -126,8 +159,8 @@ class AutoHudMapper:
         # Попытка вызова локально через google.genai, если есть ключ
         vlm_success = False
         try:
-            from sakura_core.llm import generate
             from google.genai import types as T
+            from sakura_core.llm import generate
 
             # Превращаем кадр в JPEG байты
             pil_img = Image.fromarray(frame_rgb)
@@ -144,11 +177,13 @@ class AutoHudMapper:
                             "type": "OBJECT",
                             "properties": {
                                 "id": {"type": "STRING"},
-                                "type": {"type": "STRING", "enum": ["bar", "number", "text", "region"]},
+                                "type": {"type": "STRING", "enum": [kind.value for kind in HudElementType]},
                                 "label": {"type": "STRING"},
                                 "bbox_1000": {
                                     "type": "ARRAY",
-                                    "items": {"type": "INTEGER"},
+                                    "items": {"type": "INTEGER", "minimum": 0, "maximum": 1000},
+                                    "minItems": 4,
+                                    "maxItems": 4,
                                     "description": "[ymin, xmin, ymax, xmax] normalized 0..1000",
                                 },
                                 "color_hint": {"type": "STRING"},
@@ -173,6 +208,7 @@ class AutoHudMapper:
                     ],
                     model=model_name,
                     response_mime_type="application/json",
+                    response_schema=schema,
                     max_tokens=1000,
                     safety=False,
                     thinking=False,
@@ -180,7 +216,7 @@ class AutoHudMapper:
             )
 
             parsed = json.loads(resp_text)
-            elements_data = parsed.get("elements") or []
+            elements_data = _valid_elements(parsed.get("elements"))
             vlm_success = True
             log.info("[hud_mapper] VLM успешно вернул %d элементов интерфейса", len(elements_data))
 

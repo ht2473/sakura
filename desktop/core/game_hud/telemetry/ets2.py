@@ -51,14 +51,18 @@ class Ets2TelemetryProvider(TelemetryProvider):
                 data = json.loads(resp.read().decode("utf-8"))
 
             truck = data.get("truck") or {}
-            game = data.get("game") or {}
 
             speed = round(float(truck.get("speed", 0.0)), 1)
             gear = int(truck.get("displayedGear", 0))
             rpm = int(truck.get("engineRpm", 0))
             fuel_pct = round(float(truck.get("fuel", 0.0)) / max(1.0, float(truck.get("fuelCapacity", 1.0))) * 100.0, 1)
             wear_engine = round(float(truck.get("wearEngine", 0.0)) * 100.0, 1)
-            wear_truck = round(float(truck.get("wearTransmission", 0.0) + truck.get("wearCabin", 0.0) + truck.get("wearChassis", 0.0)) / 3.0 * 100.0, 1)
+            wear_truck = round(
+                float(truck.get("wearTransmission", 0.0) + truck.get("wearCabin", 0.0) + truck.get("wearChassis", 0.0))
+                / 3.0
+                * 100.0,
+                1,
+            )
 
             metrics = {
                 "speed": speed,

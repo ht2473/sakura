@@ -71,7 +71,11 @@ class HudElementConfig:
             hsv_upper=list(data["hsv_upper"]) if data.get("hsv_upper") is not None else None,
             orientation=str(data.get("orientation", BarOrientation.LTR.value)),
             preprocess=str(data.get("preprocess", PreprocessMode.RGB.value)),
-            reader=str(data.get("reader", ReaderType.LOCAL_CV.value if data.get("type") == "bar" else ReaderType.LOCAL_OCR.value)),
+            reader=str(
+                data.get(
+                    "reader", ReaderType.LOCAL_CV.value if data.get("type") == "bar" else ReaderType.LOCAL_OCR.value
+                )
+            ),
             padding=int(data.get("padding", 6)),
             unit=str(data.get("unit", "")),
             min_val=float(data.get("min_val", 0.0)),

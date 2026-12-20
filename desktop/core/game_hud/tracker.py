@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from desktop.core.game_hud.cv_utils import calculate_bar_fill, parse_number_from_text, preprocess_crop
-from desktop.core.game_hud.types import GameState, HudElementConfig, HudProfile, ReaderType
+from desktop.core.game_hud.types import GameState, HudProfile, ReaderType
 
 log = logging.getLogger("sakura.game_hud.tracker")
 

@@ -1,21 +1,18 @@
 """Тесты для модуля desktop.core.game_hud (Game Awareness & HUD Tracking)."""
 
+import json
 import os
 import tempfile
-import cv2
+
 import numpy as np
-import pytest
 
 from desktop.core.game_hud.cv_utils import (
     calculate_bar_fill,
     parse_number_from_text,
-    preprocess_crop,
-    sample_bar_color,
 )
 from desktop.core.game_hud.debug import render_debug_frame
-from desktop.core.game_hud.mapper import denormalize_bbox
+from desktop.core.game_hud.mapper import AutoHudMapper, denormalize_bbox
 from desktop.core.game_hud.telemetry.registry import get_telemetry_provider
-from desktop.core.game_hud.tracker import HudTracker
 from desktop.core.game_hud.types import (
     BarOrientation,
     GameState,
@@ -24,6 +21,31 @@ from desktop.core.game_hud.types import (
     PreprocessMode,
     ReaderType,
 )
+
+
+def test_mapper_uses_schema_and_filters_invalid_regions(monkeypatch):
+    good = {"id": "score", "label": "Score", "type": "number", "bbox_1000": [100, 200, 300, 400]}
+    elements = [
+        None, {**good, "bbox_1000": [1, 2]}, {**good, "bbox_1000": [1, 2, 0, 4]},
+        {**good, "bbox_1000": [True, 2, 3, 4]}, {**good, "bbox_1000": [0, 0, 1, 1001]},
+        {**good, "type": "unknown"}, {**good, "color_hint": []}, good, good,
+    ]
+    request = {}
+
+    async def generate(parts, **kwargs):
+        request.update(kwargs)
+        return json.dumps({"elements": elements})
+
+    monkeypatch.setattr("sakura_core.llm.generate", generate)
+    frame = np.zeros((100, 200, 3), dtype=np.uint8)
+    mapper = AutoHudMapper()
+    profile = mapper.map_frame_with_vlm("demo", "Demo", frame)
+    schema = request["response_schema"]["properties"]["elements"]["items"]
+    assert "bbox_1000" in schema["required"]
+    assert [(e.id, e.bbox_px) for e in profile.elements] == [("score", [34, 4, 86, 36])]
+    del elements[-2:]
+    fallback = mapper.map_frame_with_vlm("scrap", "Scrap", frame)
+    assert fallback.elements[0].id == "hp_bar"
 
 
 def test_hud_profile_serialization():

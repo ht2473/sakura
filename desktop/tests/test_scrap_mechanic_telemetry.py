@@ -1,13 +1,28 @@
 import json
 import os
 import tempfile
-import pytest
 
 from desktop.core.game_hud.telemetry.registry import get_telemetry_provider
 from desktop.core.game_hud.telemetry.scrap_mechanic import (
     ScrapMechanicTelemetryProvider,
     calculate_relative_navigation,
 )
+
+
+def test_navigation_filters_other_worlds(tmp_path, monkeypatch):
+    provider = ScrapMechanicTelemetryProvider(game_dir=str(tmp_path))
+    remote = {"world_id": 4, "distance": 1, "y": 1}
+    raw = {
+        "player": {"world_id": 1},
+        "bags": [remote, {"world_id": "1", "y": 8, "distance": 8}],
+        "elevators": [remote],
+        "nearby_bots": [remote, {"y": 3}, {**remote, "in_current_world": True, "y": 2}],
+    }
+    monkeypatch.setattr(provider, "_get_latest_raw_state", lambda: raw)
+    metrics = provider.get_state().metrics
+    assert metrics["bag_dist"] == 8
+    assert metrics["elevator_dist"] == 0
+    assert metrics["nearest_bot_dist"] == 2
 
 
 def test_relative_navigation():
@@ -232,13 +247,16 @@ def test_hands_and_offline_intent():
 
 def test_hearing_sm_command_morphology(monkeypatch):
     from unittest.mock import MagicMock
+
     from desktop.core.hearing import Hearing
 
     mock_agent = MagicMock()
     hearing = Hearing(agent=mock_agent)
 
     # Мокаем проверку процесса, чтобы возвращала True
-    monkeypatch.setattr("desktop.core.hearing.Hearing._maybe_scrap_mechanic_command", hearing._maybe_scrap_mechanic_command)
+    monkeypatch.setattr(
+        "desktop.core.hearing.Hearing._maybe_scrap_mechanic_command", hearing._maybe_scrap_mechanic_command
+    )
 
     # Проверяем морфологические вариации
     # Включаем мок psutil.process_iter

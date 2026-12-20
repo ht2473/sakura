@@ -74,7 +74,7 @@ def calculate_relative_navigation(
 ) -> Tuple[str, float, str]:
     """
     Вычисляет человекочитаемое направление от текущего взгляда игрока до цели.
-    
+
     Возвращает:
       (direction_str, distance_m, height_str)
       - direction_str: "прямо", "чуть правее", "направо на 90°", "сзади", "чуть левее", "налево на 90°" и т.д.
@@ -360,11 +360,17 @@ class ScrapMechanicTelemetryProvider(TelemetryProvider):
             food = float(player.get("food", 100.0))
             water = float(player.get("water", 100.0))
             godmode = bool(player.get("godmode", False))
-            world_id = player.get("world_id", 0)
+            world_id = player.get("world_id")
+
+            def in_current_world(obj):
+                if "in_current_world" in obj:
+                    return bool(obj["in_current_world"])
+                target = obj.get("world_id")
+                return world_id is None or target is None or str(world_id) == str(target)
 
             bags = raw_data.get("bags") or []
             elevators = raw_data.get("elevators") or []
-            nearby_bots = raw_data.get("nearby_bots") or []
+            nearby_bots = [b for b in raw_data.get("nearby_bots") or [] if in_current_world(b)]
 
             # 1. Навигация к рюкзаку
             bag_nav_str = "нет потерянных вещей"
@@ -373,7 +379,7 @@ class ScrapMechanicTelemetryProvider(TelemetryProvider):
             closest_bag_height = ""
 
             # Ищем ближайший рюкзак в текущем мире
-            current_world_bags = [b for b in bags if b.get("in_current_world", True)]
+            current_world_bags = [b for b in bags if in_current_world(b)]
 
             if current_world_bags:
                 # Сортируем по дистанции
@@ -393,7 +399,13 @@ class ScrapMechanicTelemetryProvider(TelemetryProvider):
                 sorted_bags = sorted(bags, key=lambda b: float(b.get("distance", 99999.0)))
                 cb = sorted_bags[0]
                 ow_id = int(float(cb.get("world_id", 0)))
-                floor_names = {1: "на улице", 4: "на 1-м этаже склада", 5: "на 2-м этаже склада", 6: "на 3-м этаже склада", 7: "на 3-м этаже склада"}
+                floor_names = {
+                    1: "на улице",
+                    4: "на 1-м этаже склада",
+                    5: "на 2-м этаже склада",
+                    6: "на 3-м этаже склада",
+                    7: "на 3-м этаже склада",
+                }
                 fname = floor_names.get(ow_id, f"в мире {ow_id}")
                 closest_bag_dist = float(cb.get("distance", 99999.0))
                 closest_bag_dir = "в лифте"
@@ -406,8 +418,7 @@ class ScrapMechanicTelemetryProvider(TelemetryProvider):
             closest_elev_dir = ""
             closest_elev_height = ""
 
-            current_world_elevs = [e for e in elevators if e.get("in_current_world", True)]
-            target_elevs = current_world_elevs if current_world_elevs else elevators
+            target_elevs = [e for e in elevators if in_current_world(e)]
 
             if target_elevs:
                 sorted_elevs = sorted(target_elevs, key=lambda e: float(e.get("distance", 99999.0)))

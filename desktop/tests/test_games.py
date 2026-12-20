@@ -165,13 +165,15 @@ class Clock:
 ELDEN = GameInfo("elden.exe", "ELDEN RING", "elden.exe", "C:/e.exe", "папка игр")
 
 
-def _director(level="reactions", game=ELDEN):
+def _director(level="reactions", game=ELDEN, bus=None):
     emitted, sent = [], []
     clock = Clock()
     s = FakeSettings(game_presence={"elden.exe": level}, game_autoclip=False)
     state = {"game": game}
-    d = GameDirector(s, emit=emitted.append, send_server=sent.append, clips=FakeClips(),
+    d = GameDirector(s, emit=emitted.append, send_server=sent.append, bus=bus, clips=FakeClips(),
                      detect=lambda: (state["game"], None), clock=clock)
+    d._start_integrations = lambda: None  # не открывать порт GSI и не опрашивать клиент игры
+    d._watch_loop = lambda: None          # время и tick() контролирует сам тест
     d._start_sense = lambda s: None      # без захвата экрана в тестах
     d.hud_director = None                # без фонового HUD-потока в юнит-тестах
     d._check_exclusive = lambda s, fg: None  # не зависеть от реального полноэкранного окна
@@ -247,13 +249,8 @@ def test_known_games_classification():
 
 
 def test_auto_activate_off_by_default_with_bus():
-    emitted, sent = [], []
-    clock = Clock()
     bus = FakeBus()
-    s = FakeSettings(game_presence={"elden.exe": "reactions"}, game_autoclip=False)
-    state = {"game": ELDEN}
-    d = GameDirector(s, emit=emitted.append, send_server=sent.append, bus=bus, clips=FakeClips(),
-                     detect=lambda: (state["game"], None), clock=clock)
+    d, emitted, sent, clock, _ = _director(bus=bus)
     d.start()
     # Авто-активация выключена по умолчанию при наличии шины: сессия НЕ должна стартовать сама
     d.tick()
@@ -275,13 +272,8 @@ def test_auto_activate_off_by_default_with_bus():
 
 
 def test_manual_mode_waiting_for_game():
-    emitted, sent = [], []
-    clock = Clock()
     bus = FakeBus()
-    s = FakeSettings(game_presence={"elden.exe": "reactions"}, game_autoclip=False)
-    state = {"game": None}
-    d = GameDirector(s, emit=emitted.append, send_server=sent.append, bus=bus, clips=FakeClips(),
-                     detect=lambda: (state["game"], None), clock=clock)
+    d, emitted, _, _, state = _director(game=None, bus=bus)
     d.start()
 
     # Пользователь нажал кнопку / сказал команду, когда игра еще не запущена
