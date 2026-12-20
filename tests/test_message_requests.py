@@ -323,6 +323,17 @@ def test_share_request_skips_known_contact(msg_env):
     assert is_share_request("Кинь Олегу в телегу добрый вечер") is False
 
 
+def test_wants_llm_orchestration_allows_long_contact_message(msg_env):
+    from sakura_core.work_requests import wants_llm_orchestration
+
+    long_msg = (
+        "Напиши Жендоусу в тг привет и что я сейчсас проверяю "
+        "как он Сакура отправляет сообщения и колибрую часы для жестов"
+    )
+    assert msg_env.mr.parse_send_request(long_msg) is not None
+    assert wants_llm_orchestration(long_msg) is False
+
+
 def test_vip_message_compat_wrapper(msg_env):
     from conversation import vip_message
     assert vip_message._name_matches("Жендоусу", "Жендоус") is True

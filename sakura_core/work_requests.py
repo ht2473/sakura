@@ -73,6 +73,12 @@ def wants_llm_orchestration(text: str) -> bool:
         return False
     if _FILE_OR_DELIVERY.search(raw):
         return True
+    try:
+        from sakura_core.message_requests import get_pending, parse_send_request
+        if get_pending() is not None or parse_send_request(raw) is not None:
+            return False
+    except Exception:
+        pass
     if _MULTI_HINT.search(raw):
         return True
     try:
