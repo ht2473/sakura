@@ -25,6 +25,7 @@ class Event:
     finish: Callable | None = None
     prompt: str = ""
     monitor: dict | None = None
+    valid: Callable | None = None
 
     @property
     def key(self):
@@ -74,16 +75,23 @@ def _calendar():
         yield Event("calendar_urgent", key, f"Через {item['minutes_left']} мин — {item['summary']}", True)
 
 
+def _task_current(original):
+    from modules.tasks import load_tasks
+    return any(not row.get("done") and not row.get("notified")
+               and all(row.get(k) == original.get(k) for k in ("id", "text", "due_date", "due_time"))
+               for row in load_tasks())
+
+
 def _tasks():
     from modules.tasks import get_due_tasks, get_upcoming_tasks, mark_notified
     for item in get_due_tasks():
         late = item["due_date"] < str(date.today())
         prefix = "Просроченная задача" if late else "Пора"
         yield Event("task_due", str(item["id"]), f"{prefix}: {item['text']}", late or bool(item.get("due_time")),
-                    partial(mark_notified, item["id"]))
+                    partial(mark_notified, item["id"]), valid=partial(_task_current, dict(item)))
     for item in get_upcoming_tasks(hours_ahead=0.5):
         yield Event("task_upcoming", f"{item['id']}:{item['due_time']}",
-                    f"В {item['due_time']} — {item['text']}")
+                    f"В {item['due_time']} — {item['text']}", valid=partial(_task_current, dict(item)))
 
 
 def _facts():
@@ -196,6 +204,8 @@ async def _deliver(event, send):
     if not allowed:
         return "deferred"
     try:
+        if event.valid and not await asyncio.to_thread(event.valid):
+            return "deferred"
         if not await send(text):
             raise RuntimeError("empty receipt")
     except Exception as exc:

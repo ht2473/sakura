@@ -462,6 +462,9 @@ async def run_morning_summary(bot, master_id: int, load_session_summary_fn):
     if not await optional_allowed("morning"):
         return
     summary = await asyncio.to_thread(load_session_summary_fn)
+    if summary:
+        from sakura_core.initiative import open_summary
+        summary = open_summary(summary)
     if not summary:
         state = await asyncio.to_thread(load_reflection_state)
         state["last_morning"] = datetime.now().strftime("%Y-%m-%d")

@@ -83,7 +83,6 @@ _set_tg_sender(lambda uid, txt: bot.send_message(uid, txt))
 # ── Send utilities ─────────────────────────────────────────────
 
 from sakura_core.send import (
-    _split_into_parts as _shared_split,
     strip_payload_words, has_tg_trigger, voice_to_tg,
     send_to_master as _shared_send_to_master,
     send_telegram_text as _shared_send_telegram_text,

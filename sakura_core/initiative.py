@@ -50,6 +50,24 @@ _COMMON = {
     "знаешь",
 }
 _blocked = {}
+_FINISHED = re.compile(
+    r"\b(?:реш[её]н[аоы]?|закрыт[аоы]?|заверш[её]н[аоы]?|исправлен[аоы]?|"
+    r"повержен[аоы]?|справил(?:ся|ась|ись)|починил[аи]?|разобрал(?:ся|ась|ись)|"
+    r"больше не актуальн\w*|уже работает)\b", re.I)
+
+
+def open_summary(text):
+    """Keep unfinished subjects. Closed items can be reported in later clauses."""
+    from sakura_core.dialogue_sources import hypothetical
+    if hypothetical(text):
+        return ""
+    keep, closed = [], set()
+    for line in re.split(r"(?<=[.!?;])\s+|\n+", text[:1000]):
+        if _FINISHED.search(line) and not re.search(r"\bне\s+(?:реш|закры|заверш|исправ|почин|справ|разобр)", line, re.I):
+            closed.update(keywords(line))
+        else:
+            keep.append(line)
+    return " ".join(line for line in keep if not closed.intersection(keywords(line))).strip()
 
 
 def subject_key(text):

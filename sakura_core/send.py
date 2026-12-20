@@ -6,14 +6,12 @@ voice_to_tg, strip_payload_words, has_tg_trigger.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import logging
 import re
 
 log = logging.getLogger("sakura.send")
 
-_SENT_SPLIT = re.compile(r'(?<=[.!?…])\s+')
 
 _STRIP_WORDS = ("пришли", "прошли", "отправь", "скинь", "кинь", "сбрось",
                 "напиши", "напишите", "передай", "сообщи", "скажи",
@@ -27,42 +25,6 @@ def _strip_tone(text: str) -> str:
     return _st(text)
 
 
-def _split_into_parts(text: str) -> list[str]:
-    paragraphs = [p.strip() for p in text.split('\n\n') if p.strip()]
-    if len(paragraphs) >= 2:
-        return paragraphs
-
-    lines = [l.strip() for l in text.split('\n') if l.strip()]
-    if len(lines) >= 3:
-        parts, current = [], ""
-        for line in lines:
-            if len(current) + len(line) < 300:
-                current = (current + " " + line).strip()
-            else:
-                if current:
-                    parts.append(current)
-                current = line
-        if current:
-            parts.append(current)
-        if len(parts) >= 2:
-            return parts
-
-    sentences = _SENT_SPLIT.split(text)
-    if len(sentences) <= 1:
-        return [text]
-
-    parts, current = [], ""
-    for sent in sentences:
-        if len(current) + len(sent) < 280:
-            current = (current + " " + sent).strip()
-        else:
-            if current:
-                parts.append(current)
-            current = sent
-    if current:
-        parts.append(current)
-
-    return parts if len(parts) >= 2 else [text]
 
 
 async def send_to_master(bot, master_id, text: str, **kwargs):
@@ -96,8 +58,7 @@ async def send_safe(bot, master_id, chat_id: int, text: str, reply_markup=None) 
     if not (text or "").strip():
         log.warning(f"[send_safe] Попытка отправить пустое сообщение в {chat_id}")
         return []
-    limit = 4096
-    chunks = [text] if len(text) <= limit else [text[i:i + limit] for i in range(0, len(text), limit)]
+    chunks = split_tg(text)
     sent = []
     for idx, chunk in enumerate(chunks):
         kw = {"reply_markup": reply_markup} if (reply_markup is not None and idx == len(chunks) - 1) else {}
@@ -108,32 +69,8 @@ async def send_safe(bot, master_id, chat_id: int, text: str, reply_markup=None) 
 
 
 async def send_as_conversation(bot, master_id, chat_id: int, text: str, reply_markup=None) -> list:
-    is_intimate_tg = False
-    if chat_id == master_id:
-        try:
-            from modules.intimacy_mode import is_active as _im_active
-            is_intimate_tg = bool(_im_active("tg_private"))
-        except Exception:
-            pass
-    # В 18+ и при наличии inline-кнопок не дробим ответ на пузыри — режем только по лимиту 4096.
-    if is_intimate_tg or reply_markup is not None or len(text) <= 400 or len(re.findall(r'[.!?…]', text)) < 3:
-        return await send_safe(bot, master_id, chat_id, text, reply_markup=reply_markup)
-
-    parts = _split_into_parts(text)
-    if len(parts) <= 1:
-        return await send_safe(bot, master_id, chat_id, text, reply_markup=reply_markup)
-
-    sent = []
-    for i, part in enumerate(parts):
-        if not part:
-            continue
-        if i > 0:
-            delay = min(0.8 + len(parts[i - 1]) / 400, 2.5)
-            await asyncio.sleep(delay)
-            await bot.send_chat_action(chat_id, "typing")
-            await asyncio.sleep(0.5)
-        sent.extend(await send_safe(bot, master_id, chat_id, part))
-    return sent
+    """Keep a single reply together. Buttons belong to the last chunk."""
+    return await send_safe(bot, master_id, chat_id, text, reply_markup=reply_markup)
 
 
 # «в телегу» с ошибками распознавания: «в ттелегу», «в телегуу», «в телеграмм»,
@@ -251,19 +188,17 @@ async def voice_to_tg(text: str, text_lower: str, payload: str,
 
 
 def split_tg(text: str) -> list[str]:
-    """Split long text into chunks for Telegram (≤4096 chars each)."""
-    limit = 4096
-    if len(text) <= limit:
-        return [text]
-    chunks = []
-    cur = ""
-    for line in text.split("\n"):
-        if len(cur) + len(line) + 1 < limit:
-            cur = (cur + "\n" + line).strip()
-        else:
-            if cur:
-                chunks.append(cur)
-            cur = line
-    if cur:
-        chunks.append(cur)
-    return chunks
+    """Prefer whole lines. Enforce the limit even for one oversized line."""
+    result = []
+    start = 0
+    while len(text) - start > 4096:
+        end = start + 4096
+        for separator in ("\n", " "):
+            boundary = text.rfind(separator, start + 2048, end)
+            if boundary >= 0:
+                end = boundary + 1
+                break
+        result.append(text[start:end])
+        start = end
+    result.append(text[start:])
+    return result
