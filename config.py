@@ -428,6 +428,42 @@ def mark_key_exhausted(key: str):
         save_keys_state(state)
 
 
+# Выделенный ключ для разговоров Сакуры с другими (гости, VIP, доверенные, Химари, общий чат, Discord).
+# Если GUEST_API_KEY не задан — автоматически берётся ключ голоса (TTS_API_KEY).
+GUEST_API_KEY = os.getenv("GUEST_API_KEY", "").strip()
+GUEST_API_FALLBACK = os.getenv("GUEST_API_FALLBACK", "0").strip().lower() in ("1", "true", "yes")
+
+
+def get_dedicated_guest_key() -> str:
+    """Выделенный ключ для общения с другими: GUEST_API_KEY или ключ голоса TTS_API_KEY."""
+    return (
+        os.getenv("GUEST_API_KEY", "").strip()
+        or os.getenv("TTS_API_KEY", "").strip()
+    )
+
+
+def get_guest_key_source() -> str:
+    """Имя источника ключа для других: 'GUEST_API_KEY' | 'TTS_API_KEY' | ''."""
+    if os.getenv("GUEST_API_KEY", "").strip():
+        return "GUEST_API_KEY"
+    if os.getenv("TTS_API_KEY", "").strip():
+        return "TTS_API_KEY"
+    return ""
+
+
+def get_guest_key(*, api_key_mode: str = "tts") -> tuple[str | None, str]:
+    """Возвращает (ключ, источник) для разговоров Сакуры с другими.
+
+    Источники: 'GUEST_API_KEY', 'TTS_API_KEY', 'pool', ''.
+    """
+    if api_key_mode == "pool":
+        return get_active_key(), "pool"
+    dedicated = get_dedicated_guest_key()
+    if dedicated:
+        return dedicated, get_guest_key_source()
+    return get_active_key(), "pool"
+
+
 # Эпизоды «Выполнила команду: …» (executor) — служебный след, не память:
 # 199 из 199 эпизодов были такими. 0 — не писать (по умолчанию).
 EPISODES_LOG_COMMANDS = os.getenv("EPISODES_LOG_COMMANDS", "0").strip().lower() in ("1", "true", "yes")

@@ -227,7 +227,7 @@ def get_system_prompt(active_window: str | None = None,
         raise ValueError(f"неизвестный режим личности: {mode!r}")
 
     if mode == "guest":
-        return "Только русский язык. Отвечай по делу, без лишнего.\n\n" + persona.get("guest")
+        return "Только русский язык. Сохраняй живой характер Сакуры.\n\n" + persona.get("guest")
 
     now          = datetime.now()
     hour         = now.hour

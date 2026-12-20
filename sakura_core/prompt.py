@@ -663,7 +663,14 @@ def _build_guest_system(role: str, user_name: str, user_id: int = 0) -> str:
     parts = [system]
     if addendum:
         parts.append(addendum)
-    if role == "guest" and user_id:
+    try:
+        from modules.guest_config import build_behavior_prompt
+        behavior = build_behavior_prompt(role, user_name, user_id)
+        if behavior:
+            parts.append(behavior)
+    except Exception:
+        pass
+    if role != "blocked" and user_id:
         from modules.guest_relations import get_relation_prompt
         rel_prompt = get_relation_prompt(user_id, user_name)
         if rel_prompt:

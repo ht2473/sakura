@@ -185,20 +185,31 @@ async def on_message(message: discord.Message):
 # ── Генерация ответа ──────────────────────────────────────────────────
 
 async def _get_reply(text: str, author, is_voice: bool = False) -> str:
-    from sakura_core.llm import ask_gemini as ask
+    from sakura_core.llm import ask_gemini as ask, ask_gemini_as_guest as ask_guest
 
     master = _is_master(author.id)
-    ctx    = "Это Мастер в Discord." if master else f"Это {author.display_name} в Discord."
-    ctx   += " Ты — Сакура, говори от женского лица."
-    if is_voice:
-        ctx += " Отвечай коротко, 1-2 предложения."
-
     _add_history("user", f"{author.display_name}: {text}")
     try:
-        reply = await ask(
-            f"{text}\n\n[{ctx}]\n{_hist_str()}",
-            save_history=master
-        )
+        if master:
+            ctx = "Это Мастер в Discord. Ты — Сакура, говори от женского лица."
+            if is_voice:
+                ctx += " Отвечай коротко, 1-2 предложения."
+            reply = await ask(
+                f"{text}\n\n[{ctx}]\n{_hist_str()}",
+                save_history=True
+            )
+        else:
+            from modules import guest_config
+            role = "vip" if _is_vip(author.id) else "guest"
+            if not guest_config.should_respond(role, is_group=True):
+                return ""
+            suffix = " [голосовой канал Discord — ответь коротко, 1-2 предложения]" if is_voice else " [Discord]"
+            reply = await ask_guest(
+                author.id,
+                f"{text}{suffix}",
+                author.display_name,
+                role,
+            )
     except Exception as e:
         log.error(f"[discord reply] {e}")
         reply = ""

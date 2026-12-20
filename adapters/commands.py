@@ -160,48 +160,53 @@ async def cmd_clean_slate_impl(message: "Message", clean_slate_fn):
 
 
 async def cmd_guests_impl(message: "Message"):
-    from modules.users import get_guest_summaries
-    await message.answer(get_guest_summaries())
+    from adapters.guest_commands import cmd_guests_panel_impl
+    await cmd_guests_panel_impl(message)
+
+
+def _parse_id_name_note(raw_args: str) -> tuple[int | None, str, str]:
+    """Разбирает '123456 [Имя] [| заметка]'."""
+    parts = (raw_args or "").strip().split(maxsplit=1)
+    if not parts or not parts[0].isdigit():
+        return None, "", ""
+    uid = int(parts[0])
+    if len(parts) < 2:
+        return uid, str(uid), ""
+    rest = parts[1].strip()
+    if "|" in rest:
+        name, note = (x.strip() for x in rest.split("|", 1))
+        return uid, (name or str(uid)), note
+    return uid, (rest or str(uid)), ""
 
 
 async def cmd_vip_impl(message: "Message"):
     from modules.users import add_vip
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2:
-        await message.answer("Использование: /vip @username или /vip id")
+        await message.answer("Использование: /vip id [Имя | заметка]")
         return
-    arg = parts[1].strip()
-    uid = None
-    if arg.isdigit():
-        uid = int(arg)
-    else:
+    uid, name, note = _parse_id_name_note(parts[1])
+    if not uid:
         await message.answer("Укажи числовой Telegram ID: поиск по @username недоступен.")
         return
-    if uid:
-        add_vip(uid, name=arg)
-        await message.answer(f"Пользователь {uid} добавлен в VIP.")
-    else:
-        await message.answer("Не нашла такого пользователя.")
+    add_vip(uid, name=name, note=note)
+    suffix = f" ({name}{' — ' + note if note else ''})" if name != str(uid) or note else ""
+    await message.answer(f"Пользователь {uid}{suffix} добавлен в VIP.")
 
 
 async def cmd_trusted_impl(message: "Message"):
     from modules.users import add_trusted
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2:
-        await message.answer("Использование: /trusted @username или /trusted id")
+        await message.answer("Использование: /trusted id [Имя | заметка]")
         return
-    arg = parts[1].strip()
-    uid = None
-    if arg.isdigit():
-        uid = int(arg)
-    else:
+    uid, name, note = _parse_id_name_note(parts[1])
+    if not uid:
         await message.answer("Укажи числовой Telegram ID: поиск по @username недоступен.")
         return
-    if uid:
-        add_trusted(uid, name=arg)
-        await message.answer(f"Пользователь {uid} добавлен в доверенные.")
-    else:
-        await message.answer("Не нашла такого пользователя.")
+    add_trusted(uid, name=name, note=note)
+    suffix = f" ({name}{' — ' + note if note else ''})" if name != str(uid) or note else ""
+    await message.answer(f"Пользователь {uid}{suffix} добавлен в доверенные.")
 
 
 async def cmd_users_impl(message: "Message"):

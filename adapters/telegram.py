@@ -220,7 +220,7 @@ def _register_commands():
     dp.message(Command("tasks"))(_master_only(cmd_tasks_impl))
     dp.message(Command("clear"))(_master_only(cmd_clear_impl, ask_gemini=ask_gemini))
     dp.message(Command("чистыйлист"))(_master_only(cmd_clean_slate_impl, clean_slate_fn=clean_slate))
-    dp.message(Command("гости"))(_master_only(cmd_guests_impl))
+    dp.message(Command("гости", "guests", "общение"))(_master_only(cmd_guests_impl))
     dp.message(Command("vip"))(_master_only(cmd_vip_impl))
     dp.message(Command("trusted"))(_master_only(cmd_trusted_impl))
     dp.message(Command("users"))(_master_only(cmd_users_impl))
@@ -243,6 +243,13 @@ def _register_commands():
         if is_master(callback.from_user.id):
             await _pdoc_cb_impl(callback)
     dp.callback_query(F.data.startswith("pdoc:"))(_pdoc_cb)
+
+    from adapters.guest_commands import callback_impl as _gcfg_cb_impl
+
+    async def _gcfg_cb(callback):
+        if is_master(callback.from_user.id):
+            await _gcfg_cb_impl(callback)
+    dp.callback_query(F.data.startswith("gcfg:"))(_gcfg_cb)
 
     async def _forget_tasks_cb(callback):
         if is_master(callback.from_user.id):
@@ -422,10 +429,13 @@ async def _process_master_text(message: Message, text: str, *, is_voice: bool = 
     text = text or ""
     text_lower = text.lower()
     _text_raw = text
-    # Ввод значения для /база, /фигура после нажатия кнопки — до детектора
+    # Ввод значения для /база, /фигура и /гости после нажатия кнопки — до детектора
     # режима и журнала: значение не включает режим и не пишется в лог.
     from adapters.persona_commands import pending_input_impl as _pdoc_input
     if await _pdoc_input(message):
+        return
+    from adapters.guest_commands import pending_input_impl as _gcfg_input
+    if await _gcfg_input(message):
         return
     from modules.intimacy_mode import (
         mark as _im_mark,

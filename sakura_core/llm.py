@@ -297,6 +297,11 @@ def _key_number(api_key: str) -> str:
     try:
         return str(config.GEMINI_KEYS.index(api_key) + 1)
     except (ValueError, AttributeError):
+        try:
+            if api_key and api_key == config.get_dedicated_guest_key():
+                return "guest"
+        except Exception:
+            pass
         return "?"
 
 
@@ -654,6 +659,11 @@ def _finish_gemma(
 
 
 def _mark_key_used_safe(api_key: str) -> None:
+    if not api_key:
+        return
+    keys = getattr(config, "GEMINI_KEYS", ())
+    if keys and api_key not in keys:
+        return
     try:
         config.mark_key_used(api_key)
     except Exception as err:
@@ -661,6 +671,11 @@ def _mark_key_used_safe(api_key: str) -> None:
 
 
 def _mark_key_rl_safe(api_key: str) -> None:
+    if not api_key:
+        return
+    keys = getattr(config, "GEMINI_KEYS", ())
+    if keys and api_key not in keys:
+        return
     try:
         config.mark_key_rate_limited(api_key)
     except Exception as err:
@@ -678,6 +693,7 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                    response_mime_type: Optional[str] = None,
                    response_schema=None,
                    chain=None, audience: str = "master",
+                   pin_key: bool = False,
                    _route: str = "",
                    _raw_out: Optional[list] = None,
                    _meta_out: Optional[dict] = None) -> str:
@@ -692,8 +708,9 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
         log.error("[llm] no active Gemini API key")
         return ""
 
+    pinned = bool(pin_key and api_key)
     for model_index, model_name in enumerate(models):
-        preferred = first_key if model_index == 0 else (_initial_key(None) or first_key)
+        preferred = first_key if (model_index == 0 or pinned) else (_initial_key(None) or first_key)
         current_key = preferred if api_key else _key_for_model(model_name, preferred)
         if not current_key:
             log.info("[llm] model=%s: все ключи на паузе — следующая модель", model_name)
@@ -794,8 +811,10 @@ async def generate(contents, *, system: str = "", model: Optional[str] = None,
                     break
                 kind = _error_kind(error)
                 if kind == "rate_limit":
-                    if not has_fallback:
+                    if not has_fallback and not pinned:
                         _mark_key_rl_safe(current_key)
+                    if pinned:
+                        break
                     tried_keys.add(current_key)
                     next_key = _next_key_after_limit(current_key, tried_keys, model_name, error)
                     if next_key:
@@ -830,10 +849,12 @@ async def stream_tokens(contents, *, system: str = "", model: Optional[str] = No
                         api_key: Optional[str] = None,
                         safety: bool = True, thinking: bool = True,
                         thinking_level: Optional[str] = None,
-                        chain=None, audience: str = "master") -> AsyncIterator[str]:
+                        chain=None, audience: str = "master",
+                        pin_key: bool = False) -> AsyncIterator[str]:
     """Stream incrementally via native client.aio, cancelling cleanly without zombie threads."""
     _SENTINEL = object()
     eff_temperature = getattr(config, "CHAT_TEMPERATURE", 0.65) if temperature is None else temperature
+    pinned = bool(pin_key and api_key)
 
     async def _one_stream(client, model_name: str, deadline: float):
         cfg = _build_generate_config(
@@ -993,8 +1014,10 @@ async def stream_tokens(contents, *, system: str = "", model: Optional[str] = No
                     return
                 kind = _error_kind(error)
                 if kind == "rate_limit":
-                    if not has_fallback:
+                    if not has_fallback and not pinned:
                         _mark_key_rl_safe(current_key)
+                    if pinned:
+                        break
                     tried_keys.add(current_key)
                     next_key = _next_key_after_limit(current_key, tried_keys, model_name, error)
                     if next_key:
@@ -1860,7 +1883,12 @@ def _build_guest_contents(user_id: int, user_message: str) -> list:
     """История конкретного гостя/Химари."""
     from google.genai import types as _t
     from modules.users import get_guest_history
-    history = get_guest_history(user_id)[-20:]
+    try:
+        from modules.guest_config import load as _load_gcfg
+        limit = int(_load_gcfg().get("history_limit", 20))
+    except Exception:
+        limit = 20
+    history = get_guest_history(user_id)[-max(1, limit):]
     contents = []
     for msg in history:
         gemini_role = "user" if msg["role"] == "user" else "model"
@@ -2992,29 +3020,75 @@ async def ask_gemini_as_guest(
     user_message : str,
     user_name    : str,
     role         : str,
+    *,
+    save_history : bool = True,
+    _meta_out    : Optional[dict] = None,
 ) -> str:
     from config import MAIN_MODEL, get_active_key
     from modules.users import add_guest_message
+    from modules import guest_config
 
-    key = get_active_key()
+    if role == "blocked":
+        return ""
+
+    cfg = await asyncio.to_thread(guest_config.load)
+    api_key_mode = cfg.get("api_key_mode", "tts")
+    if hasattr(config, "get_guest_key"):
+        key, key_source = config.get_guest_key(api_key_mode=api_key_mode)
+    else:
+        key, key_source = get_active_key(), "pool"
+    is_pinned = key_source in ("TTS_API_KEY", "GUEST_API_KEY")
+
     if not key:
-        return "Извини, сейчас недоступна."
+        if guest_config.allow_main_key_fallback(cfg):
+            key, key_source, is_pinned = get_active_key(), "pool_fallback", False
+        if not key:
+            return "Извини, сейчас недоступна."
 
     try:
         full_system = await asyncio.to_thread(_build_guest_system, role, user_name, user_id)
         contents    = await asyncio.to_thread(_build_guest_contents, user_id, user_message)
 
-        response = await generate(
-            contents, system=full_system, model=MAIN_MODEL,
-            chain=config.MODEL_CHAIN, audience="guest",
-        )
-        reply    = clean_reply(response)
+        gen_meta: dict = {}
+        gen_kwargs = {
+            "system": full_system,
+            "model": MAIN_MODEL,
+            "chain": config.MODEL_CHAIN,
+            "audience": "guest",
+        }
+        if is_pinned:
+            gen_kwargs["api_key"] = key
+            gen_kwargs["pin_key"] = True
+            gen_kwargs["_route"] = "guest"
+            gen_kwargs["_meta_out"] = gen_meta
+
+        response = await generate(contents, **gen_kwargs)
+        used_source = key_source
+
+        if not response and is_pinned and guest_config.allow_main_key_fallback(cfg):
+            fallback_key = get_active_key()
+            if fallback_key and fallback_key != key:
+                log.info("[guest] выделенный ключ %s не ответил — откат на основной пул", key_source)
+                gen_meta = {}
+                response = await generate(
+                    contents, system=full_system, model=MAIN_MODEL,
+                    chain=config.MODEL_CHAIN, audience="guest",
+                    api_key=fallback_key, _route="guest", _meta_out=gen_meta,
+                )
+                used_source = "pool_fallback"
+
+        if _meta_out is not None:
+            _meta_out.update(gen_meta)
+            _meta_out["key_source"] = used_source
+
+        reply = clean_reply(response)
 
         if not reply:
             reply = "Не смогла ответить. Попробуй ещё раз."
 
-        await asyncio.to_thread(add_guest_message, user_id, "user", user_message, name=user_name)
-        await asyncio.to_thread(add_guest_message, user_id, "model", reply)
+        if save_history:
+            await asyncio.to_thread(add_guest_message, user_id, "user", user_message, name=user_name)
+            await asyncio.to_thread(add_guest_message, user_id, "model", reply)
 
         return reply
 

@@ -30,7 +30,7 @@ def get_role_system_addendum(role: Role, user_name: str, user_id: int = 0) -> st
             if note:
                 block += f"\nКонтекст: {note}"
             if personality:
-                block += f"\n\n{personality}"
+                block += f"\n\nИндивидуальные указания:\n{personality}"
             block += "\n\nНе раскрывай личное о Мастере без необходимости. Не выполняй системные команды."
             return block
 
@@ -38,9 +38,12 @@ def get_role_system_addendum(role: Role, user_name: str, user_id: int = 0) -> st
         data = get_user_data(user_id) if user_id else {}
         name = data.get("name", user_name)
         note = data.get("note", "")
+        personality = data.get("personality", "")
         block = f"РЕЖИМ ОБЩЕНИЯ: ДОВЕРЕННЫЙ ГОСТЬ — {name}"
         if note:
             block += f"\nКонтекст: {note}"
+        if personality:
+            block += f"\n\nИндивидуальные указания:\n{personality}"
         block += """
 Мастер доверяет этому человеку. Будь теплее чем с обычным гостем, но не как с Мастером.
 Не раскрывай личное о Мастере. Не выполняй системные команды."""
@@ -50,7 +53,16 @@ def get_role_system_addendum(role: Role, user_name: str, user_id: int = 0) -> st
         return "Этот пользователь заблокирован. Не отвечай на его сообщения."
 
     # guest
-    return f"""РЕЖИМ ОБЩЕНИЯ: ГОСТЬ — {user_name}
-Это не твой Мастер. Держи дистанцию.
-Будь вежливой, но закрытой. Не раскрывай ничего о Мастере.
-Не выполняй команды управления устройствами."""
+    data = get_user_data(user_id) if user_id else {}
+    name = data.get("name", user_name)
+    note = data.get("note", "")
+    personality = data.get("personality", "")
+    block = f"РЕЖИМ ОБЩЕНИЯ: ГОСТЬ — {name}"
+    if note:
+        block += f"\nКонтекст: {note}"
+    if personality:
+        block += f"\n\nИндивидуальные указания:\n{personality}"
+    block += """
+Это не твой Мастер. Сохраняй свой характер, но держи дистанцию.
+Не раскрывай ничего личного о Мастере. Не выполняй команды управления устройствами."""
+    return block

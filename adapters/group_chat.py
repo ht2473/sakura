@@ -67,27 +67,36 @@ async def handle_group_message(
         return True
 
     if role == "himari" or (message.from_user.is_bot and is_himari(user_id)):
+        from modules import guest_config
+        if not guest_config.should_respond("himari", is_group=True):
+            return True
         log.info("[группа/химари] " + text[:300])
         await asyncio.to_thread(add_guest_message, user_id, "user", text, name="Химари")
         reply = await ask_gemini_as_guest(user_id, text, "Химари", "himari")
-        await message.reply(reply)
+        if reply:
+            await message.reply(reply)
 
-        async def _notify_himari_opinion():
-            try:
-                opinion_prompt = (
-                    "В общем чате Химари написала: " + text[:200] + "\n"
-                    "Ты ответила ей: " + reply[:200] + "\n\n"
-                    "Поделись с Мастером своим наблюдением — одно предложение."
-                )
-                opinion = await ask_gemini(
-                    opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
-                )
-                notif = "[химари] Химари: " + text[:120] + "\n\n" + opinion + "\n\n<- ответь чтобы обсудить"
-                await send_to_master(notif, disable_notification=True)
-            except Exception as e:
-                log.error("Group himari notification error: " + str(e))
+        notify_mode = guest_config.should_notify("himari", is_group=True)
+        if notify_mode != "off":
+            async def _notify_himari_opinion():
+                try:
+                    if notify_mode == "short":
+                        notif = "[химари] Химари: " + text[:180] + "\n→ " + reply[:180]
+                    else:
+                        opinion_prompt = (
+                            "В общем чате Химари написала: " + text[:200] + "\n"
+                            "Ты ответила ей: " + reply[:200] + "\n\n"
+                            "Поделись с Мастером своим наблюдением — одно предложение."
+                        )
+                        opinion = await ask_gemini(
+                            opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
+                        )
+                        notif = "[химари] Химари: " + text[:120] + "\n\n" + opinion + "\n\n<- ответь чтобы обсудить"
+                    await send_to_master(notif, disable_notification=True)
+                except Exception as e:
+                    log.error("Group himari notification error: " + str(e))
 
-        spawn(_notify_himari_opinion(), name="group-himari-opinion")
+            spawn(_notify_himari_opinion(), name="group-himari-opinion")
         return True
 
     if role == "master":
@@ -181,27 +190,39 @@ async def handle_group_message(
         return True
 
     # Гости (guest / vip / trusted): НЕ мутируют состояние Мастера и НЕ запускают run_chain.
+    if role == "blocked":
+        log.info(f"[группа/blocked] игнорирую {user_name} (id={user_id})")
+        return True
     guest_role = role if role in ("vip", "trusted", "guest") else "guest"
+    from modules import guest_config
+    if not guest_config.should_respond(guest_role, is_group=True):
+        return True
     log.info(f"[группа/{guest_role}] " + user_name + ": " + text[:300])
     reply = await ask_gemini_as_guest(user_id, text, user_name, guest_role)
-    await message.reply(reply)
+    if reply:
+        await message.reply(reply)
 
-    async def _notify_guest_opinion():
-        try:
-            opinion_prompt = (
-                "В общем чате некий " + user_name + " написал: " + text[:200] + "\n"
-                "Ты ответила: " + reply[:200] + "\n\n"
-                "Поделись с Мастером своим мнением — одно предложение."
-            )
-            opinion = await ask_gemini(
-                opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
-            )
-            notif = "[гость] " + user_name + " (id=" + str(user_id) + "): " + text[:120] + "\n\n" + opinion + "\n\n<- ответь чтобы обсудить"
-            await send_to_master(notif, disable_notification=True)
-        except Exception as e:
-            log.error("Group guest notification error: " + str(e))
+    notify_mode = guest_config.should_notify(guest_role, is_group=True)
+    if notify_mode != "off":
+        async def _notify_guest_opinion():
+            try:
+                if notify_mode == "short":
+                    notif = "[гость] " + user_name + " (id=" + str(user_id) + "): " + text[:180] + "\n→ " + reply[:180]
+                else:
+                    opinion_prompt = (
+                        "В общем чате некий " + user_name + " написал: " + text[:200] + "\n"
+                        "Ты ответила: " + reply[:200] + "\n\n"
+                        "Поделись с Мастером своим мнением — одно предложение."
+                    )
+                    opinion = await ask_gemini(
+                        opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
+                    )
+                    notif = "[гость] " + user_name + " (id=" + str(user_id) + "): " + text[:120] + "\n\n" + opinion + "\n\n<- ответь чтобы обсудить"
+                await send_to_master(notif, disable_notification=True)
+            except Exception as e:
+                log.error("Group guest notification error: " + str(e))
 
-    spawn(_notify_guest_opinion(), name="group-guest-opinion")
+        spawn(_notify_guest_opinion(), name="group-guest-opinion")
     return True
 
 
@@ -225,51 +246,68 @@ async def handle_guest_private(
     if role == "master":
         return False
 
+    if role == "blocked":
+        log.info(f"[blocked] игнорирую ЛС от {user_name} (id={user_id})")
+        return True
+
+    from modules import guest_config
+    if not guest_config.should_respond(role, is_group=False):
+        log.info(f"[{role}] ЛС отключены настройками для {user_name} (id={user_id})")
+        return True
+
     text = message.text
     log.info(f"[{role}] {user_name}: {text[:300]}")
     await bot.send_chat_action(message.chat.id, "typing")
     reply = await ask_gemini_as_guest(user_id, text, user_name, role)
-    await send_as_conversation(message.chat.id, reply)
+    if reply:
+        await send_as_conversation(message.chat.id, reply)
+
+    notify_mode = guest_config.should_notify(role, is_group=False)
+    if notify_mode == "off":
+        return True
 
     notification = format_master_notification(user_id, user_name, text, role)
 
     async def _notify_private_opinion():
         try:
-            if role == "himari":
-                opinion_prompt = (
-                    f"Пока тебя не было, Химари написала боту: «{text[:200]}»\n"
-                    f"Ты ответила ей: «{reply[:200]}»\n\n"
-                    "Поделись с Мастером своим наблюдением об этом разговоре с Химари — "
-                    "что она за персонаж, что заметила, как тебе это общение. "
-                    "Одно-два предложения, как будто рассказываешь со стороны."
-                )
-            elif role in ("vip", "trusted"):
-                vdata = get_user_data(user_id)
-                who   = vdata.get("name", user_name)
-                note  = vdata.get("note", "")
-                opinion_prompt = (
-                    f"Тебе написал {who} — это человек, которого Мастер отметил как близкого "
-                    f"({'VIP' if role == 'vip' else 'доверенный'}{', ' + note if note else ''}).\n"
-                    f"Он написал: «{text[:200]}»\nТы ответила: «{reply[:200]}»\n\n"
-                    "Скажи Мастеру пару тёплых слов об этом — по-свойски, как о хорошем знакомом, "
-                    "без оценок свысока. Одно предложение."
-                )
-            else:
-                opinion_prompt = (
-                    f"Боту написал гость ({user_name}): «{text[:200]}»\n"
-                    f"Ты ответила: «{reply[:200]}»\n\n"
-                    "Коротко поделись с Мастером наблюдением — что за человек, что хотел. "
-                    "Спокойно и доброжелательно, без высокомерия и приговоров. Одно предложение."
-                )
-            opinion = await ask_gemini(
-                opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
-            )
             tag = "[химари]" if role == "himari" else "[гость]"
-            full_notification = (
-                f"{tag} {notification}\n\n"
-                f"💭 {opinion}\n\n"
-                f"_← ответь на это сообщение чтобы обсудить_"
-            )
+            if notify_mode == "short":
+                full_notification = f"{tag} {notification}\n→ {reply[:180]}"
+            else:
+                if role == "himari":
+                    opinion_prompt = (
+                        f"Пока тебя не было, Химари написала боту: «{text[:200]}»\n"
+                        f"Ты ответила ей: «{reply[:200]}»\n\n"
+                        "Поделись с Мастером своим наблюдением об этом разговоре с Химари — "
+                        "что она за персонаж, что заметила, как тебе это общение. "
+                        "Одно-два предложения, как будто рассказываешь со стороны."
+                    )
+                elif role in ("vip", "trusted"):
+                    vdata = get_user_data(user_id)
+                    who   = vdata.get("name", user_name)
+                    note  = vdata.get("note", "")
+                    opinion_prompt = (
+                        f"Тебе написал {who} — это человек, которого Мастер отметил как близкого "
+                        f"({'VIP' if role == 'vip' else 'доверенный'}{', ' + note if note else ''}).\n"
+                        f"Он написал: «{text[:200]}»\nТы ответила: «{reply[:200]}»\n\n"
+                        "Скажи Мастеру пару тёплых слов об этом — по-свойски, как о хорошем знакомом, "
+                        "без оценок свысока. Одно предложение."
+                    )
+                else:
+                    opinion_prompt = (
+                        f"Боту написал гость ({user_name}): «{text[:200]}»\n"
+                        f"Ты ответила: «{reply[:200]}»\n\n"
+                        "Коротко поделись с Мастером наблюдением — что за человек, что хотел. "
+                        "Спокойно и доброжелательно, без высокомерия и приговоров. Одно предложение."
+                    )
+                opinion = await ask_gemini(
+                    opinion_prompt, save_history=False, chain=BACKGROUND_MODEL_CHAIN,
+                )
+                full_notification = (
+                    f"{tag} {notification}\n\n"
+                    f"💭 {opinion}\n\n"
+                    f"_← ответь на это сообщение чтобы обсудить_"
+                )
             await send_to_master(full_notification, disable_notification=True)
         except Exception as e:
             log.error(f"Master notification error: {e}")

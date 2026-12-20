@@ -8,9 +8,13 @@ modules/guest_relations.py — отношение Сакуры к конкрет
 import json
 import os
 import logging
+import tempfile
+import threading
 from datetime import datetime
 
 log = logging.getLogger(__name__)
+
+_REL_LOCK = threading.RLock()
 
 RELATIONS_FILE = "memory/guest_relations.json"
 
@@ -37,20 +41,45 @@ _NEGATIVE_SIGNALS = [
 
 
 def _load() -> dict:
-    if not os.path.exists(RELATIONS_FILE):
-        return {}
-    try:
-        with open(RELATIONS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    with _REL_LOCK:
+        if not os.path.exists(RELATIONS_FILE):
+            return {}
+        try:
+            with open(RELATIONS_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
 
 
 def _save(data: dict):
-    tmp = RELATIONS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, RELATIONS_FILE)
+    with _REL_LOCK:
+        parent = os.path.dirname(os.path.abspath(RELATIONS_FILE)) or "."
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".rel_", suffix=".tmp", dir=parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, RELATIONS_FILE)
+        except Exception:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+
+def list_relations() -> dict:
+    return _load()
+
+
+def clear_relation(user_id: int) -> None:
+    with _REL_LOCK:
+        data = _load()
+        if data.pop(str(user_id), None) is not None:
+            _save(data)
 
 
 def get_relation(user_id: int) -> dict:
