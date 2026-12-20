@@ -11,7 +11,7 @@ generate() / stream_tokens().
 from __future__ import annotations
 
 import asyncio
-from sakura_core import spending
+from sakura_core import spending, verified_dialogue
 import contextvars
 import inspect
 import json
@@ -1858,6 +1858,12 @@ def _im_note(channel: str | None, user_message: str) -> None:
         log.warning("[llm] заметка режима: %s", type(e).__name__)
 
 
+def _dialogue_mode(query, contents):
+    prior = [p.text for c in contents[:-1] if getattr(c, "role", None) == "user"
+             for p in c.parts if getattr(p, "text", None)]
+    return verified_dialogue.select_mode(query, prior)
+
+
 def _build_contents(
     user_message: str, extra_system: str = "", history_limit: int = 60,
     channel: str | None = None,
@@ -2589,6 +2595,10 @@ async def ask_gemini(
         user_message, extra_system=turn_extra, history_limit=history_limit,
         channel=channel,
     )
+    mode = ""
+    if save_history and not (_im_turn or is_3p):
+        mode = _dialogue_mode(user_message, contents)
+        full_system += verified_dialogue.instruction(mode)
     _turn_ctx_tok = _TURN_CONTEXT.set({
         "channel": channel,
         "chat_id": _resolve_turn_chat_id(channel, chat_id),
@@ -2685,6 +2695,8 @@ async def ask_gemini(
             loop_contents.append(_t.Content(role="user", parts=tool_parts))
 
         _t_llm = _t_mono() - _t0
+        if mode:
+            response = await asyncio.to_thread(verified_dialogue.resolve, mode, response)
         reply    = clean_reply(response)
     except Exception as e:
         log.error(f"[ask_gemini] {e}")
@@ -3072,6 +3084,8 @@ async def ask_gemini_as_guest(
     try:
         full_system = await asyncio.to_thread(_build_guest_system, role, user_name, user_id)
         contents    = await asyncio.to_thread(_build_guest_contents, user_id, user_message)
+        mode = _dialogue_mode(user_message, contents)
+        full_system += verified_dialogue.instruction(mode)
 
         gen_meta: dict = {}
         gen_kwargs = {
@@ -3105,6 +3119,8 @@ async def ask_gemini_as_guest(
             _meta_out.update(gen_meta)
             _meta_out["key_source"] = used_source
 
+        if mode:
+            response = await asyncio.to_thread(verified_dialogue.resolve, mode, response)
         reply = clean_reply(response)
 
         if not reply:
