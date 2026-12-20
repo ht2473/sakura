@@ -18,7 +18,6 @@ import datetime
 import enum
 import logging
 import time
-from dataclasses import dataclass, field
 from typing import Callable, Dict, Optional
 
 log = logging.getLogger("sakura.care")

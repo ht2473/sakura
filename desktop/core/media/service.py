@@ -167,7 +167,9 @@ class MediaService:
         if not self.router.yandex_on:
             return action, arg
         if action == "music.autoplay":
-            return {"liked": "music.liked_tracks", "playlist_of_day": "music.playlist_of_day"}.get(arg, "music.wave"), ""
+            return {"liked": "music.liked_tracks", "playlist_of_day": "music.playlist_of_day"}.get(
+                arg, "music.wave"
+            ), ""
         target = action.split(":", 1)[1] if action.startswith(("open_app:", "switch_to_app:")) else \
             (arg or "яндекс музыка") if action == "open.app" else \
             arg if action in ("app.switch", "app.switch_open") else None
@@ -326,8 +328,16 @@ class MediaService:
             if op == "station":
                 return await asyncio.to_thread(y.station_tracks, str(msg["station"]), msg.get("after"))
             if op == "feedback":
-                return {"ok": await asyncio.to_thread(y.station_feedback, str(msg["station"]), str(msg["event"]),
-                                                      msg.get("id"), float(msg.get("played") or 0), msg.get("batch_id"))}
+                return {
+                    "ok": await asyncio.to_thread(
+                        y.station_feedback,
+                        str(msg["station"]),
+                        str(msg["event"]),
+                        msg.get("id"),
+                        float(msg.get("played") or 0),
+                        msg.get("batch_id"),
+                    )
+                }
             if op == "stream":
                 tid = str(msg["id"]).removeprefix("ym:")
                 if not y.enabled:

@@ -1,8 +1,7 @@
 """Тесты для desktop.core.clips"""
 
 import time
-from pathlib import Path
-import pytest
+
 from desktop.core.clips import ClipBuffer
 
 

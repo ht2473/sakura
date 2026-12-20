@@ -1,7 +1,7 @@
 """Тесты для desktop.core.care"""
 
 import datetime
-import pytest
+
 from desktop.core.care import CareKind, CareManager
 
 

@@ -1,7 +1,7 @@
 """Тесты для desktop.core.lookout"""
 
 import time
-import pytest
+
 from desktop.core.lookout import LookoutEngine
 
 
@@ -14,6 +14,7 @@ def test_lookout_add_list_remove():
 
     lst = engine.list_watches()
     assert len(lst) == 2
+    assert lst[0]["id"] == id1
     assert lst[0]["text"] == "100% завершено"
     assert lst[1]["repeat"] is True
 

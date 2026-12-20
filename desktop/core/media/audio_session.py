@@ -8,9 +8,9 @@
 Системные звуки и внешние приложения не трогаем: менеджер выдаёт только
 множители громкости для встроенных <audio>/<video> (событие audio_duck).
 """
-from collections.abc import Callable
 import logging
 import os
+from collections.abc import Callable
 
 log = logging.getLogger("sakura.media.audio_session")
 

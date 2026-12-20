@@ -150,6 +150,7 @@ class ClipBuffer:
     def _default_capture(self) -> Optional[bytes]:
         try:
             import io
+
             from PIL import ImageGrab
             img = ImageGrab.grab()
             if img.width > 1280:

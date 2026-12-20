@@ -150,7 +150,8 @@ def test_control_app_restart_action():
 
 
 def test_agent_open_app_launches_with_params_when_not_running(monkeypatch):
-    from desktop.core import agent as agent_mod, yamusic_app
+    from desktop.core import agent as agent_mod
+    from desktop.core import yamusic_app
     # The fake launcher alone does not intercept Windows URI activation.
     opened = []
     monkeypatch.setattr(yamusic_app.os, "startfile", opened.append, raising=False)

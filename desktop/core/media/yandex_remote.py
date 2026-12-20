@@ -190,7 +190,9 @@ class YandexRemote:
             from desktop.core import config
             uid = getattr(config, "YANDEX_UID", "") or ""
             if not uid:
-                return R.unsupported("Для подкастов нужен YANDEX_UID: добавь его в .env рядом с Сакурой и перезапусти её")
+                return R.unsupported(
+                    "Для подкастов нужен YANDEX_UID: добавь его в .env рядом с Сакурой и перезапусти её"
+                )
             opener = self._open_link or (lambda url: self.platform.open_path(url))
             ok = opener(f"https://music.yandex.ru/users/{uid}/podcast-subscriptions")
             return R.done("открыла подкасты") if ok else R.failed("Не удалось открыть подкасты в браузере")

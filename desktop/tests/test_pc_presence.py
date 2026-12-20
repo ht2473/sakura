@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+
 from desktop.core.agent import Agent
 
 
@@ -10,6 +11,9 @@ class _FakeBus:
 
 
 def test_pc_presence_at_desk_and_away(monkeypatch):
+    # Проверка heartbeat не должна открывать звуковые устройства или оставлять watchdog после теста.
+    monkeypatch.setattr("desktop.core.agent.Player", lambda rate: SimpleNamespace())
+    monkeypatch.setattr("desktop.core.agent.Hearing", lambda agent, lazy_load: SimpleNamespace())
     agent = Agent(_FakeBus())
     agent._current_track = {"title": "Track", "status": "играет"}
 

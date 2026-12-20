@@ -3,12 +3,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
-import pytest
 import torch
 
 import desktop.core.hearing as H
 import desktop.core.voice as V
-
 
 # ── input_device resolution ──────────────────────────────────────────
 
@@ -53,8 +51,12 @@ def test_refresh_sounddevice_runs_hooks_around_reinit(monkeypatch):
         _initialize=lambda: order.append("init"),
     )
     monkeypatch.setattr(V, "sd", fake_sd)
-    before = lambda: order.append("before")
-    after = lambda: order.append("after")
+    def before():
+        order.append("before")
+
+    def after():
+        order.append("after")
+
     V.register_pa_refresh_hook(before, after)
     try:
         V._refresh_sounddevice()

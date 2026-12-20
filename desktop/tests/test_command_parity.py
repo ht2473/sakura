@@ -104,11 +104,43 @@ def _patch_hands_side_effects(monkeypatch) -> list:
     monkeypatch.setitem(sys.modules, "desktop.core.extension_server",
                         SimpleNamespace(is_connected=lambda: False))
     from desktop.core import features
-    monkeypatch.setattr(features, "get_clip_buffer", lambda: SimpleNamespace(save_clip=lambda dur=30: (calls.append(("features.clip", (dur,))), "clip.mp4")[1]))
-    monkeypatch.setattr(features, "get_ink_manager", lambda: SimpleNamespace(draw=lambda a: calls.append(("features.ink_draw", (a,))), clear=lambda: calls.append(("features.ink_clear", ()))))
-    monkeypatch.setattr(features, "get_call_mode_manager", lambda: SimpleNamespace(enable=lambda: calls.append(("features.call_mode_enable", ())), disable=lambda: calls.append(("features.call_mode_disable", ()))))
-    monkeypatch.setattr(features, "get_watch_along_manager", lambda: SimpleNamespace(start=lambda a: calls.append(("features.watch_along_start", (a,))), stop=lambda: calls.append(("features.watch_along_stop", ()))))
-    monkeypatch.setattr(features, "get_husk_manager", lambda: SimpleNamespace(stats=SimpleNamespace(format_progress=lambda: (calls.append(("features.husk_status", ())), "прогресс")[1])))
+
+    monkeypatch.setattr(
+        features,
+        "get_clip_buffer",
+        lambda: SimpleNamespace(save_clip=lambda dur=30: (calls.append(("features.clip", (dur,))), "clip.mp4")[1]),
+    )
+    monkeypatch.setattr(
+        features,
+        "get_ink_manager",
+        lambda: SimpleNamespace(
+            draw=lambda a: calls.append(("features.ink_draw", (a,))),
+            clear=lambda: calls.append(("features.ink_clear", ())),
+        ),
+    )
+    monkeypatch.setattr(
+        features,
+        "get_call_mode_manager",
+        lambda: SimpleNamespace(
+            enable=lambda: calls.append(("features.call_mode_enable", ())),
+            disable=lambda: calls.append(("features.call_mode_disable", ())),
+        ),
+    )
+    monkeypatch.setattr(
+        features,
+        "get_watch_along_manager",
+        lambda: SimpleNamespace(
+            start=lambda a: calls.append(("features.watch_along_start", (a,))),
+            stop=lambda: calls.append(("features.watch_along_stop", ())),
+        ),
+    )
+    monkeypatch.setattr(
+        features,
+        "get_husk_manager",
+        lambda: SimpleNamespace(
+            stats=SimpleNamespace(format_progress=lambda: (calls.append(("features.husk_status", ())), "прогресс")[1])
+        ),
+    )
     from desktop.core.game_hud.telemetry import registry as telemetry_registry
     fake_sm = SimpleNamespace(
         tp_to_bag=lambda: calls.append(("sm.tp_to_bag", ())),
@@ -116,7 +148,10 @@ def _patch_hands_side_effects(monkeypatch) -> list:
         heal=lambda: calls.append(("sm.heal", ())),
         godmode=lambda on: calls.append(("sm.godmode", (on,))),
         kill_nearby_bots=lambda: calls.append(("sm.kill_nearby_bots", ())),
-        get_state=lambda: (calls.append(("sm.get_state", ())), SimpleNamespace(metrics={"bag_nav": "10м", "elevator_nav": "20м"}))[1],
+        get_state=lambda: (
+            calls.append(("sm.get_state", ())),
+            SimpleNamespace(metrics={"bag_nav": "10м", "elevator_nav": "20м"}),
+        )[1],
     )
     monkeypatch.setattr(telemetry_registry, "get_telemetry_provider", lambda game: fake_sm)
     from desktop.core import snowrunner as snowrunner_mod

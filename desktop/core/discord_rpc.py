@@ -18,8 +18,8 @@ import struct
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from dataclasses import dataclass
+from typing import Dict, Optional
 
 import requests
 
@@ -194,7 +194,10 @@ class DiscordRpcManager:
                 },
                 headers={
                     "Content-Type": "application/x-www-form-urlencoded",
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                    ),
                 },
                 timeout=10.0,
             )
@@ -299,7 +302,13 @@ class DiscordRpcManager:
         self.current_channel_name = channel_data.get("name", "Звонок")
 
         # Подписываемся на события речи и изменений участников в канале
-        for evt_name in ("SPEAKING_START", "SPEAKING_STOP", "VOICE_STATE_CREATE", "VOICE_STATE_DELETE", "VOICE_STATE_UPDATE"):
+        for evt_name in (
+            "SPEAKING_START",
+            "SPEAKING_STOP",
+            "VOICE_STATE_CREATE",
+            "VOICE_STATE_DELETE",
+            "VOICE_STATE_UPDATE",
+        ):
             self._send_ipc(self.OP_FRAME, {
                 "cmd": "SUBSCRIBE",
                 "evt": evt_name,
@@ -319,7 +328,10 @@ class DiscordRpcManager:
             username = u.get("username", "Собеседник")
             display = nick or global_name or username
             is_self = bool(
-                (self.self_user and (self.self_user.id == uid or (self.self_user.username and self.self_user.username == username)))
+                (
+                    self.self_user
+                    and (self.self_user.id == uid or (self.self_user.username and self.self_user.username == username))
+                )
                 or display.lower() in ("друид", "druid")
             )
             new_participants[uid] = DiscordUser(

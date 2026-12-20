@@ -383,7 +383,9 @@ class GameDirector:
                         small = grabber.grab_small((160, 90))
                         detector.feed_frame(small.convert("RGBA").tobytes("raw", "BGRA"), 160, 90)
                         last_sense = t
-                time.sleep(max(0.05, min(clip_every if want_clip else sense_every, sense_every) - (time.monotonic() - t)))
+                time.sleep(
+                    max(0.05, min(clip_every if want_clip else sense_every, sense_every) - (time.monotonic() - t))
+                )
         except Exception:  # noqa: BLE001
             log.exception("[games] цикл кадров остановлен")
         finally:

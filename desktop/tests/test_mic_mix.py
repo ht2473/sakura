@@ -1,10 +1,9 @@
 """Тесты для desktop.core.mic_mix"""
 
-import pytest
 from desktop.core.mic_mix import AudioDevice, MicMixManager
 
 
-def test_mic_mix_manager():
+def test_mic_mix_manager(monkeypatch):
     manager = MicMixManager()
 
     # Emulate devices
@@ -13,6 +12,7 @@ def test_mic_mix_manager():
         AudioDevice(name="CABLE Input (VB-Audio Virtual Cable)", id="DEV2", is_cable=True),
     ]
 
-    cables = [d for d in devices if d.is_cable]
-    assert len(cables) == 1
-    assert "VB-Audio" in cables[0].name
+    monkeypatch.setattr(manager, "find_virtual_cables", lambda: devices)
+    assert manager.get_preferred_cable() == devices[1]
+    monkeypatch.setattr(manager, "find_virtual_cables", lambda: devices[:1])
+    assert not manager.is_cable_available()

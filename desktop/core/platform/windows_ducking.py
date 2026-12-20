@@ -78,8 +78,10 @@ class WindowsAudioDucker:
             log.info("[ducking] Экстренное восстановление исходной громкости Windows-сессий...")
             try:
                 import comtypes
-                try: comtypes.CoInitialize()
-                except Exception: pass
+                try:
+                    comtypes.CoInitialize()
+                except Exception:
+                    pass
                 from pycaw.pycaw import AudioUtilities
                 sessions = AudioUtilities.GetAllSessions()
                 for s in sessions:
@@ -99,9 +101,9 @@ class WindowsAudioDucker:
     def _get_foreground_process(self) -> Tuple[Optional[int], str]:
         """Возвращает (pid, process_name) активного переднего окна."""
         try:
+            import psutil
             import win32gui
             import win32process
-            import psutil
             hwnd = win32gui.GetForegroundWindow()
             if not hwnd:
                 return None, ""
@@ -138,8 +140,11 @@ class WindowsAudioDucker:
     def _ramp_loop(self):
         """Фоновый цикл плавного изменения громкости (атака / возврат)."""
         try:
+            from importlib import import_module
+
             import comtypes
-            import pycaw.pycaw  # verify the optional backend before entering the loop
+
+            import_module("pycaw.pycaw")  # Verify the optional backend before entering the loop.
             comtypes.CoInitialize()
         except Exception as exc:
             self._enabled = False
@@ -165,9 +170,10 @@ class WindowsAudioDucker:
         return session.ProcessId, getattr(session, "InstanceIdentifier", None)
 
     def _process_ramp(self, target_duck: bool):
-        from desktop.core import config
-        from pycaw.pycaw import AudioUtilities
         import psutil
+        from pycaw.pycaw import AudioUtilities
+
+        from desktop.core import config
 
         exclude_set = set(getattr(config, "DUCK_EXCLUDE_PROCESSES", (
             "discord.exe", "telegram.exe", "slack.exe", "zoom.exe", "teams.exe"

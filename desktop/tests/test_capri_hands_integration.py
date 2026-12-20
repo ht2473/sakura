@@ -1,8 +1,7 @@
 """Тест интеграции Capri-команд в desktop.core.hands.execute_command"""
 
-import pytest
+from desktop.core.features import get_call_mode_manager, get_ink_manager
 from desktop.core.hands import execute_command
-from desktop.core.features import get_ink_manager, get_call_mode_manager, get_lookout_engine
 
 
 def test_capri_commands_execution():

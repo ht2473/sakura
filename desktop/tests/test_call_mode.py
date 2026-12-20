@@ -1,6 +1,5 @@
 """Тесты для desktop.core.call_mode"""
 
-import pytest
 from desktop.core.call_mode import CallModeManager
 
 

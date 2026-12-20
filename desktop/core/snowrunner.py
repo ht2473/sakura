@@ -145,10 +145,20 @@ _cruise = CruiseController()
 
 def _default_save_roots() -> list[Path]:
     roots: list[Path] = []
-    docs = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents" / "My Games" / "SnowRunner" / "base" / "storage"
+    docs = (
+        Path(os.environ.get("USERPROFILE", str(Path.home())))
+        / "Documents"
+        / "My Games"
+        / "SnowRunner"
+        / "base"
+        / "storage"
+    )
     if docs.is_dir():
         roots.append(docs)
-    for pf in (os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), os.environ.get("ProgramFiles", r"C:\Program Files")):
+    for pf in (
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+    ):
         if not pf:
             continue
         ud = Path(pf) / "Steam" / "userdata"
@@ -481,10 +491,18 @@ _VOICE_RULES: list[tuple[re.Pattern[str], str, str]] = [
     (re.compile(r"\bполн\w*\s+привод\b|\bawd\b|\bпередок\b", re.I), "awd", ""),
     (re.compile(r"\bдифференциал\w*|\bблокировк\w*\s+диф|\bдифф\b", re.I), "diff", ""),
     (re.compile(r"\bручник\w*|\bручной\s+тормоз\b", re.I), "handbrake", ""),
-    (re.compile(r"\b(?:завед\w*|заглуш\w*|выключ\w*|включ\w*|запуск\w*)\s+(?:двигател\w*|мотор\w*)\b", re.I), "engine", ""),
+    (
+        re.compile(r"\b(?:завед\w*|заглуш\w*|выключ\w*|включ\w*|запуск\w*)\s+(?:двигател\w*|мотор\w*)\b", re.I),
+        "engine",
+        "",
+    ),
     (re.compile(r"\b(?:отцеп\w*|отпуст\w*|сброс\w*|убер\w*)\s+леб[её]дк\w*", re.I), "winch_release", ""),
     (re.compile(r"\b(?:быстр\w*\s+)?(?:цепляй|кидай|хватай|врубай|тяни)?\s*леб[её]дк\w*", re.I), "winch_quick", ""),
-    (re.compile(r"\b(?:включ\w*|выключ\w*|переключ\w*|дальний|ближний)?\s*фар[ыа]\b|\bсвет\s+в\s+игре\b", re.I), "lights", ""),
+    (
+        re.compile(r"\b(?:включ\w*|выключ\w*|переключ\w*|дальний|ближний)?\s*фар[ыа]\b|\bсвет\s+в\s+игре\b", re.I),
+        "lights",
+        "",
+    ),
     (re.compile(r"\bбибикн\w*|\bпосигнал\w*|\bгудок\b|\bсигнал\s+в\s+игре\b", re.I), "horn", ""),
     (re.compile(r"\bменю\s+функц\w*|\bоткрой\s+функц\w*", re.I), "functions", ""),
     (re.compile(r"\b(?:открой|закрой|покажи)\s+карт[уа]\s+(?:в\s+игре|игры|дорог)\b", re.I), "map", ""),
@@ -495,7 +513,11 @@ _VOICE_RULES: list[tuple[re.Pattern[str], str, str]] = [
     (re.compile(r"\bкоробк\w*\s+(?:на\s+)?автомат\b|\bпередач\w*\s+автомат\b", re.I), "gear_auto", ""),
     (re.compile(r"\b(?:выключи|отключи|сбрось|стоп)\s+круиз\w*", re.I), "cruise_off", ""),
     (re.compile(r"\b(?:круиз|держи\s+газ|ровный\s+газ)\b(?:\s+(\d{1,3}))?", re.I), "cruise", "arg"),
-    (re.compile(r"\bбэкап\s+(?:сейв\w*|сохранен\w*)\s*(?:сноураннер\w*)?|\bсохрани\s+бэкап\s+сноураннер\w*", re.I), "save_backup", ""),
+    (
+        re.compile(r"\bбэкап\s+(?:сейв\w*|сохранен\w*)\s*(?:сноураннер\w*)?|\bсохрани\s+бэкап\s+сноураннер\w*", re.I),
+        "save_backup",
+        "",
+    ),
     (re.compile(r"\b(?:статус|сейв|деньги|контракт\w*|машин\w*)\s+сноураннер\w*", re.I), "status", ""),
     (re.compile(r"\b(?:ошибк\w*\s+мод\w*|логи)\s+сноураннер\w*", re.I), "logs", ""),
 ]

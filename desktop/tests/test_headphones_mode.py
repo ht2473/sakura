@@ -55,7 +55,9 @@ def test_service_toggles_headphones_mode(monkeypatch):
             snap = [json.loads(await asyncio.wait_for(ws.recv(), 2)) for _ in range(4)]
             assert snap[2]["settings"]["headphones_mode"] is False
 
-            await ws.send(json.dumps({"type": "settings_set", "request_id": "h1", "key": "headphones_mode", "value": True}))
+            await ws.send(
+                json.dumps({"type": "settings_set", "request_id": "h1", "key": "headphones_mode", "value": True})
+            )
             while True:
                 msg = json.loads(await asyncio.wait_for(ws.recv(), 2))
                 if msg.get("type") == "reply" and msg.get("request_id") == "h1":
@@ -65,7 +67,9 @@ def test_service_toggles_headphones_mode(monkeypatch):
             assert config.HEADPHONES_MODE is True
             assert settings.data["headphones_mode"] is True
 
-            await ws.send(json.dumps({"type": "settings_set", "request_id": "h2", "key": "headphones_mode", "value": False}))
+            await ws.send(
+                json.dumps({"type": "settings_set", "request_id": "h2", "key": "headphones_mode", "value": False})
+            )
             while True:
                 msg = json.loads(await asyncio.wait_for(ws.recv(), 2))
                 if msg.get("type") == "reply" and msg.get("request_id") == "h2":

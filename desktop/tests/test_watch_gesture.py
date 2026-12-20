@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from desktop.core.agent import Agent
-from desktop.core.service import CoreService, DEFAULT_SETTINGS, SETTINGS_KEYS
+from desktop.core.service import DEFAULT_SETTINGS, SETTINGS_KEYS, CoreService
 
 
 class _FakeWS:

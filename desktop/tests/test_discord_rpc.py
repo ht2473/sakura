@@ -1,5 +1,6 @@
-from desktop.core.discord_rpc import DiscordRpcManager, DiscordUser
 import time
+
+from desktop.core.discord_rpc import DiscordRpcManager, DiscordUser
 
 
 def test_get_active_speaker_empty():

@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional
 
 log = logging.getLogger("sakura.call_mode")
 
@@ -105,7 +105,9 @@ class CallModeManager:
                     suggested_args={"game": game_name},
                 )
                 self.active_errand = None
-                prompt = f"Ребята в звонке предлагают запустить «{game_name}». Запустить? (Скажи «Да» для подтверждения)"
+                prompt = (
+                    f"Ребята в звонке предлагают запустить «{game_name}». Запустить? (Скажи «Да» для подтверждения)"
+                )
                 self.on_say_in_call(prompt)
                 return prompt
 

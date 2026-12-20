@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -75,7 +74,9 @@ class GameSenseDetector:
         self.hp_bar_candidate_frames = 0
         self.low_hp_warned = False
 
-    def feed_frame(self, bgra_bytes: bytes, width: int, height: int, timestamp: Optional[float] = None) -> list[GameSenseEvent]:
+    def feed_frame(
+        self, bgra_bytes: bytes, width: int, height: int, timestamp: Optional[float] = None
+    ) -> list[GameSenseEvent]:
         """Обрабатывает кадр шириной width и высотой height в формате BGRA (4 байта на пиксель)."""
         if not bgra_bytes or width <= 0 or height <= 0:
             return []
@@ -119,14 +120,22 @@ class GameSenseDetector:
 
         if black_ratio > 0.92 and mean_val < 14:
             if ts - self.last_event_time["dark"] >= self.cooldown:
-                events.append(GameSenseEvent(kind="dark", strength=black_ratio, timestamp=ts, message="Экран потемнел (смерть или катсцена)"))
+                events.append(
+                    GameSenseEvent(
+                        kind="dark", strength=black_ratio, timestamp=ts, message="Экран потемнел (смерть или катсцена)"
+                    )
+                )
 
         # 2. Flash: резкий скачок средней яркости вверх
         if not self.is_first_frame:
             bright_jump = mean_val - self.old_mean
             if bright_jump > 60 and mean_val > 180:
                 if ts - self.last_event_time["flash"] >= self.cooldown:
-                    events.append(GameSenseEvent(kind="flash", strength=bright_jump / 100.0, timestamp=ts, message="Яркая вспышка на экране!"))
+                    events.append(
+                        GameSenseEvent(
+                            kind="flash", strength=bright_jump / 100.0, timestamp=ts, message="Яркая вспышка на экране!"
+                        )
+                    )
 
         # 3. Hurt: резкое покраснение краев экрана (урон в шутерах/экшенах)
         # Проверяем виньетку: полосы сверху/снизу/по бокам

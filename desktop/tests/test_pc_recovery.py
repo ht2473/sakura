@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image, ImageGrab
+
 from desktop.core import agent, app_launch, results, screens, yamusic_app
 from desktop.core.control import registry
 from desktop.core.vision_capture import VisionCapture
@@ -152,8 +153,8 @@ def test_no_audio_driver_does_not_accumulate_pcm(monkeypatch):
     assert player.is_drained()
 
 def test_audio_session_restore_after_focus_change(monkeypatch):
-    from desktop.core.platform.windows_ducking import WindowsAudioDucker
     from desktop.core import config
+    from desktop.core.platform.windows_ducking import WindowsAudioDucker
 
     monkeypatch.setattr(WindowsAudioDucker, "_start_worker", lambda self: None)
     d = WindowsAudioDucker()

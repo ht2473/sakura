@@ -1,6 +1,5 @@
 """Тесты для desktop.core.watch_along"""
 
-import pytest
 from desktop.core.watch_along import WatchAlongManager
 
 

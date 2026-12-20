@@ -19,7 +19,7 @@ from typing import Optional
 from desktop.core.call_mode import CallModeManager
 from desktop.core.care import CareManager
 from desktop.core.clips import ClipBuffer
-from desktop.core.gamesense import GameSenseDetector, GameSenseRunner, get_gamesense_runner
+from desktop.core.gamesense import GameSenseDetector, get_gamesense_runner
 from desktop.core.husk import HuskManager
 from desktop.core.ink import InkManager
 from desktop.core.lookout import LookoutEngine

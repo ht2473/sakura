@@ -10,29 +10,26 @@
 
 import numpy as np
 import pytest
-
-from desktop.core.voice import _fade_out_pcm, apply_voice_dsp, apply_voice_dsp_stream
-from desktop.core import config
 from modules.tts_server import (
-    strip_tone,
-    strip_performance_mode,
-    _system_instruction,
-    _stage_tone,
-    tone_from_tag,
-    TONES,
-    SING_SYSTEM,
     RAP_SYSTEM,
     S2_EXPRESSIVE_TEXT,
     S2_TEXT,
+    SING_SYSTEM,
+    TONES,
+    _system_instruction,
+    strip_performance_mode,
+    tone_from_tag,
 )
 
+from desktop.core import config
+from desktop.core.voice import _fade_out_pcm, apply_voice_dsp, apply_voice_dsp_stream
 
 # ── 1. Тесты Fade-Out и устранения щелчков ───────────────────────────
 
 def test_fade_out_mono_linear_decay():
     """Fade-out моно должен плавно спадать к нулю без скачков."""
     rate = 24000
-    samples_count = 240  # 10 мс
+    samples_count = rate // 100  # 10 мс
     raw = (np.ones(samples_count, dtype=np.int16) * 10000).tobytes()
     buf = bytearray(raw)
 

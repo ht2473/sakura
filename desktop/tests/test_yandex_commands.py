@@ -304,7 +304,9 @@ def test_service_remembers_current_track_and_queue(service):
     ms, _ = service
     asyncio.run(ms.cmd_state({"player": "music", "status": "playing", "title": "Song", "artist": "A",
                               "ym_id": "ym:5", "new_track": True}))
-    asyncio.run(ms.cmd_queue({"index": 0, "items": [{"title": "Song", "artist": "A"}, {"title": "Next", "artist": "B"}]}))
+    asyncio.run(
+        ms.cmd_queue({"index": 0, "items": [{"title": "Song", "artist": "A"}, {"title": "Next", "artist": "B"}]})
+    )
     assert asyncio.run(ms.handle_command("music.history"))["detail"] == "Недавно: A — Song"
     assert asyncio.run(ms.handle_command("music.queue_show"))["detail"] == "Дальше: B — Next"
     assert asyncio.run(ms.handle_command("music.lyrics"))["status"] == "done"
@@ -334,7 +336,9 @@ def test_provider_calls_match_real_library():
     pl = n(kind=3, title="Бег", track_count=1, revision=2, owner=n(uid=1), uid=1,
            tracks=[n(id="5:7", track=track)])
     block = lambda x: n(results=[x])  # noqa: E731
-    c.search.return_value = n(tracks=block(track), albums=block(album), artists=block(n(id=8, name="A")), playlists=block(pl))
+    c.search.return_value = n(
+        tracks=block(track), albums=block(album), artists=block(n(id=8, name="A")), playlists=block(pl)
+    )
     c.users_playlists_list.return_value = [pl]
     c.users_playlists.return_value = pl
     c.users_playlists_create.return_value = pl
@@ -431,7 +435,14 @@ def test_stream_proxy_rejects_foreign_hosts_and_bad_ids(server):
     assert e3.value.code == 401
 
 
-@pytest.mark.parametrize("url,ok", [("https://s1.storage.yandex.net/a", True), ("http://s1.storage.yandex.net/a", False),
-                                    ("https://yandex.net.evil.com/a", False), ("https://evilyandex.net/a", False)])
+@pytest.mark.parametrize(
+    "url,ok",
+    [
+        ("https://s1.storage.yandex.net/a", True),
+        ("http://s1.storage.yandex.net/a", False),
+        ("https://yandex.net.evil.com/a", False),
+        ("https://evilyandex.net/a", False),
+    ],
+)
 def test_host_allowlist(url, ok):
     assert ym_host_allowed(url) is ok

@@ -1,6 +1,5 @@
 """Тесты для desktop.core.ink"""
 
-import pytest
 from desktop.core.ink import InkManager, parse_ink_shapes
 
 

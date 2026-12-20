@@ -1,8 +1,6 @@
 """Тесты для desktop.core.gamesense"""
 
-import time
-import pytest
-from desktop.core.gamesense import GameSenseDetector, GameSenseEvent
+from desktop.core.gamesense import GameSenseDetector
 
 
 def test_gamesense_dark_detection():

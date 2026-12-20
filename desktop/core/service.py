@@ -127,7 +127,9 @@ class CoreService:
         out = dict(DEFAULT_SETTINGS)
         items = self.settings.items()
         out.update({k: v for k, v in items.items() if k in SETTINGS_KEYS})
-        out["headphones_mode"] = bool(items["headphones_mode"]) if "headphones_mode" in items else bool(config.HEADPHONES_MODE)
+        out["headphones_mode"] = (
+            bool(items["headphones_mode"]) if "headphones_mode" in items else bool(config.HEADPHONES_MODE)
+        )
         out["music_accessibility"] = app_launch.PREFS.get("yandex_music", True)
         out["device_id"] = config.DEVICE_ID
         out["extension_id"] = os.getenv("SAKURA_EXTENSION_ID", "")
@@ -216,7 +218,11 @@ class CoreService:
             what = "Перезагружаю" if data.get("action") == "restart" else "Выключаю"
             seconds = int(data.get("seconds") or 0)
             self._emit({"type": "power_pending", "action": data.get("action"), "seconds": seconds})
-            msg = f"{what} компьютер через {seconds} секунд. Скажи «отмени», чтобы остановить." if seconds > 0 else f"{what} компьютер."
+            msg = (
+                f"{what} компьютер через {seconds} секунд. Скажи «отмени», чтобы остановить."
+                if seconds > 0
+                else f"{what} компьютер."
+            )
             self.chat.reply(msg, kind="proactive")
 
         elif event == "power_cancelled":
@@ -520,7 +526,7 @@ class CoreService:
                 "mic_enabled": bool(getattr(hearing, "mic_enabled", False))}
 
     async def cmd_companion_status(self, msg: dict):
-        from desktop.core.features import get_call_mode_manager, get_watch_along_manager, get_husk_agent_bridge
+        from desktop.core.features import get_call_mode_manager, get_husk_agent_bridge, get_watch_along_manager
         cm = get_call_mode_manager()
         wa = get_watch_along_manager()
         husk = get_husk_agent_bridge()
@@ -580,7 +586,10 @@ class CoreService:
             if path:
                 self._emit({"type": "clip_saved", "path": str(path)})
                 if self._agent and getattr(self._agent, "_state", "") not in ("speaking", "thinking"):
-                    self._agent.submit_user_text("[Геймплей]: Скажи коротко: «Момент заклипан, Мастер! Видео сохранено в папку Clips.»", source="clip")
+                    self._agent.submit_user_text(
+                        "[Геймплей]: Скажи коротко: «Момент заклипан, Мастер! Видео сохранено в папку Clips.»",
+                        source="clip",
+                    )
                 return {"text": f"Клип сохранён: {path.name}", "path": str(path)}
             return {"text": "Не удалось сохранить клип"}
         if kind == "clear_ink":
@@ -590,7 +599,10 @@ class CoreService:
             return {"text": "Чернила стёрты"}
         if kind == "draw_demo_ink":
             from desktop.core.features import get_ink_manager
-            get_ink_manager().draw("circle 400 300 200 200; arrow 250 150 380 280; text 400 520 Интерактивная зона Сакуры")
+
+            get_ink_manager().draw(
+                "circle 400 300 200 200; arrow 250 150 380 280; text 400 520 Интерактивная зона Сакуры"
+            )
             return {"text": "Нарисовала подсказку на экране"}
         if kind in ("toggle_game_mode", "toggle_companion_mode"):
             cur_active = self._games.manual_active if (hasattr(self, "_games") and self._games) else False
@@ -690,9 +702,9 @@ class CoreService:
                     want_engine, want_model = "vosk", config.GIGAAM_MODEL
                 else:
                     want_engine, want_model = "gigaam", m
-                changed = (
-                    want_engine != str(getattr(config, "STT_ENGINE", "gigaam")).strip().lower()
-                    or (want_engine == "gigaam" and want_model != str(getattr(config, "GIGAAM_MODEL", "v2_ctc")).strip().lower())
+                changed = want_engine != str(getattr(config, "STT_ENGINE", "gigaam")).strip().lower() or (
+                    want_engine == "gigaam"
+                    and want_model != str(getattr(config, "GIGAAM_MODEL", "v2_ctc")).strip().lower()
                 )
                 config.STT_ENGINE = want_engine
                 if want_engine == "gigaam":
@@ -708,7 +720,10 @@ class CoreService:
                     _th.Thread(target=_do_reload, daemon=True).start()
         if "headphones_mode" in items:
             config.HEADPHONES_MODE = bool(items["headphones_mode"])
-            log.info("[voice] режим звука: %s", "наушники (VAD barge-in)" if config.HEADPHONES_MODE else "колонки (защита от эха)")
+            log.info(
+                "[voice] режим звука: %s",
+                "наушники (VAD barge-in)" if config.HEADPHONES_MODE else "колонки (защита от эха)",
+            )
         if hearing is not None:
             hearing.wake_sensitivity = str(items.get("wake_sensitivity") or "auto")
             hearing.wake_word_enabled = bool(items.get("wake_word_enabled", True))
@@ -1072,12 +1087,18 @@ class CoreService:
         """Автозапуск подсистем Capri Companion Suite при старте ядра."""
         try:
             from desktop.core.features import (
-                get_husk_manager, get_ink_manager, get_clip_buffer,
-                get_care_manager, get_lookout_engine
+                get_care_manager,
+                get_clip_buffer,
+                get_husk_manager,
+                get_ink_manager,
+                get_lookout_engine,
             )
             # 1. Husk manager (тело для AI-агентов)
             husk = get_husk_manager()
-            husk.on_notify = lambda title, text: self._emit({"type": "notify", "text": f"{title}: {text}", "level": "info"})
+            husk.on_notify = lambda title, text: self._emit(
+                {"type": "notify", "text": f"{title}: {text}", "level": "info"}
+            )
+
             def _husk_say(text: str):
                 self._emit({"type": "notify", "text": text, "level": "info"})
                 if self._agent and getattr(self._agent, "_state", "") not in ("speaking", "thinking"):
@@ -1098,7 +1119,9 @@ class CoreService:
 
             # 4. Care manager -> периодические напоминания
             care = get_care_manager()
-            care.on_care_nudge = lambda k, msg: self._emit({"type": "notify", "text": f"Сакура: {msg}", "level": "info"})
+            care.on_care_nudge = lambda k, msg: self._emit(
+                {"type": "notify", "text": f"Сакура: {msg}", "level": "info"}
+            )
 
             # 5. Lookout engine
             lookout = get_lookout_engine()
@@ -1112,7 +1135,9 @@ class CoreService:
 
             def _send_game(msg: dict):
                 if self._agent is not None:
-                    self._agent.send_threadsafe({**msg, "device_id": config.DEVICE_ID, "token": config.WS_TOKEN.strip()})
+                    self._agent.send_threadsafe(
+                        {**msg, "device_id": config.DEVICE_ID, "token": config.WS_TOKEN.strip()}
+                    )
 
             self._games = GameDirector(self.settings, emit=self._emit, send_server=_send_game, bus=self.bus,
                                        clips=clips)
@@ -1127,11 +1152,17 @@ class CoreService:
 
             # 6. Call Mode & Watch Along loopback speech listener (захват речи друга из Discord/видео)
             from desktop.core.features import (
-                get_call_mode_manager, get_watch_along_manager, get_loopback_speech_listener
+                get_call_mode_manager,
+                get_loopback_speech_listener,
+                get_watch_along_manager,
             )
             cm = get_call_mode_manager()
-            cm.on_say_in_call = lambda text: self._emit({"type": "notify", "text": f"Сакура (в звонок): {text}", "level": "info"})
-            cm.on_notify = lambda title, text: self._emit({"type": "notify", "text": f"{title}: {text}", "level": "info"})
+            cm.on_say_in_call = lambda text: self._emit(
+                {"type": "notify", "text": f"Сакура (в звонок): {text}", "level": "info"}
+            )
+            cm.on_notify = lambda title, text: self._emit(
+                {"type": "notify", "text": f"{title}: {text}", "level": "info"}
+            )
 
             wa = get_watch_along_manager()
             wa.on_comment = lambda text: self._emit({"type": "notify", "text": f"Сакура: {text}", "level": "info"})
@@ -1160,7 +1191,7 @@ class CoreService:
                 speaker_label = speaker_name or "Друг"
 
                 # 1. Уведомление в UI с конкретным именем участника
-                resp = cm.process_caller_speech(text, speaker_name=speaker_label)
+                cm.process_caller_speech(text, speaker_name=speaker_label)
                 now = time.monotonic()
                 has_sakura = bool(re.search(r'\bсакур[а-я]*\b', clean))
 
@@ -1172,7 +1203,11 @@ class CoreService:
                             if is_master:
                                 prompt = f"[В звонке Discord говорит Мастер]: \"{text}\". Ответь Мастеру."
                             else:
-                                prompt = f"[В звонке Discord говорит {speaker_label}]: \"{text}\". Ответь {speaker_label} едко, с сарказмом и в характере Сакуры, коротко в 1 предложение, обратившись к нему по имени."
+                                prompt = (
+                                    f'[В звонке Discord говорит {speaker_label}]: "{text}". '
+                                    f"Ответь {speaker_label} едко, с сарказмом и в характере Сакуры, "
+                                    "коротко в 1 предложение, обратившись к нему по имени."
+                                )
                             self._agent.submit_user_text(prompt, source="call")
 
             loopback = get_loopback_speech_listener()
@@ -1184,7 +1219,10 @@ class CoreService:
                 loopback.recognizer = getattr(self._agent.hearing, "recognizer", None)
             loopback.start()
 
-            log.info("[companion] Все подсистемы Capri Suite (Husk, Ink, Clips, Care, Lookout, LoopbackSpeech) успешно запущены")
+            log.info(
+                "[companion] Все подсистемы Capri Suite (Husk, Ink, Clips, Care, Lookout, LoopbackSpeech) "
+                "успешно запущены"
+            )
         except Exception as e:
             log.warning("[companion] Ошибка инициализации подсистем: %s", e)
 

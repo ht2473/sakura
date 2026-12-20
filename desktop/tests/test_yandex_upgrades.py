@@ -1,6 +1,4 @@
 """Тесты новых возможностей Яндекс.Музыки и надёжного стриминга (Range retry, LRC, My Wave)."""
-import io
-import threading
 import urllib.request
 from types import SimpleNamespace
 
@@ -73,8 +71,12 @@ def test_yandex_wave_settings_validation_and_call():
 
 
 def test_yandex_history_extracts_unique_tracks():
-    t1 = SimpleNamespace(id="101", title="Track 1", artists=[SimpleNamespace(name="Art 1")], albums=[], duration_ms=1000)
-    t2 = SimpleNamespace(id="102", title="Track 2", artists=[SimpleNamespace(name="Art 2")], albums=[], duration_ms=2000)
+    t1 = SimpleNamespace(
+        id="101", title="Track 1", artists=[SimpleNamespace(name="Art 1")], albums=[], duration_ms=1000
+    )
+    t2 = SimpleNamespace(
+        id="102", title="Track 2", artists=[SimpleNamespace(name="Art 2")], albums=[], duration_ms=2000
+    )
     hist = SimpleNamespace(history_tabs=[
         SimpleNamespace(items=[
             SimpleNamespace(data=SimpleNamespace(track=t1)),
@@ -127,7 +129,9 @@ def test_media_server_yandex_stream_resumes_on_timeout():
         r = req.get_header("Range")
         ranges.append(r)
         if len(ranges) == 1:
-            return FakeResp(200, {"Content-Length": "10", "Content-Type": "audio/mpeg"}, [b"abcde", TimeoutError("slow")])
+            return FakeResp(
+                200, {"Content-Length": "10", "Content-Type": "audio/mpeg"}, [b"abcde", TimeoutError("slow")]
+            )
         return FakeResp(206, {"Content-Range": "bytes 5-9/10", "Content-Length": "5"}, [b"fghij"])
 
     srv.yandex_link = fake_link
@@ -146,8 +150,9 @@ def test_media_server_yandex_stream_resumes_on_timeout():
 
 def test_yandex_client_disconnect_connection_aborted_does_not_retry():
     """ConnectionAbortedError от закрытого плеером сокета (skip/seek) не должен дёргать докачку."""
-    import desktop.core.media.media_server as ms
     import inspect
+
+    import desktop.core.media.media_server as ms
 
     src = inspect.getsource(ms.MediaServer)
     assert "ConnectionAbortedError" in src

@@ -4,13 +4,13 @@
 Позволяет собеседникам в Discord, Telegram, Zoom, Teams и играх слышать Сакуру:
 1. Обнаруживает виртуальные аудиоустройства (VB-Audio Virtual Cable, Steam Streaming Mic).
 2. Позволяет воспроизводить TTS Сакуры напрямую в виртуальный кабель.
-3. Может смешивать реальный микрофон пользователя с голосом Сакуры, чтобы один CABLE Output служил единым микрофоном в Discord.
+3. Может смешивать реальный микрофон пользователя с голосом Сакуры,
+   чтобы один CABLE Output служил единым микрофоном в Discord.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import platform
 import subprocess
 from dataclasses import dataclass

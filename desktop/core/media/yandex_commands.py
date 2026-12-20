@@ -31,7 +31,8 @@ _LIKED_NAMES = ("мне нравится", "любимое", "любимые", "
 
 
 def parse_seek(arg: str) -> tuple[str, int] | None:
-    """«1:30» → ("seek", 90), «начало» → ("seek", 0), «30 секунд вперёд» → ("seekBy", 30), «минуту назад» → ("seekBy", -60)."""
+    """«1:30» → ("seek", 90), «начало» → ("seek", 0),
+    «30 секунд вперёд» → ("seekBy", 30), «минуту назад» → ("seekBy", -60)."""
     text = (arg or "").strip().lower().replace("ё", "е")
     if text in ("начало", "самое начало"):
         return "seek", 0

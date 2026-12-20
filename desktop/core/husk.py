@@ -76,17 +76,23 @@ class HuskStats:
     def format_progress(self) -> str:
         if self.last_task_status == "complete":
             recent = f" Последнее действие: {self.recent_actions[-1]}." if self.recent_actions else ""
-            return f"Антигравити завершил задачу! Всего выполнено действий: {self.actions}, файлов затронуто: {self.files_edited}.{recent}"
+            return (
+                f"Антигравити завершил задачу! Всего выполнено действий: {self.actions}, "
+                f"файлов затронуто: {self.files_edited}.{recent}"
+            )
         if self.last_task_status == "running" or (time.time() - self.last_action_time < 300 and self.actions > 0):
             current = f" Сейчас: {self.recent_actions[-1]}." if self.recent_actions else ""
-            return f"Антигравити сейчас в работе: выполнено шагов — {self.actions}, файлов отредактировано — {self.files_edited}.{current}"
+            return (
+                f"Антигравити сейчас в работе: выполнено шагов — {self.actions}, "
+                f"файлов отредактировано — {self.files_edited}.{current}"
+            )
         return "Сейчас активных задач в Антигравити нет. Агент свободен."
 
 
 def format_action_caption(tool: str, tool_input: dict[str, Any]) -> str:
     """Форматирует краткую реплику/подпись для действия агента в духе Сакуры."""
     tool_lower = (tool or "").lower()
-    
+
     # Редактирование / запись файлов
     if any(k in tool_lower for k in ("edit", "write", "patch", "notebookedit")):
         paths = []
@@ -149,7 +155,7 @@ class HuskManager:
         try:
             self.storage_dir.mkdir(parents=True, exist_ok=True)
             self._write_discovery()
-            
+
             manager = self
 
             class _HookHandler(BaseHTTPRequestHandler):
@@ -233,7 +239,6 @@ class HuskManager:
             return
 
         event_name = data.get("hook_event_name") or data.get("event") or "unknown"
-        source = data.get("source") or data.get("agent_type") or "claude"
         tool_name = data.get("tool_name") or ""
         tool_input = data.get("tool_input") or {}
         if isinstance(tool_input, str):
@@ -246,7 +251,10 @@ class HuskManager:
         summary = data.get("message") or data.get("last_assistant_message") or ""
 
         # События ожидания разрешения от пользователя
-        if event_name in ("permission_request", "approval_required", "waiting_approval") or data.get("permission_mode") == "ask":
+        if (
+            event_name in ("permission_request", "approval_required", "waiting_approval")
+            or data.get("permission_mode") == "ask"
+        ):
             self.stats.approvals += 1
             cmd_preview = format_action_caption(tool_name, tool_input)
             self.on_say(f"Мастер, агент просит подтвердить действие: {cmd_preview}")
@@ -279,4 +287,6 @@ class HuskManager:
         elif event_name in ("SessionEnd", "task_complete", "complete"):
             self.stats.last_task_status = "complete"
             self.on_say("Мастер, агент Антигравити завершил задачу!")
-            self.on_notify("Сакура", f"Задача завершена: {summary[:100]}" if summary else "Агент Антигравити завершил задачу.")
+            self.on_notify(
+                "Сакура", f"Задача завершена: {summary[:100]}" if summary else "Агент Антигравити завершил задачу."
+            )

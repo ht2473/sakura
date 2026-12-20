@@ -1,7 +1,7 @@
 """Тесты для desktop.core.loopback_speech"""
 
 import numpy as np
-import pytest
+
 from desktop.core.loopback_speech import LoopbackSpeechListener
 
 

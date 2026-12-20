@@ -87,7 +87,17 @@ def _norm(s: str) -> str:
 _CYR = str.maketrans({"б": "b", "в": "v", "г": "g", "д": "d", "ж": "j", "з": "z", "к": "k", "л": "l", "м": "m",
                       "н": "n", "п": "p", "р": "r", "с": "s", "т": "t", "ф": "f", "х": "h", "ц": "ts", "ч": "k",
                       "ш": "s", "щ": "s"})
-_LAT = (("sh", "s"), ("ch", "k"), ("ck", "k"), ("ph", "f"), ("th", "t"), ("qu", "kv"), ("q", "k"), ("w", "v"), ("x", "ks"))
+_LAT = (
+    ("sh", "s"),
+    ("ch", "k"),
+    ("ck", "k"),
+    ("ph", "f"),
+    ("th", "t"),
+    ("qu", "kv"),
+    ("q", "k"),
+    ("w", "v"),
+    ("x", "ks"),
+)
 SOUND_MATCH = 0.85
 
 
@@ -114,7 +124,9 @@ def best_match(items: list[dict], query: str, key: str) -> dict | None:
     sound = sound_key(query)
     if len(sound) < 3:
         return None
-    scored = [(difflib.SequenceMatcher(None, sound, sound_key(it.get(key, ""))).ratio(), i) for i, it in enumerate(items)]
+    scored = [
+        (difflib.SequenceMatcher(None, sound, sound_key(it.get(key, ""))).ratio(), i) for i, it in enumerate(items)
+    ]
     score, index = max(scored, key=lambda p: (p[0], -p[1]), default=(0.0, -1))
     return items[index] if score >= SOUND_MATCH else None
 
@@ -262,7 +274,11 @@ class YandexProvider:
                 if raw:
                     parsed = parse_lrc(raw)
                     if parsed:
-                        return {"synced": True, "lines": parsed, "text": "\n".join(x["text"] for x in parsed if x["text"])}
+                        return {
+                            "synced": True,
+                            "lines": parsed,
+                            "text": "\n".join(x["text"] for x in parsed if x["text"]),
+                        }
                     return {"synced": False, "lines": [], "text": raw}
             except Exception as e:
                 if type(e).__name__ != "NotFoundError":
@@ -286,7 +302,9 @@ class YandexProvider:
             for tab in (getattr(h, "history_tabs", None) or []):
                 for item in (getattr(tab, "items", None) or []):
                     data = getattr(item, "data", None)
-                    t = getattr(data, "track", None) or (data if getattr(data, "title", None) and getattr(data, "id", None) else None)
+                    t = getattr(data, "track", None) or (
+                        data if getattr(data, "title", None) and getattr(data, "id", None) else None
+                    )
                     if t is None:
                         continue
                     td = _track_dict(t)

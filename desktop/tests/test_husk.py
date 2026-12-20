@@ -4,8 +4,6 @@ import json
 import time
 from urllib.request import Request, urlopen
 
-import pytest
-
 from desktop.core.husk import HuskManager, format_action_caption
 
 
