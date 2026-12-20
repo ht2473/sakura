@@ -32,9 +32,10 @@ jobs:
           cache-dependency-path: |
             agent/requirements.lock.txt
             desktop/requirements.txt
+      # Тесты TTS и разметки HUD импортируют SDK. Версия для CI совместима с websockets 17 из lock-файла агента.
       - name: Зависимости
         run: >
-          python -m pip install -r agent/requirements.lock.txt -r desktop/requirements.txt pytest ruff
+          python -m pip install -r agent/requirements.lock.txt -r desktop/requirements.txt pytest ruff google-genai==3.12.0
           --extra-index-url https://download.pytorch.org/whl/cpu
       - name: ruff
         run: python -m ruff check desktop
@@ -45,10 +46,18 @@ jobs:
           python -m pytest desktop/tests -q -rfE -p no:cacheprovider 2>&1 | tee pytest.txt
       # Сводка падений — в ветку ci/desktop-results (логи Actions без авторизации не читаются).
       - name: Сводка pytest → ci/desktop-results
-        if: failure()
+        if: failure() && hashFiles('pytest.txt') != ''
         shell: bash
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           mkdir -p "$RUNNER_TEMP/r" && grep -E "^(FAILED|ERROR)|passed|failed|^E  " pytest.txt | head -400 > "$RUNNER_TEMP/r/pytest-windows.txt" || true
+          # У PR из форка нет прав записи в репозиторий. Оставляем диагностику в отчёте запуска.
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]]; then
+            echo '### pytest Windows' >> "$GITHUB_STEP_SUMMARY"
+            sed 's/^/    /' "$RUNNER_TEMP/r/pytest-windows.txt" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan ci/desktop-results
