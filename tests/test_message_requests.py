@@ -309,6 +309,20 @@ async def _async_append(lst, val):
     lst.append(val)
 
 
+def test_share_request_skips_known_contact(msg_env):
+    from sakura_core.send import is_share_request
+
+    # Просьба скинуть самому Мастеру — по-прежнему share_request
+    assert is_share_request("Скинь в телегу, где найти хлопок.") is True
+    assert is_share_request("Отправь в тг рецепт борща") is True
+
+    # Просьба с известным контактом — НЕ share_request, а сообщение этому контакту
+    assert is_share_request("Отправь Жендоусу в тг привет") is False
+    assert is_share_request("Скинь Диме в телеграм, что опоздаю") is False
+    assert is_share_request("Кинь Жене в телегу") is True  # Жени нет среди контактов
+    assert is_share_request("Кинь Олегу в телегу добрый вечер") is False
+
+
 def test_vip_message_compat_wrapper(msg_env):
     from conversation import vip_message
     assert vip_message._name_matches("Жендоусу", "Жендоус") is True

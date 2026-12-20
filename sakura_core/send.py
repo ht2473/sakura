@@ -162,9 +162,18 @@ _SHARE_VERB = re.compile(
 
 def is_share_request(text: str) -> bool:
     """«Скинь/пришли/отправь в телегу …» — Мастеру в Telegram (tg_share). Не
-    «напиши Пете в телеграм» — это сообщение контакту (conversation/vip_message)."""
+    «напиши Пете в телеграм» и не «отправь/скинь Жендоусу в тг …» — это
+    сообщение контакту (sakura_core/message_requests)."""
     t = (text or "").lower()
-    return bool(_SHARE_VERB.search(t)) and bool(_TG_TARGET.search(t))
+    if not (bool(_SHARE_VERB.search(t)) and bool(_TG_TARGET.search(t))):
+        return False
+    try:
+        from sakura_core.message_requests import parse_send_request
+        if parse_send_request(text) is not None:
+            return False
+    except Exception:
+        pass
+    return True
 
 
 def has_tg_trigger(text_lower: str) -> bool:
