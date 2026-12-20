@@ -680,6 +680,26 @@ async def resolve_conv_reply(reply, *, text, deliver, ask_gemini_fn,
                         if on_photo:
                             await on_photo(img_url)
             return
+        if _act[0] == "msg_auto_send":
+            from sakura_core import message_requests as _mr
+            draft = _mr.get_pending(_act[1])
+            if draft is None:
+                await deliver("Эта просьба уже устарела.")
+                return
+            _mr.clear_pending()
+            if not send_vip_fn:
+                await deliver(f"Не получилось отправить {draft.recipient_name}: Telegram недоступен.")
+                return
+            try:
+                if draft.mode == "sakura":
+                    rw = rewrite_draft_fn or _mr.rewrite_draft_as_sakura
+                    draft.draft_text = await rw(draft)
+                sent = await _mr.deliver_draft(draft, send_vip_fn)
+                await deliver(f"✅ Отправила {draft.recipient_name}:\n«{sent}»")
+            except Exception as e:
+                log.error(f"conv msg_auto_send FAIL: {e}")
+                await deliver(f"Не получилось отправить {draft.recipient_name}.")
+            return
         if _act[0] == "msg_rewrite_draft":
             from sakura_core import message_requests as _mr
             draft = _mr.get_pending(_act[1])

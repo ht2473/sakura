@@ -77,7 +77,7 @@ def test_parse_send_request_ignores_non_contact_or_blocked(msg_env, phrase):
 
 def test_awaiting_text_inline_edit_and_exact_confirm(msg_env):
     mr = msg_env.mr
-    msg_env.gc.update(default_send_mode="literal")
+    msg_env.gc.update(default_send_mode="literal", send_confirm=True)
 
     # Без текста → ждём следующее сообщение
     r1 = mr.try_handle_message_request("Напиши Жендоусу", surface="telegram")
@@ -104,7 +104,7 @@ def test_awaiting_text_inline_edit_and_exact_confirm(msg_env):
 
 
 def test_ambiguous_recipient_choice(msg_env):
-    msg_env.gc.update(default_send_mode="literal")
+    msg_env.gc.update(default_send_mode="literal", send_confirm=True)
     msg_env.users.add_vip(2001, "Алексей", note="")
     msg_env.users.add_vip(2002, "Алексей Петров", note="")
     mr = msg_env.mr
@@ -130,7 +130,7 @@ def test_ambiguous_recipient_choice(msg_env):
 
 def test_tg_callback_buttons_send_and_record_history(msg_env):
     mr = msg_env.mr
-    msg_env.gc.update(default_send_mode="literal")
+    msg_env.gc.update(default_send_mode="literal", send_confirm=True)
     r1 = mr.try_handle_message_request("Напиши Жендоусу привет", surface="telegram")
     draft = mr.get_pending(r1.send_draft_id)
     text, rows = mr.render_draft_card(draft)
@@ -164,6 +164,7 @@ def test_rewrite_draft_uses_guest_api_key(msg_env, monkeypatch):
     import config
     from sakura_core import llm
 
+    msg_env.gc.update(send_confirm=True)
     monkeypatch.setenv("TTS_API_KEY", "voice-free-key")
     monkeypatch.setattr(config, "get_active_key", lambda: "main-paid-key")
     seen: dict = {}
@@ -187,7 +188,7 @@ def test_rewrite_draft_uses_guest_api_key(msg_env, monkeypatch):
 def test_resolve_conv_reply_delivers_voice_and_saves_history(msg_env):
     from sakura_core.bridge import resolve_conv_reply
 
-    msg_env.gc.update(default_send_mode="literal")
+    msg_env.gc.update(default_send_mode="literal", send_confirm=True)
     mr = msg_env.mr
     mr.try_handle_message_request("Напиши Жендоусу привет", surface="voice")
     confirm_reply = mr.try_handle_message_request("да", surface="voice")
@@ -221,6 +222,8 @@ def test_default_send_mode_sakura_and_variation(msg_env, monkeypatch):
     from sakura_core import llm
 
     assert msg_env.gc.load()["default_send_mode"] == "sakura"
+    assert msg_env.gc.load()["send_confirm"] is False
+    msg_env.gc.update(send_confirm=True)
     monkeypatch.setenv("TTS_API_KEY", "voice-free-key")
     prompts: list[str] = []
 
@@ -256,6 +259,54 @@ def test_default_send_mode_sakura_and_variation(msg_env, monkeypatch):
     assert msg_env.gc.load()["default_send_mode"] == "literal"
     guest_commands.handle_callback("gcfg:t:sendmode")
     assert msg_env.gc.load()["default_send_mode"] == "sakura"
+
+
+def test_auto_send_without_confirmation_and_force_confirm(msg_env, monkeypatch):
+    from adapters import guest_commands
+    from sakura_core import llm
+    from sakura_core.bridge import resolve_conv_reply
+
+    monkeypatch.setenv("TTS_API_KEY", "voice-free-key")
+
+    async def fake_generate(prompt, **kw):
+        return "Привет, Мастер передал тебе привет!"
+
+    monkeypatch.setattr(llm, "generate", fake_generate)
+
+    mr = msg_env.mr
+    r = mr.try_handle_message_request("Напиши Жендоусу привет", surface="telegram")
+    d = mr.get_pending()
+    assert r.actions == (("msg_auto_send", d.id),)
+
+    sent = []
+    delivered = []
+    asyncio.run(resolve_conv_reply(
+        r,
+        text="Напиши Жендоусу привет",
+        deliver=lambda t: _async_append(delivered, t),
+        ask_gemini_fn=AsyncMock(),
+        get_active_ws_fn=lambda: (None, None),
+        clean_slate_fn=AsyncMock(),
+        send_vip_fn=lambda uid, txt: _async_append(sent, (uid, txt)),
+    ))
+    assert sent == [(1001, "Привет, Мастер передал тебе привет!")]
+    assert delivered and "Отправила Жендоус" in delivered[0]
+    assert mr.get_pending() is None
+    assert msg_env.users.get_guest_history(1001)[-1]["text"] == "Привет, Мастер передал тебе привет!"
+
+    # Явное «с черновиком» / «покажи сначала» включает подтверждение на один раз
+    r_chk = mr.try_handle_message_request("Напиши Жендоусу с черновиком, что опоздаю", surface="telegram")
+    assert r_chk.actions == (("msg_rewrite_draft", mr.get_pending().id),)
+
+    # Переключатель в /гости работает
+    guest_commands.handle_callback("gcfg:t:sendconfirm")
+    assert msg_env.gc.load()["send_confirm"] is True
+    guest_commands.handle_callback("gcfg:t:sendconfirm")
+    assert msg_env.gc.load()["send_confirm"] is False
+
+
+async def _async_append(lst, val):
+    lst.append(val)
 
 
 def test_vip_message_compat_wrapper(msg_env):

@@ -107,7 +107,7 @@ def main_card() -> tuple[str, list[list[tuple[str, str]]]]:
         f"• Флирт: {gc.FLIRT_POLICIES[cfg['flirt_policy']]}",
         f"• Про Мастера: {gc.MENTION_MASTER_MODES[cfg['mention_master']]}",
         f"• Уведомления: {gc.NOTIFY_MODES[cfg['notify_master']]}",
-        f"• Отправка по просьбе: {gc.SEND_MODES[cfg['default_send_mode']]}",
+        f"• Отправка по просьбе: {gc.SEND_MODES[cfg['default_send_mode']]} | подтв.: {_bool_mark(cfg['send_confirm'])}",
         f"• Правила: {rules_info} | Запретных тем: {topics_n}",
         "",
         "Нажми кнопку, чтобы переключить сразу, или открой раздел:",
@@ -140,6 +140,7 @@ def main_card() -> tuple[str, list[list[tuple[str, str]]]]:
         ],
         [
             (f"Отправка: {gc.SEND_MODES[cfg['default_send_mode']]}", "gcfg:t:sendmode"),
+            (f"Подтв.: {_bool_mark(cfg['send_confirm'])}", "gcfg:t:sendconfirm"),
         ],
         [
             ("🎭 Роли", "gcfg:roles"),
@@ -460,6 +461,8 @@ def handle_callback(data: str) -> ActionReply:
             gc.update(notify_master=_cycle(list(gc.NOTIFY_MODES), cfg["notify_master"]))
         elif f == "sendmode":
             gc.update(default_send_mode="literal" if cfg["default_send_mode"] == "sakura" else "sakura")
+        elif f == "sendconfirm":
+            gc.update(send_confirm=not cfg["send_confirm"])
         elif f == "warmth":
             gc.update(default_warmth=_cycle([-2, -1, 0, 1, 2], cfg["default_warmth"]))
         return ActionReply("", screen="main")

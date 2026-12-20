@@ -145,6 +145,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "flirt_policy": "witty_deflect",
     "notify_master": "all",
     "default_send_mode": "sakura",
+    "send_confirm": False,
     "api_key_mode": "tts",
     "fallback_to_main_key": None,
     "history_limit": 20,
@@ -170,7 +171,7 @@ def _normalize(raw: dict | None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return cfg
 
-    for bool_key in ("enabled", "group_enabled", "private_enabled", "emoji_allowed"):
+    for bool_key in ("enabled", "group_enabled", "private_enabled", "emoji_allowed", "send_confirm"):
         if isinstance(raw.get(bool_key), bool):
             cfg[bool_key] = raw[bool_key]
 

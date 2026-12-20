@@ -87,6 +87,17 @@ _SAKURA_MODE_RX = re.compile(
     re.IGNORECASE,
 )
 
+_FORCE_CONFIRM_RX = re.compile(
+    r"(?<!\w)(?:с\s+подтверждением|с\s+черновиком|покажи\s+сначала|проверь\s+сначала|"
+    r"перед\s+отправкой\s+покажи|не\s+отправляй\s+сразу)(?!\w)",
+    re.IGNORECASE,
+)
+
+_FORCE_INSTANT_RX = re.compile(
+    r"(?<!\w)(?:без\s+подтверждения|сразу\s+отправь|отправь\s+сразу|без\s+вопросов)(?!\w)",
+    re.IGNORECASE,
+)
+
 _EXTRA_CONFIRM_WORDS = frozenset({
     "отправляй", "отправь", "отправляем", "отправить", "шли", "посылай", "передай",
 })
@@ -118,6 +129,7 @@ class MessageDraft:
     draft_text: str
     mode: str = "literal"          # literal | sakura
     state: str = "confirm"         # confirm | awaiting_text | awaiting_edit | choose_recipient
+    auto_send: bool = False
     candidates: list[dict] = field(default_factory=list)
     source: str = "telegram"       # telegram | voice
     until: float = 0.0
@@ -322,6 +334,8 @@ def _clean_message_body(body: str) -> str:
     s = _CHANNEL_PHRASE_RX.sub(" ", s)
     s = _LITERAL_MODE_RX.sub(" ", s)
     s = _SAKURA_MODE_RX.sub(" ", s)
+    s = _FORCE_CONFIRM_RX.sub(" ", s)
+    s = _FORCE_INSTANT_RX.sub(" ", s)
     s = re.sub(r"\s+", " ", s).strip()
     s = re.sub(r"^[,.:;!\-—\s]+", "", s)
     s = re.sub(r"^(?:чтобы|что|будто)\s+", "", s, flags=re.IGNORECASE)
@@ -340,6 +354,14 @@ def _capitalize_first(s: str) -> str:
     if not s:
         return s
     return s[0].upper() + s[1:]
+
+
+def _default_send_confirm() -> bool:
+    try:
+        from modules import guest_config
+        return bool(guest_config.load().get("send_confirm", False))
+    except Exception:
+        return False
 
 
 def parse_send_request(text: str, contacts: Optional[list[dict]] = None) -> Optional[dict]:
@@ -423,6 +445,13 @@ def parse_send_request(text: str, contacts: Optional[list[dict]] = None) -> Opti
     # Убираем повторный глагол в начале («можешь написать: передай ...» оставляем как есть, но «пожалуйста» чистим)
     body = re.sub(r"^(?:пожалуйста|пож|ему|ей|им)[,.\s]+", "", body, flags=re.IGNORECASE).strip()
 
+    if _FORCE_CONFIRM_RX.search(stripped):
+        auto_send = False
+    elif _FORCE_INSTANT_RX.search(stripped):
+        auto_send = True
+    else:
+        auto_send = not _default_send_confirm()
+
     if body and mode == "literal":
         body = _capitalize_first(body)
 
@@ -430,6 +459,7 @@ def parse_send_request(text: str, contacts: Optional[list[dict]] = None) -> Opti
         "candidates": candidates,
         "text": body,
         "mode": mode,
+        "auto_send": auto_send,
     }
 
 
@@ -614,6 +644,8 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
                 pending.until = time.monotonic() + _ttl_for(pending.source)
                 if pending.raw_text:
                     pending.state = "confirm"
+                    if pending.auto_send:
+                        return Reply(actions=(("msg_auto_send", pending.id),))
                     if pending.mode == "sakura":
                         return Reply(actions=(("msg_rewrite_draft", pending.id),))
                     return Reply(text=voice_preview_text(pending), send_draft_id=pending.id)
@@ -633,6 +665,8 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
                 was_awaiting_text = pending.state == "awaiting_text"
                 pending.state = "confirm"
                 pending.until = time.monotonic() + _ttl_for(pending.source)
+                if was_awaiting_text and pending.auto_send:
+                    return Reply(actions=(("msg_auto_send", pending.id),))
                 if was_awaiting_text and pending.mode == "sakura":
                     return Reply(actions=(("msg_rewrite_draft", pending.id),))
                 pending.mode = "literal"
@@ -673,6 +707,7 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
     candidates = parsed["candidates"]
     body = parsed["text"]
     mode = parsed["mode"]
+    auto_send = bool(parsed.get("auto_send", False))
 
     if len(candidates) > 1:
         draft = _set_pending(MessageDraft(
@@ -684,6 +719,7 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
             draft_text=body,
             mode=mode,
             state="choose_recipient",
+            auto_send=auto_send,
             candidates=candidates,
             source=src,
             until=time.monotonic() + _ttl_for(src),
@@ -701,9 +737,12 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
         draft_text=body,
         mode=mode,
         state=state,
+        auto_send=auto_send,
         source=src,
         until=time.monotonic() + _ttl_for(src),
     ))
+    if state == "confirm" and auto_send:
+        return Reply(actions=(("msg_auto_send", draft.id),))
     if state == "confirm" and mode == "sakura":
         return Reply(actions=(("msg_rewrite_draft", draft.id),))
     return Reply(text=voice_preview_text(draft), send_draft_id=draft.id)
@@ -852,6 +891,25 @@ async def tg_callback_impl(callback, bot) -> None:
         draft.candidates = []
         draft.state = "confirm" if draft.raw_text else "awaiting_text"
         draft.until = time.monotonic() + TG_DRAFT_TTL_S
+        if draft.state == "confirm" and draft.auto_send:
+            clear_pending()
+            try:
+                await callback.answer("Отправляю...")
+            except Exception:
+                pass
+            try:
+                if draft.mode == "sakura":
+                    draft.draft_text = await rewrite_draft_as_sakura(draft)
+                sent = await deliver_draft(draft, lambda uid, txt: bot.send_message(uid, txt))
+                done_txt = f"✅ Отправлено {draft.recipient_name}:\n«{sent}»"
+                try:
+                    await callback.message.edit_text(done_txt, reply_markup=None)
+                except Exception:
+                    await callback.message.answer(done_txt)
+            except Exception as e:
+                log.error("[msg_req] ошибка отправки: %s", e)
+                await callback.message.answer(f"Не получилось отправить {draft.recipient_name}.")
+            return
         if draft.state == "confirm" and draft.mode == "sakura":
             try:
                 await callback.answer("Формулирую в стиле Сакуры...")
@@ -887,6 +945,17 @@ async def tg_pending_input_impl(message, bot) -> bool:
         draft.draft_text = cleaned
         draft.state = "confirm"
         draft.until = time.monotonic() + TG_DRAFT_TTL_S
+        if was_awaiting_text and draft.auto_send:
+            clear_pending()
+            try:
+                if draft.mode == "sakura":
+                    draft.draft_text = await rewrite_draft_as_sakura(draft)
+                sent = await deliver_draft(draft, lambda uid, txt: bot.send_message(uid, txt))
+                await message.answer(f"✅ Отправлено {draft.recipient_name}:\n«{sent}»")
+            except Exception as e:
+                log.error("[msg_req] ошибка отправки: %s", e)
+                await message.answer(f"Не получилось отправить {draft.recipient_name}.")
+            return True
         if was_awaiting_text and draft.mode == "sakura":
             draft.draft_text = await rewrite_draft_as_sakura(draft)
         else:
@@ -953,6 +1022,17 @@ async def tg_pending_input_impl(message, bot) -> bool:
         draft.candidates = []
         draft.state = "confirm" if draft.raw_text else "awaiting_text"
         draft.until = time.monotonic() + TG_DRAFT_TTL_S
+        if draft.state == "confirm" and draft.auto_send:
+            clear_pending()
+            try:
+                if draft.mode == "sakura":
+                    draft.draft_text = await rewrite_draft_as_sakura(draft)
+                sent = await deliver_draft(draft, lambda uid, txt: bot.send_message(uid, txt))
+                await message.answer(f"✅ Отправлено {draft.recipient_name}:\n«{sent}»")
+            except Exception as e:
+                log.error("[msg_req] ошибка отправки: %s", e)
+                await message.answer(f"Не получилось отправить {draft.recipient_name}.")
+            return True
         if draft.state == "confirm" and draft.mode == "sakura":
             draft.draft_text = await rewrite_draft_as_sakura(draft)
         await send_tg_draft_card(message, draft.id, edit=False)
