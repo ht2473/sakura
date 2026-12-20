@@ -107,6 +107,7 @@ def main_card() -> tuple[str, list[list[tuple[str, str]]]]:
         f"• Флирт: {gc.FLIRT_POLICIES[cfg['flirt_policy']]}",
         f"• Про Мастера: {gc.MENTION_MASTER_MODES[cfg['mention_master']]}",
         f"• Уведомления: {gc.NOTIFY_MODES[cfg['notify_master']]}",
+        f"• Отправка по просьбе: {gc.SEND_MODES[cfg['default_send_mode']]}",
         f"• Правила: {rules_info} | Запретных тем: {topics_n}",
         "",
         "Нажми кнопку, чтобы переключить сразу, или открой раздел:",
@@ -136,6 +137,9 @@ def main_card() -> tuple[str, list[list[tuple[str, str]]]]:
         [
             (f"Мастер: {gc.MENTION_MASTER_MODES[cfg['mention_master']]}", "gcfg:t:master"),
             (f"Увед.: {gc.NOTIFY_MODES[cfg['notify_master']]}", "gcfg:t:notify"),
+        ],
+        [
+            (f"Отправка: {gc.SEND_MODES[cfg['default_send_mode']]}", "gcfg:t:sendmode"),
         ],
         [
             ("🎭 Роли", "gcfg:roles"),
@@ -454,6 +458,8 @@ def handle_callback(data: str) -> ActionReply:
             gc.update(mention_master=_cycle(list(gc.MENTION_MASTER_MODES), cfg["mention_master"]))
         elif f == "notify":
             gc.update(notify_master=_cycle(list(gc.NOTIFY_MODES), cfg["notify_master"]))
+        elif f == "sendmode":
+            gc.update(default_send_mode="literal" if cfg["default_send_mode"] == "sakura" else "sakura")
         elif f == "warmth":
             gc.update(default_warmth=_cycle([-2, -1, 0, 1, 2], cfg["default_warmth"]))
         return ActionReply("", screen="main")

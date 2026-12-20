@@ -69,6 +69,11 @@ API_KEY_MODES = {
     "pool": "общий пул (GEMINI_KEYS)",
 }
 
+SEND_MODES = {
+    "sakura":  "в стиле Сакуры",
+    "literal": "дословно",
+}
+
 MASTER_INFO_MODES = {
     "none":  "нельзя",
     "basic": "минимум (без личного)",
@@ -139,6 +144,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "mention_master": "neutral",
     "flirt_policy": "witty_deflect",
     "notify_master": "all",
+    "default_send_mode": "sakura",
     "api_key_mode": "tts",
     "fallback_to_main_key": None,
     "history_limit": 20,
@@ -179,6 +185,7 @@ def _normalize(raw: dict | None) -> dict[str, Any]:
         ("mention_master", MENTION_MASTER_MODES),
         ("flirt_policy", FLIRT_POLICIES),
         ("notify_master", NOTIFY_MODES),
+        ("default_send_mode", SEND_MODES),
         ("api_key_mode", API_KEY_MODES),
     )
     for key, allowed in enum_fields:

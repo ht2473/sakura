@@ -14,10 +14,12 @@ def msg_env(tmp_path, monkeypatch):
     users_file = tmp_path / "users.json"
     rel_file = tmp_path / "guest_relations.json"
     guests_dir = tmp_path / "guests"
+    cfg_file = tmp_path / "guest_config.json"
 
-    from modules import guest_relations, users
+    from modules import guest_config, guest_relations, users
     from sakura_core import message_requests as mr
 
+    monkeypatch.setenv("GUEST_CONFIG_PATH", str(cfg_file))
     monkeypatch.setattr(users, "USERS_FILE", str(users_file))
     monkeypatch.setattr(users, "GUEST_HISTORY_DIR", str(guests_dir))
     monkeypatch.setattr(guest_relations, "RELATIONS_FILE", str(rel_file))
@@ -31,24 +33,24 @@ def msg_env(tmp_path, monkeypatch):
     users.block_user(1005)
     users.set_user_field(1005, "name", "Спамер")
 
-    yield SimpleNamespace(mr=mr, users=users)
+    yield SimpleNamespace(mr=mr, users=users, gc=guest_config)
     mr.clear_pending()
 
 
 # ── Разбор русских формулировок ──────────────────────────────────────
 
 @pytest.mark.parametrize("phrase,expected_name,expected_text,expected_mode", [
-    ("Напиши Жендоусу привет", "Жендоус", "Привет", "literal"),
-    ("Напиши Жендоусу: привет, как дела?", "Жендоус", "Привет, как дела?", "literal"),
-    ("Сакура, можешь написать в тг Жендоусу, что я скоро буду", "Жендоус", "Я скоро буду", "literal"),
-    ("Передай привет Жендоусу", "Жендоус", "Привет", "literal"),
-    ("Передай Жендоусу «я уже вышел»", "Жендоус", "Я уже вышел", "literal"),
-    ("Жендоусу напиши привет", "Жендоус", "Привет", "literal"),
+    ("Напиши Жендоусу привет", "Жендоус", "привет", "sakura"),
+    ("Напиши Жендоусу: привет, как дела?", "Жендоус", "привет, как дела?", "sakura"),
+    ("Сакура, можешь написать в тг Жендоусу, что я скоро буду", "Жендоус", "я скоро буду", "sakura"),
+    ("Передай привет Жендоусу", "Жендоус", "привет", "sakura"),
+    ("Передай Жендоусу «я уже вышел»", "Жендоус", "я уже вышел", "sakura"),
+    ("Жендоусу напиши привет", "Жендоус", "привет", "sakura"),
     ("Отправь Жендоусу дословно: тест 123", "Жендоус", "Тест 123", "literal"),
     ("Напиши от себя Жендоусу, что я занят", "Жендоус", "я занят", "sakura"),
-    ("Напиши Диме в телеграм что опоздаю на пару", "Дима", "Опоздаю на пару", "literal"),
-    ("Напиши Саше Иванову привет", "Саша Иванов", "Привет", "literal"),
-    ("Напиши Олегу добрый вечер", "Олег", "Добрый вечер", "literal"),
+    ("Напиши Диме в телеграм что опоздаю на пару", "Дима", "опоздаю на пару", "sakura"),
+    ("Напиши Саше Иванову привет", "Саша Иванов", "привет", "sakura"),
+    ("Напиши Олегу добрый вечер", "Олег", "добрый вечер", "sakura"),
 ])
 def test_parse_send_request_variants(msg_env, phrase, expected_name, expected_text, expected_mode):
     parsed = msg_env.mr.parse_send_request(phrase)
@@ -75,6 +77,7 @@ def test_parse_send_request_ignores_non_contact_or_blocked(msg_env, phrase):
 
 def test_awaiting_text_inline_edit_and_exact_confirm(msg_env):
     mr = msg_env.mr
+    msg_env.gc.update(default_send_mode="literal")
 
     # Без текста → ждём следующее сообщение
     r1 = mr.try_handle_message_request("Напиши Жендоусу", surface="telegram")
@@ -101,6 +104,7 @@ def test_awaiting_text_inline_edit_and_exact_confirm(msg_env):
 
 
 def test_ambiguous_recipient_choice(msg_env):
+    msg_env.gc.update(default_send_mode="literal")
     msg_env.users.add_vip(2001, "Алексей", note="")
     msg_env.users.add_vip(2002, "Алексей Петров", note="")
     mr = msg_env.mr
@@ -126,6 +130,7 @@ def test_ambiguous_recipient_choice(msg_env):
 
 def test_tg_callback_buttons_send_and_record_history(msg_env):
     mr = msg_env.mr
+    msg_env.gc.update(default_send_mode="literal")
     r1 = mr.try_handle_message_request("Напиши Жендоусу привет", surface="telegram")
     draft = mr.get_pending(r1.send_draft_id)
     text, rows = mr.render_draft_card(draft)
@@ -182,6 +187,7 @@ def test_rewrite_draft_uses_guest_api_key(msg_env, monkeypatch):
 def test_resolve_conv_reply_delivers_voice_and_saves_history(msg_env):
     from sakura_core.bridge import resolve_conv_reply
 
+    msg_env.gc.update(default_send_mode="literal")
     mr = msg_env.mr
     mr.try_handle_message_request("Напиши Жендоусу привет", surface="voice")
     confirm_reply = mr.try_handle_message_request("да", surface="voice")
@@ -208,6 +214,48 @@ def test_resolve_conv_reply_delivers_voice_and_saves_history(msg_env):
     assert delivered and "Привет" in delivered[0]
     hist = msg_env.users.get_guest_history(1001)
     assert hist and hist[-1]["text"] == "Привет"
+
+
+def test_default_send_mode_sakura_and_variation(msg_env, monkeypatch):
+    from adapters import guest_commands
+    from sakura_core import llm
+
+    assert msg_env.gc.load()["default_send_mode"] == "sakura"
+    monkeypatch.setenv("TTS_API_KEY", "voice-free-key")
+    prompts: list[str] = []
+
+    async def fake_generate(prompt, **kw):
+        prompts.append(prompt)
+        return "Привет, Мастер просил передать, что скоро подойдёт." if len(prompts) == 1 else "Забегу сказать: Мастер уже почти на месте!"
+
+    monkeypatch.setattr(llm, "generate", fake_generate)
+
+    mr = msg_env.mr
+    r = mr.try_handle_message_request("Напиши Жендоусу, что скоро буду", surface="telegram")
+    d = mr.get_pending()
+    assert r.actions == (("msg_rewrite_draft", d.id),)
+
+    d.draft_text = asyncio.run(mr.rewrite_draft_as_sakura(d))
+    text, rows = mr.render_draft_card(d)
+    assert "в стиле Сакуры" in text
+    assert any(cb == f"msend:rw2:{d.id}" for row in rows for _lbl, cb in row)
+    assert any(cb == f"msend:lit:{d.id}" for row in rows for _lbl, cb in row)
+
+    # «Другой» передаёт предыдущий вариант, чтобы не повторяться
+    cb_rw2 = SimpleNamespace(
+        data=f"msend:rw2:{d.id}",
+        answer=AsyncMock(),
+        message=SimpleNamespace(edit_text=AsyncMock(), answer=AsyncMock()),
+    )
+    asyncio.run(mr.tg_callback_impl(cb_rw2, SimpleNamespace(send_message=AsyncMock())))
+    assert "Предыдущий вариант был:" in prompts[1]
+    assert d.draft_text == "Забегу сказать: Мастер уже почти на месте!"
+
+    # Переключатель в /гости работает
+    guest_commands.handle_callback("gcfg:t:sendmode")
+    assert msg_env.gc.load()["default_send_mode"] == "literal"
+    guest_commands.handle_callback("gcfg:t:sendmode")
+    assert msg_env.gc.load()["default_send_mode"] == "sakura"
 
 
 def test_vip_message_compat_wrapper(msg_env):

@@ -370,7 +370,18 @@ def parse_send_request(text: str, contacts: Optional[list[dict]] = None) -> Opti
             if not re.match(r"^(?:(?:в|на)\s+\w+|можешь\s+)?$", prefix, re.IGNORECASE):
                 return None
 
-    mode = "sakura" if _SAKURA_MODE_RX.search(stripped) else "literal"
+    if _SAKURA_MODE_RX.search(stripped):
+        mode = "sakura"
+    elif _LITERAL_MODE_RX.search(stripped):
+        mode = "literal"
+    else:
+        try:
+            from modules import guest_config
+            mode = guest_config.load().get("default_send_mode", "sakura")
+            if mode not in ("sakura", "literal"):
+                mode = "sakura"
+        except Exception:
+            mode = "sakura"
 
     # Не перехватываем запросы «скинь в телегу рецепт» (самому Мастеру в TG)
     # без имени контакта — просто убираем глагол и ищем контакт в остатке.
@@ -443,7 +454,7 @@ def _is_rewrite_request(text: str) -> bool:
 
 # ── Переписывание от лица Сакуры (через гостевой API-ключ!) ──────────
 
-async def rewrite_draft_as_sakura(draft: MessageDraft) -> str:
+async def rewrite_draft_as_sakura(draft: MessageDraft, *, variation: bool = False) -> str:
     """Формулирует черновик от лица Сакуры без утечки памяти Мастера и через гостевой ключ."""
     import config
     from sakura_core import llm
@@ -451,12 +462,18 @@ async def rewrite_draft_as_sakura(draft: MessageDraft) -> str:
 
     role = draft.recipient_role if draft.recipient_role in ("vip", "trusted", "himari", "guest") else "guest"
     system = await asyncio.to_thread(_build_guest_system, role, draft.recipient_name, draft.recipient_id)
+    prev_hint = (
+        f"\nПредыдущий вариант был: «{draft.draft_text}». Сформулируй иначе — свежее и естественнее."
+        if variation and draft.draft_text and draft.draft_text != draft.raw_text
+        else ""
+    )
     prompt = (
-        f"Мастер попросил тебя написать сообщение для «{draft.recipient_name}» от своего лица "
-        f"(ты — Сакура, помощница Мастера).\n"
-        f"Смысл, который нужно передать: {draft.raw_text}\n\n"
-        f"Напиши готовое короткое сообщение напрямую собеседнику — живо и в своём характере, "
-        f"без кавычек, без пояснений и без раскрытия личных секретов Мастера."
+        f"Мастер попросил тебя написать сообщение для «{draft.recipient_name}» в своём стиле "
+        f"(ты — Сакура, помощница Мастера, говоришь от своего лица, в женском роде).\n"
+        f"Что нужно передать: {draft.raw_text}{prev_hint}\n\n"
+        f"Напиши готовое короткое живое сообщение напрямую собеседнику — строго передав суть просьбы Мастера, "
+        f"в своём характере и с учётом отношения к этому человеку. "
+        f"Не добавляй кавычек, пояснений, подписей и не раскрывай личных секретов Мастера."
     )
 
     api_key, key_source = config.get_guest_key()
@@ -534,21 +551,22 @@ def render_draft_card(draft: MessageDraft) -> tuple[str, list[list[tuple[str, st
             [[("↩ Оставить прежний", f"msend:back:{draft.id}"), ("❌ Отмена", f"msend:no:{draft.id}")]],
         )
 
-    mode_lbl = "от Сакуры" if draft.mode == "sakura" else "дословно"
+    mode_lbl = "в стиле Сакуры" if draft.mode == "sakura" else "дословно"
     text = (
         f"✉️ Отправить {draft.recipient_name} ({role_lbl}) в Telegram?\n"
         f"Режим: {mode_lbl}\n\n"
         f"«{draft.draft_text}»"
     )
-    alt_btn = (
-        ("↩ Дословно", f"msend:lit:{draft.id}")
-        if draft.mode == "sakura"
-        else ("✨ От Сакуры", f"msend:rw:{draft.id}")
-    )
-    rows = [
-        [("✅ Отправить", f"msend:ok:{draft.id}"), ("❌ Отмена", f"msend:no:{draft.id}")],
-        [alt_btn, ("✏️ Изменить", f"msend:ed:{draft.id}")],
-    ]
+    if draft.mode == "sakura":
+        rows = [
+            [("✅ Отправить", f"msend:ok:{draft.id}"), ("❌ Отмена", f"msend:no:{draft.id}")],
+            [("🔄 Другой", f"msend:rw2:{draft.id}"), ("↩ Дословно", f"msend:lit:{draft.id}"), ("✏️ Изменить", f"msend:ed:{draft.id}")],
+        ]
+    else:
+        rows = [
+            [("✅ Отправить", f"msend:ok:{draft.id}"), ("❌ Отмена", f"msend:no:{draft.id}")],
+            [("✨ В стиле Сакуры", f"msend:rw:{draft.id}"), ("✏️ Изменить", f"msend:ed:{draft.id}")],
+        ]
     return text, rows
 
 
@@ -596,6 +614,8 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
                 pending.until = time.monotonic() + _ttl_for(pending.source)
                 if pending.raw_text:
                     pending.state = "confirm"
+                    if pending.mode == "sakura":
+                        return Reply(actions=(("msg_rewrite_draft", pending.id),))
                     return Reply(text=voice_preview_text(pending), send_draft_id=pending.id)
                 pending.state = "awaiting_text"
                 return Reply(text=voice_preview_text(pending), send_draft_id=pending.id)
@@ -610,9 +630,12 @@ def try_handle_message_request(text: str, *, surface: Optional[str] = None):
                 cleaned = _capitalize_first(_clean_message_body(raw_t)) or raw_t
                 pending.raw_text = cleaned
                 pending.draft_text = cleaned
-                pending.mode = "literal"
+                was_awaiting_text = pending.state == "awaiting_text"
                 pending.state = "confirm"
                 pending.until = time.monotonic() + _ttl_for(pending.source)
+                if was_awaiting_text and pending.mode == "sakura":
+                    return Reply(actions=(("msg_rewrite_draft", pending.id),))
+                pending.mode = "literal"
                 return Reply(text=voice_preview_text(pending), send_draft_id=pending.id)
 
         elif pending.state == "confirm":
@@ -770,13 +793,13 @@ async def tg_callback_impl(callback, bot) -> None:
             await callback.message.answer(f"Не получилось отправить {draft.recipient_name}.")
         return
 
-    if op == "rw":
+    if op in ("rw", "rw2"):
         try:
-            await callback.answer("Формулирую от лица Сакуры...")
+            await callback.answer("Формулирую в стиле Сакуры...")
         except Exception:
             pass
         draft.mode = "sakura"
-        draft.draft_text = await rewrite_draft_as_sakura(draft)
+        draft.draft_text = await rewrite_draft_as_sakura(draft, variation=(op == "rw2"))
         draft.state = "confirm"
         draft.until = time.monotonic() + TG_DRAFT_TTL_S
         await send_tg_draft_card(callback.message, draft.id, edit=True)
@@ -829,10 +852,17 @@ async def tg_callback_impl(callback, bot) -> None:
         draft.candidates = []
         draft.state = "confirm" if draft.raw_text else "awaiting_text"
         draft.until = time.monotonic() + TG_DRAFT_TTL_S
-        try:
-            await callback.answer()
-        except Exception:
-            pass
+        if draft.state == "confirm" and draft.mode == "sakura":
+            try:
+                await callback.answer("Формулирую в стиле Сакуры...")
+            except Exception:
+                pass
+            draft.draft_text = await rewrite_draft_as_sakura(draft)
+        else:
+            try:
+                await callback.answer()
+            except Exception:
+                pass
         await send_tg_draft_card(callback.message, draft.id, edit=True)
         return
 
@@ -852,11 +882,15 @@ async def tg_pending_input_impl(message, bot) -> bool:
             await message.answer("Хорошо, отменила.")
             return True
         cleaned = _capitalize_first(_clean_message_body(text)) or text
+        was_awaiting_text = draft.state == "awaiting_text"
         draft.raw_text = cleaned
         draft.draft_text = cleaned
-        draft.mode = "literal"
         draft.state = "confirm"
         draft.until = time.monotonic() + TG_DRAFT_TTL_S
+        if was_awaiting_text and draft.mode == "sakura":
+            draft.draft_text = await rewrite_draft_as_sakura(draft)
+        else:
+            draft.mode = "literal"
         await send_tg_draft_card(message, draft.id, edit=False)
         return True
 
@@ -919,6 +953,8 @@ async def tg_pending_input_impl(message, bot) -> bool:
         draft.candidates = []
         draft.state = "confirm" if draft.raw_text else "awaiting_text"
         draft.until = time.monotonic() + TG_DRAFT_TTL_S
+        if draft.state == "confirm" and draft.mode == "sakura":
+            draft.draft_text = await rewrite_draft_as_sakura(draft)
         await send_tg_draft_card(message, draft.id, edit=False)
         return True
 
