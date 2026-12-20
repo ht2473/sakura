@@ -251,6 +251,13 @@ def _register_commands():
             await _gcfg_cb_impl(callback)
     dp.callback_query(F.data.startswith("gcfg:"))(_gcfg_cb)
 
+    from sakura_core.message_requests import tg_callback_impl as _msend_cb_impl
+
+    async def _msend_cb(callback):
+        if is_master(callback.from_user.id):
+            await _msend_cb_impl(callback, bot)
+    dp.callback_query(F.data.startswith("msend:"))(_msend_cb)
+
     async def _forget_tasks_cb(callback):
         if is_master(callback.from_user.id):
             await cb_forget_tasks_impl(callback)
@@ -437,6 +444,9 @@ async def _process_master_text(message: Message, text: str, *, is_voice: bool = 
     from adapters.guest_commands import pending_input_impl as _gcfg_input
     if await _gcfg_input(message):
         return
+    from sakura_core.message_requests import tg_pending_input_impl as _msend_input
+    if await _msend_input(message, bot):
+        return
     from modules.intimacy_mode import (
         mark as _im_mark,
         redact as _im_redact,
@@ -576,6 +586,7 @@ async def _process_master_text(message: Message, text: str, *, is_voice: bool = 
     async def _tg_resolve_reply(_r):
         from config import MODEL_CHAIN
 
+        from sakura_core.message_requests import send_tg_draft_card
         await resolve_conv_reply(
             _r, text=text,
             deliver=lambda t: send_as_conversation(message.chat.id, t) if t else None,
@@ -586,6 +597,7 @@ async def _process_master_text(message: Message, text: str, *, is_voice: bool = 
             on_photo=lambda url: bot.send_photo(message.chat.id, photo=url),
             send_vip_fn=lambda vip_id, txt: bot.send_message(vip_id, txt),
             request_chain=MODEL_CHAIN,
+            send_draft_card_fn=lambda draft_id: send_tg_draft_card(message, draft_id),
         )
 
     from sakura_core.dialog_context import DialogTurn

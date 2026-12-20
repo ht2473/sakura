@@ -616,13 +616,17 @@ async def handle_v3_confirm(text, *, source: str | None = None,
 async def resolve_conv_reply(reply, *, text, deliver, ask_gemini_fn,
                               get_active_ws_fn, clean_slate_fn,
                               strip_tone_fn=None, on_photo=None,
-                              send_vip_fn=None, request_chain=None):
+                              send_vip_fn=None, request_chain=None,
+                              send_draft_card_fn=None,
+                              rewrite_draft_fn=None):
     """Resolve conversation-layer reply: clean slate, WS commands, steam, VIP, text.
 
     deliver(text) — send text to the user.
     on_photo(url) — optional, send a photo (TG-only).
     strip_tone_fn(text) — optional, strip tone for VIP sends.
-    send_vip_fn(vip_id, text) — optional, send to VIP (TG-only).
+    send_vip_fn(vip_id, text) — optional, send to VIP/contact in Telegram.
+    send_draft_card_fn(draft_id) — optional, send inline confirmation card (TG-only).
+    rewrite_draft_fn(draft) — optional, rewrite draft in Sakura's voice.
     """
     if reply.run_clean_slate:
         await clean_slate_fn()
@@ -676,14 +680,48 @@ async def resolve_conv_reply(reply, *, text, deliver, ask_gemini_fn,
                         if on_photo:
                             await on_photo(img_url)
             return
+        if _act[0] == "msg_rewrite_draft":
+            from sakura_core import message_requests as _mr
+            draft = _mr.get_pending(_act[1])
+            if draft is None:
+                await deliver("Эта просьба уже устарела.")
+                return
+            rw = rewrite_draft_fn or _mr.rewrite_draft_as_sakura
+            draft.mode = "sakura"
+            draft.draft_text = await rw(draft)
+            draft.state = "confirm"
+            if send_draft_card_fn:
+                draft.source = "telegram"
+                draft.until = __import__("time").monotonic() + _mr.TG_DRAFT_TTL_S
+                await send_draft_card_fn(draft.id)
+            else:
+                await deliver(_mr.voice_preview_text(draft))
+            return
+    if getattr(reply, "send_draft_id", None):
+        from sakura_core import message_requests as _mr
+        draft = _mr.get_pending(reply.send_draft_id)
+        if draft is not None and send_draft_card_fn:
+            draft.source = "telegram"
+            draft.until = __import__("time").monotonic() + _mr.TG_DRAFT_TTL_S
+            if await send_draft_card_fn(draft.id):
+                return
+        if reply.text:
+            await deliver(reply.text)
+        return
     if reply.send_tg:
         vip_id, raw, vip_name = reply.send_tg
         try:
             to_send = strip_tone_fn(composed) if (raw is None and strip_tone_fn) else (composed if raw is None else raw)
             if send_vip_fn:
                 await send_vip_fn(int(vip_id), to_send)
-            await deliver(f"Передала {vip_name.capitalize()}: «{to_send}»" if strip_tone_fn
-                          else reply.text or f"Передала {vip_name}.")
+            try:
+                import asyncio as _asyncio
+                from modules.users import add_guest_message
+                await _asyncio.to_thread(add_guest_message, int(vip_id), "model", to_send, name=vip_name)
+            except Exception as _he:
+                log.debug(f"conv reply->contact history save failed: {_he}")
+            await deliver(reply.text or (f"Передала {vip_name.capitalize()}: «{to_send}»" if strip_tone_fn
+                          else f"Передала {vip_name}."))
         except Exception as e:
             log.error(f"conv reply->vip SEND FAIL: {e}")
             await deliver("Не получилось отправить.")

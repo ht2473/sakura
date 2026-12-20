@@ -713,6 +713,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
             ask_gemini_fn=ask_gemini,
             get_active_ws_fn=_get_active_ws,
             clean_slate_fn=_clean_slate,
+            send_vip_fn=(lambda vip_id, txt: bot.send_message(vip_id, txt)) if bot is not None else None,
             request_chain=VOICE_MODEL_CHAIN,
         )
 

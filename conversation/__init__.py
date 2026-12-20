@@ -35,6 +35,7 @@ class Reply:
     ws_command: Optional[str] = None
     fallback_text: Optional[str] = None
     send_tg: Optional[tuple] = None
+    send_draft_id: Optional[str] = None
     run_clean_slate: bool = False
     actions: tuple = ()               # запросы данных/действий адаптера:
                                       # ("steam_recommend",) | ("steam_guide", текст)
