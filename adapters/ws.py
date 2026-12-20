@@ -715,6 +715,7 @@ async def _handle_voice_command_inner(websocket, data, ctx, t_recv: float) -> No
             clean_slate_fn=_clean_slate,
             send_vip_fn=(lambda vip_id, txt: bot.send_message(vip_id, txt)) if bot is not None else None,
             request_chain=VOICE_MODEL_CHAIN,
+            short_send_ack=True,
         )
 
     # ── v3 (этап 5): быстрый путь реестра — все домены ────────────────

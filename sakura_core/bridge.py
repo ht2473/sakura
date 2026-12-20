@@ -618,7 +618,8 @@ async def resolve_conv_reply(reply, *, text, deliver, ask_gemini_fn,
                               strip_tone_fn=None, on_photo=None,
                               send_vip_fn=None, request_chain=None,
                               send_draft_card_fn=None,
-                              rewrite_draft_fn=None):
+                              rewrite_draft_fn=None,
+                              short_send_ack: bool = False):
     """Resolve conversation-layer reply: clean slate, WS commands, steam, VIP, text.
 
     deliver(text) — send text to the user.
@@ -627,6 +628,7 @@ async def resolve_conv_reply(reply, *, text, deliver, ask_gemini_fn,
     send_vip_fn(vip_id, text) — optional, send to VIP/contact in Telegram.
     send_draft_card_fn(draft_id) — optional, send inline confirmation card (TG-only).
     rewrite_draft_fn(draft) — optional, rewrite draft in Sakura's voice.
+    short_send_ack — speak/send only a short 'Отправила <Имя>.' without reading the full message aloud.
     """
     if reply.run_clean_slate:
         await clean_slate_fn()
@@ -695,7 +697,10 @@ async def resolve_conv_reply(reply, *, text, deliver, ask_gemini_fn,
                     rw = rewrite_draft_fn or _mr.rewrite_draft_as_sakura
                     draft.draft_text = await rw(draft)
                 sent = await _mr.deliver_draft(draft, send_vip_fn)
-                await deliver(f"✅ Отправила {draft.recipient_name}:\n«{sent}»")
+                if short_send_ack:
+                    await deliver(f"Отправила {draft.recipient_name}.")
+                else:
+                    await deliver(f"✅ Отправила {draft.recipient_name}:\n«{sent}»")
             except Exception as e:
                 log.error(f"conv msg_auto_send FAIL: {e}")
                 await deliver(f"Не получилось отправить {draft.recipient_name}.")
@@ -740,8 +745,11 @@ async def resolve_conv_reply(reply, *, text, deliver, ask_gemini_fn,
                 await _asyncio.to_thread(add_guest_message, int(vip_id), "model", to_send, name=vip_name)
             except Exception as _he:
                 log.debug(f"conv reply->contact history save failed: {_he}")
-            await deliver(reply.text or (f"Передала {vip_name.capitalize()}: «{to_send}»" if strip_tone_fn
-                          else f"Передала {vip_name}."))
+            if short_send_ack:
+                await deliver(f"Отправила {vip_name}.")
+            else:
+                await deliver(reply.text or (f"Передала {vip_name.capitalize()}: «{to_send}»" if strip_tone_fn
+                              else f"Передала {vip_name}."))
         except Exception as e:
             log.error(f"conv reply->vip SEND FAIL: {e}")
             await deliver("Не получилось отправить.")

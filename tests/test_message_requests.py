@@ -294,6 +294,21 @@ def test_auto_send_without_confirmation_and_force_confirm(msg_env, monkeypatch):
     assert mr.get_pending() is None
     assert msg_env.users.get_guest_history(1001)[-1]["text"] == "Привет, Мастер передал тебе привет!"
 
+    # На агенте (голос) отчёт короткий — без зачитывания всего текста сообщения
+    delivered_short = []
+    r_short = mr.try_handle_message_request("Напиши Жендоусу длинный текст для проверки", surface="voice")
+    asyncio.run(resolve_conv_reply(
+        r_short,
+        text="Напиши Жендоусу длинный текст для проверки",
+        deliver=lambda t: _async_append(delivered_short, t),
+        ask_gemini_fn=AsyncMock(),
+        get_active_ws_fn=lambda: (None, None),
+        clean_slate_fn=AsyncMock(),
+        send_vip_fn=lambda uid, txt: _async_append(sent, (uid, txt)),
+        short_send_ack=True,
+    ))
+    assert delivered_short == ["Отправила Жендоус."]
+
     # Явное «с черновиком» / «покажи сначала» включает подтверждение на один раз
     r_chk = mr.try_handle_message_request("Напиши Жендоусу с черновиком, что опоздаю", surface="telegram")
     assert r_chk.actions == (("msg_rewrite_draft", mr.get_pending().id),)
