@@ -148,7 +148,7 @@ def _get_schedule_snippet() -> str:
         from datetime import timedelta
 
         from sakura_core.schedule import query
-        from sakura_core.schedule.diff import room_suffix, short_subject
+        from sakura_core.schedule.diff import lesson_tail, short_subject
         from sakura_core.schedule.store import get_store
         now = datetime.now()  # noqa: DTZ005 — локальное время (R10)
         if not query.has_data():
@@ -157,7 +157,7 @@ def _get_schedule_snippet() -> str:
         lessons = query.on(now.date())
         if lessons:
             parts.append("Пары сегодня: " + "; ".join(
-                f"{x.start:%H:%M} {short_subject(x.subject)}{room_suffix(x.room)}" for x in lessons))
+                f"{x.start:%H:%M} {short_subject(x.subject)}{lesson_tail(x)}" for x in lessons))
         changed = []
         for h in get_store().history():
             try:

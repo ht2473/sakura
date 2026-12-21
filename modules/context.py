@@ -100,8 +100,8 @@ def lesson_context(now: datetime) -> dict | None:
 
 
 def _lesson_phrase(x) -> str:
-    from sakura_core.schedule.diff import room_suffix, short_subject
-    return f"{short_subject(x.subject)}{room_suffix(x.room)}"
+    from sakura_core.schedule.diff import lesson_tail, short_subject
+    return f"{short_subject(x.subject)}{lesson_tail(x)}"
 
 
 def get_location_context(hour: int, minute: int, weekday: int) -> dict:

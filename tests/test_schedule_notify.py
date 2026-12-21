@@ -39,9 +39,10 @@ def test_reminder_once_in_window(env):
     _, n, _, _ = env
     assert tick(n, datetime(2026, 11, 5, 17, 0)) == []                 # 100 мин до пары — рано
     got = tick(n, datetime(2026, 11, 5, 17, 15))                       # 85 мин — пора
-    assert got == ["В 18:40 Технологическая практика, аудитория 531."]
+    assert got == ["В 18:40 Технологическая практика, аудитория 531, семинар ИПЗ, Иванов И. И."]
     assert tick(n, datetime(2026, 11, 5, 17, 30)) == []                # один раз за день
-    want = "В 18:40 Математические и инструментальные методы анализа данных, аудитория 319."
+    want = ("В 18:40 Математические и инструментальные методы анализа данных, "
+            "аудитория 319, семинар ИПЗ, Петрова А. С.")
     assert tick(n, datetime(2026, 11, 6, 17, 15)) == [want]
 
 
@@ -110,4 +111,17 @@ def test_two_lessons_tail(tmp_path):
                   (d, "10:40-12:10", "Вторая", "102", "Лекции", "Б")), "push",
            datetime(2026, 11, 19, 12), store, n)
     got = asyncio.run(n.tick(datetime(2026, 11, 20, 8, 0)))
-    assert got == ["В 09:00 Первая, аудитория 101. Всего сегодня пар: 2."]
+    assert got == ["В 09:00 Первая, аудитория 101, лекция, А. Всего сегодня пар: 2."]
+
+
+def test_teacher_and_kind_change_are_urgent(env):
+    store, n, _, _ = env
+    now = datetime(2026, 11, 9, 12, 0)
+    text = FIXTURE.read_text(encoding="utf-8")
+    changed = (text.replace("Лекции", "Экзамен")
+                   .replace("Сидоров Пётр Павлович", "Новиков Олег Игоревич"))
+    res = ingest(changed, "push", now, store, n)
+    assert {c.kind for c in res.changes} >= {"kind_changed", "teacher_changed"}
+    got = tick(n, now)
+    assert len(got) == 1
+    assert "экзамен" in got[0] and "Новиков О. И." in got[0] and "Сидоров П. П." in got[0]
