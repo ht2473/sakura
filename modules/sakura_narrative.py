@@ -56,6 +56,16 @@ def _first_facts(revision: int) -> str:
     return "; ".join([r["text"][:60] for r in rows if not _is_noise(r["text"])][:3])
 
 
+_RU_MONTHS = (
+    "", "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+)
+
+
+def _format_ru_date(d) -> str:
+    return f"{d.day} {_RU_MONTHS[d.month]} {d.year}"
+
+
 async def build_narrative() -> str:
     """Строит нарратив Сакуры из всех источников."""
     import time
@@ -69,10 +79,10 @@ async def build_narrative() -> str:
         from modules.episodes import get_recent_episodes
         from modules.secret_diary import get_recent_entries
 
-        # Дата рождения
+        # Дата рождения (строго на русском, независимо от системной локали)
         first_run  = get_first_run_date()
         age_days   = get_relationship_age_days()
-        birth_str  = first_run.strftime("%d %B %Y")
+        birth_str  = _format_ru_date(first_run)
 
         # Последние эпизоды — без команд и местонахождения
         episodes = [e for e in get_recent_episodes(limit=30)

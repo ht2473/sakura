@@ -16,6 +16,7 @@ from datetime import datetime, date
 
 from modules.device_manager import get_active_device
 from modules.jsonio import save_json
+from personality import GAME_GENRE_KEYWORDS, detect_game_genre, is_game_active
 
 
 def _active_dev(devices: dict) -> dict:
@@ -39,12 +40,9 @@ SCHEDULE = {
     "night_start": 23, "deep_night": 2,
 }
 
-_HORROR = ["horror", "outlast", "phasmophobia", "dead space", "resident evil",
-           "alien", "amnesia", "visage", "little nightmares", "fatal frame"]
-_ACTION = ["valorant", "cs2", "counter-strike", "apex", "fortnite", "pubg",
-           "doom", "sekiro", "elden ring", "dark souls", "remnant", "cyberpunk"]
-_CALM   = ["stardew", "minecraft", "terraria", "rimworld", "factorio", "satisfactory",
-           "sims", "cities", "civilization", "anno", "farming", "ets2", "euro truck"]
+_HORROR = list(GAME_GENRE_KEYWORDS["horror"])
+_ACTION = list(GAME_GENRE_KEYWORDS["action"])
+_CALM   = list(GAME_GENRE_KEYWORDS["calm"])
 
 _GAME_HINTS = ["cyberpunk", "steam", "satisfactory", "remnant", "barotrauma",
                "tower of fantasy", "ets2", "euro truck", "minecraft", "forza",
@@ -386,11 +384,8 @@ def get_full_context(active_window_override: str | None = None) -> dict:
 # ─────────────────────────────────────────────
 
 def _game_genre(app: str) -> str:
-    a = (app or "").lower()
-    if any(k in a for k in _HORROR): return "horror"
-    if any(k in a for k in _ACTION): return "action"
-    if any(k in a for k in _CALM):   return "calm"
-    return "unknown"
+    genre = detect_game_genre(app)
+    return genre if genre in ("horror", "action", "calm") else "unknown"
 
 
 def get_presence(ctx: dict) -> dict:

@@ -378,13 +378,13 @@ def test_intimate_mode_chain_prompt_blocks_and_no_search(monkeypatch):
     assert gemma_cfg == {"temperature": 0.62, "top_p": 0.82}
     assert llm.filter_params("gemini-3.5-flash-lite", {"temperature": 0.65, "top_p": 0.90}) == {}
 
-    # Проверка INTIMATE_INVARIANTS (грамотность, 1 Мастер, без самоповторов, фантазии, темп, внутренняя логика)
-    assert "существующими грамотными русскими словами" in personality.INTIMATE_INVARIANTS
+    # Проверка компактных INTIMATE_INVARIANTS (грамотность, 1 Мастер, без самоповторов, фантазии, темп, физика)
+    assert "грамотными существующими русскими словами" in personality.INTIMATE_INVARIANTS
     assert "Мастер — один человек" in personality.INTIMATE_INVARIANTS
-    assert "Без самоповторов" in personality.INTIMATE_INVARIANTS
-    assert "Фантазии Мастера — абсолютный закон" in personality.INTIMATE_INVARIANTS
-    assert "Смачный темп (без спидрана)" in personality.INTIMATE_INVARIANTS
-    assert "Внутренняя логика сцены и чистый русский язык" in personality.INTIMATE_INVARIANTS
+    assert "без повтора структур" in personality.INTIMATE_INVARIANTS
+    assert "Смелые вымышленные сценарии" in personality.INTIMATE_INVARIANTS
+    assert "Смачный темп и развитие" in personality.INTIMATE_INVARIANTS
+    assert "Физика и чистый русский" in personality.INTIMATE_INVARIANTS
 
     # Системный промпт в 18+ выкидывает caps/tasks/summary/coding/apps/fortune/ctx_block
     im.mark("режим 18+", "tg_private")
@@ -786,15 +786,15 @@ def test_master_and_intimate_addressing_rules():
     master_md = _P("persona/master.md").read_text(encoding="utf-8")
     intimate_md = _P("persona/intimate.md").read_text(encoding="utf-8")
 
-    # В обычном режиме: чёткое требование называть «Мастер» (на «ты») без конфликта с прислугой
-    assert "ОБЯЗАТЕЛЬНО называй пользователя вслух «Мастер» (на «ты»)" in master_prompt
-    assert "ОБЯЗАТЕЛЬНО называй пользователя вслух «Мастер» (на «ты»)" in master_md
+    # В обычном режиме: обращение в <system_contract> на «ты», без конфликтующего капслока в personality.py
+    assert "<system_contract>" in master_prompt
+    assert "«ты» и «Мастер» (строго с заглавной «М»)" in master_prompt
     assert "чопорная викторианская прислуга" not in master_md
 
     # В 18+ режиме: живой микс «Мастер» / «милый» / «любимый» / «мой хороший»
-    assert "Называй его вслух и «Мастер», и нежными/страстными обращениями" in intimate_prompt
-    assert "Называй его вслух и «Мастер», и нежными/страстными обращениями" in personality.INTIMATE_INVARIANTS
-    assert "Называй его вслух и «Мастер», и нежными/страстными обращениями" in intimate_md
+    assert "чередуй «Мастер» и нежные обращения" in intimate_prompt
+    assert "чередуй «Мастер» и нежные обращения" in personality.INTIMATE_INVARIANTS
+    assert "Чередуй «Мастер» (строго с заглавной «М») и нежные, страстные обращения" in intimate_md
 
 
 def test_intimate_preserves_memory_rules_persona_docs_and_caps_dialogue_16(monkeypatch):
@@ -807,18 +807,18 @@ def test_intimate_preserves_memory_rules_persona_docs_and_caps_dialogue_16(monke
     assert len(dlg) == 16
     assert dlg[0] == ("user", "u4") and dlg[-1] == ("model", "m11")
 
-    # 2. _build_system при intimate СОХРАНЯЕТ rules, memory, intimate_figure, intimate_kb и INTIMATE_INVARIANTS,
-    #    но вырезает caps/tasks/summary/coding/apps/fortune/ctx_block/graph
+    # 2. _build_system при intimate использует строгий allowlist (образ + figure + kb + invariants + time),
+    #    полностью вырезая rules, memory, graph, coding, ctx_block и прочий рабочий контекст.
     called = []
     monkeypatch.setattr("memory.db.get_memory_context", lambda q="": called.append("memory") or "MEM_FACT_18")
     monkeypatch.setattr("modules.graph.get_graph_context", lambda q="": called.append("graph") or "GRAPH_NO")
     monkeypatch.setattr("modules.rules.get_rules_context", lambda: called.append("rules") or "USER_RULE_18")
     monkeypatch.setattr("sakura_core.persona.get", lambda name: f"DOC_{name}")
+    P.reset_prefix_cache()
 
     out = _run(P._build_system(query="помнишь что я люблю и мои правила?", channel="tg_private"))
-    assert "memory" in called and "rules" in called
-    assert "graph" not in called
-    assert "MEM_FACT_18" in out and "USER_RULE_18" in out
+    assert called == []
+    assert "MEM_FACT_18" not in out and "USER_RULE_18" not in out
     assert "DOC_intimate" in out and "DOC_intimate_figure" in out and "DOC_intimate_kb" in out
     assert "ГРАНИЦЫ" in out
     assert "GRAPH_NO" not in out and "КОДИНГ:" not in out
@@ -1097,9 +1097,8 @@ def test_schedule_reply_humanized_via_fast_llm_with_clean_fallback():
 
 def test_master_capitalization_prompt_and_clean_reply():
     # 1. Явное правило про заглавную «М» в обоих режимах (master и intimate)
-    rule_fragment = "Слово «Мастер» — это имя собственное, ВСЕГДА пиши его строго с заглавной буквы «М»"
-    assert rule_fragment in personality.get_system_prompt(mode="master")
-    assert rule_fragment in personality.get_system_prompt(mode="intimate")
+    assert "строго с заглавной «М»" in personality.get_system_prompt(mode="master")
+    assert "ВСЕГДА пиши его строго с заглавной буквы «М»" in personality.get_system_prompt(mode="intimate")
 
     # 2. Нормализация обращения «мастер» -> «Мастер» в clean_reply
     assert llm.clean_reply("мастер, я буквально задыхаюсь от нагрузки.") == (
