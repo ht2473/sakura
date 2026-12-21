@@ -210,9 +210,14 @@ def _chain_path(chain, contents) -> str:
 
 
 async def transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/mp4") -> str:
-    """Расшифровывает голосовую команду из аудио-байтов через мультимодальный Gemini."""
+    """Расшифровывает голосовую команду локально через GigaAM-v4 (с фолбэком на Gemini)."""
     if not audio_bytes:
         return ""
+    try:
+        from sakura_core import stt_server
+        return await stt_server.transcribe_audio_async(audio_bytes, mime_type)
+    except Exception as e:
+        log.warning("[STT] локальный GigaAM недоступен (%s) — фолбэк на Gemini", e)
     from google.genai import types as _t
     prompt = (
         "Точно расшифруй речь из аудио как одну команду или фразу без комментариев, "
