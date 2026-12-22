@@ -69,3 +69,16 @@ test("экспорт переписки в файл через диалог со
   expect(text.split("\n")).toHaveLength(HISTORY_PAGE);
   await waitFor(() => expect(screen.getByText(/сохранена/)).toBeTruthy());
 });
+
+test("копирование сообщения кнопкой и возможность выделения текста", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  await setup();
+  const sample = screen.getByText("сообщение 10");
+  expect(sample.className).toContain("select-text");
+  const copyButtons = screen.getAllByLabelText("Копировать сообщение");
+  expect(copyButtons.length).toBe(HISTORY_PAGE);
+  fireEvent.click(copyButtons[0]!);
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("сообщение 10"));
+  await waitFor(() => expect(screen.getByLabelText("Скопировано")).toBeTruthy());
+});

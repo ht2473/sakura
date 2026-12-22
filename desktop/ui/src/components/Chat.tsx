@@ -1,7 +1,7 @@
 // Правая панель чата Liquid Obsidian Glass:
 // стеклянная колонка с мягким затуханием краёв скролла, выразительные бабблы Мастера и Сакуры,
 // парящая стеклянная капсула поля ввода с неоновым фокусом и чипами быстрых фраз.
-import { CheckCheck, Clock3, Download, Mic, MicOff, PanelRightClose, PanelRightOpen, Search, Send, Trash2, Volume2, Zap } from "lucide-react";
+import { Check, CheckCheck, Clock3, Copy, Download, Mic, MicOff, PanelRightClose, PanelRightOpen, Search, Send, Trash2, Volume2, Zap } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import type { Message } from "../api/types";
@@ -50,13 +50,70 @@ function Chip({ m }: { m: Message }) {
   return <span className={"rounded-full border px-2 py-px text-[10px] font-medium " + tone}>{c.text}</span>;
 }
 
+/** Копирует текст в буфер обмена (с запасным вариантом через textarea). */
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback ниже
+  }
+  try {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.setAttribute("readonly", "");
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Кнопка копирования сообщения в буфер обмена (при наведении → галочка после копирования). */
+function CopyControl({ text, onCopied }: { text: string; onCopied?(): void }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(() => () => { if (timerRef.current !== null) window.clearTimeout(timerRef.current); }, []);
+  if (!text) return null;
+  const handleCopy = async () => {
+    const ok = await copyToClipboard(text);
+    if (!ok) return;
+    setCopied(true);
+    onCopied?.();
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <button
+      type="button"
+      aria-label={copied ? "Скопировано" : "Копировать сообщение"}
+      title={copied ? "Скопировано" : "Копировать сообщение"}
+      onClick={() => void handleCopy()}
+      className={
+        "ml-1 transition-opacity hover:text-accent-light focus-visible:opacity-100 " +
+        (copied ? "text-accent-light opacity-100" : "opacity-0 group-hover:opacity-100")
+      }
+    >
+      {copied ? <Check size={11} /> : <Copy size={11} />}
+    </button>
+  );
+}
+
 /** Результат команды — приглушённой строкой «действие», без пузыря. */
 function ActionLine({ m }: { m: Message }) {
   return (
-    <div className={"flex items-center gap-2 pl-9 text-xs " + (m.kind === "error" ? "text-coral-alert" : "text-ink-dim")} role="note">
+    <div className={"group flex items-center gap-2 pl-9 text-xs " + (m.kind === "error" ? "text-coral-alert" : "text-ink-dim")} role="note">
       <Zap size={12} className="shrink-0 text-cyan-neural" />
-      <span className="min-w-0 flex-1 truncate" title={m.text}>{m.text}</span>
+      <span className="min-w-0 flex-1 select-text cursor-text truncate" title={m.text}>{m.text}</span>
       <Chip m={m} />
+      <CopyControl text={m.text} />
       <span className="font-mono text-[10px] tabular-nums">{timeHM(m.ts)}</span>
     </div>
   );
@@ -83,11 +140,12 @@ function Bubble({ m, onDelete }: { m: Message; onDelete?(id: string): void }) {
     return (
       <div className="group stage-in flex justify-end">
         <div className="max-w-[85%] rounded-2xl rounded-br-sm border border-accent/35 bg-gradient-to-br from-accent/[0.22] via-purple-neural/[0.18] to-panel2/85 px-4 py-2.5 text-sm text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_8px_24px_rgba(0,0,0,0.32)] backdrop-blur-md">
-          <p className="whitespace-pre-wrap break-words leading-relaxed">{m.text}</p>
+          <p className="select-text cursor-text whitespace-pre-wrap break-words leading-relaxed">{m.text}</p>
           <div className="mt-1.5 flex items-center justify-end gap-1.5 text-[10px] tabular-nums text-ink-dim">
             {label && <span className={m.source === "e2e" ? "text-accent-light" : ""} aria-label={`источник: ${label}`}>{label} ·</span>}
             <span className="font-mono">{timeHM(m.ts)}</span>
             {m.pending ? <Clock3 size={11} aria-label="отправляется" /> : <CheckCheck size={13} className="text-accent-light" aria-label="доставлено" />}
+            <CopyControl text={m.text} />
             <DeleteControl m={m} onDelete={onDelete} />
           </div>
         </div>
@@ -98,7 +156,8 @@ function Bubble({ m, onDelete }: { m: Message; onDelete?(id: string): void }) {
     return (
       <div className="group stage-in flex justify-center" aria-label="Системное сообщение">
         <div className="max-w-[90%] rounded-full border border-white/[0.07] bg-white/[0.04] px-3.5 py-1 text-center text-[11px] text-ink-dim backdrop-blur-md">
-          <span className="text-ink/85">{m.text}</span> · <span className="font-mono tabular-nums">{timeHM(m.ts)}</span>
+          <span className="select-text cursor-text text-ink/85">{m.text}</span> · <span className="font-mono tabular-nums">{timeHM(m.ts)}</span>
+          <CopyControl text={m.text} />
           <DeleteControl m={m} onDelete={onDelete} />
         </div>
       </div>
@@ -114,9 +173,9 @@ function Bubble({ m, onDelete }: { m: Message; onDelete?(id: string): void }) {
           Sakura <Chip m={m} />
         </div>
         {m.kind === "voice_only" ? (
-          <p className="flex items-center gap-1.5 italic text-ink-dim"><Volume2 size={14} /> {m.text}</p>
+          <p className="flex select-text cursor-text items-center gap-1.5 italic text-ink-dim"><Volume2 size={14} /> {m.text}</p>
         ) : (
-          <p className="whitespace-pre-wrap break-words leading-relaxed text-ink/95">
+          <p className="select-text cursor-text whitespace-pre-wrap break-words leading-relaxed text-ink/95">
             {m.text}
             {m.streaming ? <span className="ml-0.5 inline-block animate-pulse text-accent-light">▍</span> : null}
           </p>
@@ -124,6 +183,7 @@ function Bubble({ m, onDelete }: { m: Message; onDelete?(id: string): void }) {
         <div className="mt-1.5 flex items-center justify-end gap-1 text-[10px] tabular-nums text-ink-dim">
           {label && `${label} · `}
           <span className="font-mono">{timeHM(m.ts)}</span>
+          <CopyControl text={m.text} />
           <DeleteControl m={m} onDelete={onDelete} />
         </div>
       </div>
