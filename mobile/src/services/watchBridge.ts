@@ -49,6 +49,7 @@ let lastJson = '';
 let snapshotSeq = 0;
 let unsubscribeMic: (() => void) | null = null;
 let gesturePending = false;
+let bridgeGeneration = 0;
 let lastBattery: { level: number; at: number } | null = null;
 
 async function ensureBluetoothConnectPermission(): Promise<void> {
@@ -207,9 +208,12 @@ async function push(force = false) {
 }
 
 async function handleGestureWake(request: Record<string, unknown>) {
+  const generation = bridgeGeneration;
+  const active = () => started && generation === bridgeGeneration;
   const settings = usePhoneSettingsStore.getState();
   const reqId = typeof request.req_id === 'string' ? request.req_id : null;
   const fail = (message: string) => {
+    if (!active()) return;
     console.warn('[SakuraWatch] gesture_wake fail:', reqId, message);
     return sendWatchError(reqId, message);
   };
@@ -232,15 +236,16 @@ async function handleGestureWake(request: Record<string, unknown>) {
       const res = await sakuraClient.call('remote_command', {
         target, action: 'voice.listen_now', arg: 'watch_gesture', confirmed: true, await_result: true,
       }, 6000);
-      console.info('[SakuraWatch] gesture_wake remote_command result:', target, JSON.stringify(res));
-      if (res.type !== 'remote_command_ok' || res.target !== target || res.status !== 'done' || res.ok !== true) {
+      if (!active()) return;
+      if (res.type !== 'remote_command_ok' || res.action !== 'voice.listen_now' ||
+          res.target !== target || res.status !== 'done' || res.ok !== true) {
         return fail('ПК не подтвердил включение микрофона');
       }
     } else if (target === 'phone') {
       if (AppState.currentState !== 'active') return fail('Откройте Сакуру на телефоне');
       const recorder = useVoiceRecorderStore.getState();
       await recorder.recordWithAutoSilence(undefined, undefined, () =>
-        started && AppState.currentState === 'active' && sakuraClient.getStatus() === 'connected' &&
+        active() && AppState.currentState === 'active' && sakuraClient.getStatus() === 'connected' &&
         usePhoneSettingsStore.getState().watch_gesture_enabled
       );
       const state = useVoiceRecorderStore.getState();
@@ -250,7 +255,7 @@ async function handleGestureWake(request: Record<string, unknown>) {
       return fail('Выберите микрофон на часах');
     }
     // Listening is a one-shot event. It must not be replayed as periodic telemetry after reconnect.
-    if (reqId) await sendWatchListening(reqId);
+    if (reqId && active()) await sendWatchListening(reqId);
   } catch (error: unknown) {
     const err = error as { code?: string; message?: string } | null;
     const known = ['offline', 'mic_rejected', 'mic_unconfirmed', 'busy'].includes(err?.code ?? '');
@@ -635,6 +640,7 @@ export function stopWatchBridge() {
     setJsForegroundActive(false);
   }
   started = false;
+  bridgeGeneration++;
   lastBattery = null;
   lastJson = '';
   snapshotSeq++;

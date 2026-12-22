@@ -84,7 +84,7 @@ function setup(t) {
     getStatus: () => 'connected', getLatencyMs: () => 1,
     call: async (type, data) => {
       sent.push(['pc', data.target, type, data.await_result, data.action]);
-      return { type: 'remote_command_ok', target: data.target, status: 'done', ok: true };
+      return { type: 'remote_command_ok', target: data.target, action: data.action, status: 'done', ok: true };
     },
   };
   const bridge = load('src/services/watchBridge.ts', {
@@ -159,8 +159,9 @@ test('muting, native ownership and cleanup prevent duplicates', t => {
 test('old server, wrong target, noop and timeout never trigger another mic', async t => {
   const { client, gesture, sent } = setup(t);
   for (const result of [{ type: 'remote_command_ok', target: 'pc' },
-    { type: 'remote_command_ok', target: 'laptop', ok: true, status: 'done' },
-    { type: 'remote_command_ok', target: 'pc', ok: true, status: 'noop' }, null]) {
+    { type: 'remote_command_ok', target: 'laptop', action: 'voice.listen_now', ok: true, status: 'done' },
+    { type: 'remote_command_ok', target: 'pc', action: 'music.play', ok: true, status: 'done' },
+    { type: 'remote_command_ok', target: 'pc', action: 'voice.listen_now', ok: true, status: 'noop' }, null]) {
     client.call = async () => {
       if (!result) throw new Error('timeout');
       return result;
@@ -168,7 +169,7 @@ test('old server, wrong target, noop and timeout never trigger another mic', asy
     gesture('pc');
     await settle();
   }
-  assert.deepEqual(sent.map(row => row.slice(0, 2)), Array(4).fill(['error', 'p']));
+  assert.deepEqual(sent.map(row => row.slice(0, 2)), Array(5).fill(['error', 'p']));
 });
 
 test('one pending PC request owns the gesture until response', async t => {
@@ -178,9 +179,21 @@ test('one pending PC request owns the gesture until response', async t => {
   gesture('pc');
   gesture('phone');
   assert.deepEqual(sent, [['error', 'p', 'Микрофон занят']]);
-  resolve({ type: 'remote_command_ok', status: 'done', ok: true, target: 'pc' });
+  resolve({ type: 'remote_command_ok', action: 'voice.listen_now', status: 'done', ok: true, target: 'pc' });
   await settle();
   assert.deepEqual(sent[1], ['listening', 'p']);
+});
+
+test('a late mic acknowledgement after bridge shutdown does not signal listening', async t => {
+  const { bridge, client, gesture, sent } = setup(t);
+  let resolve;
+  client.call = () => new Promise(r => { resolve = r; });
+  gesture('pc');
+  bridge.stopWatchBridge();
+  bridge.startWatchBridge();
+  resolve({ type: 'remote_command_ok', action: 'voice.listen_now', status: 'done', ok: true, target: 'pc' });
+  await settle();
+  assert.deepEqual(sent, []);
 });
 
 test('away, missing presence and offline desktops are distinct from explicit selection', async t => {
