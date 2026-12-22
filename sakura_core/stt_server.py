@@ -26,7 +26,9 @@ SILENCE_MIN_PEAK = float(os.getenv("VPS_STT_MIN_PEAK", "0.03"))
 _lock = threading.Lock()
 _model = None
 _model_name = ""
-_load_failed = False
+_retry_at = 0.0
+_recovering = False
+_RETRY_SECONDS = 300
 
 
 class SttUnavailableError(RuntimeError):
@@ -98,7 +100,9 @@ def _load_one(name: str):
     if low.startswith("v4"):
         from transformers import AutoModel
         rev = "ctc" if "ctc" in low else "rnnt"
-        kwargs = {"revision": rev, "trust_remote_code": True}
+        revisions = {"ctc": "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b",
+                     "rnnt": "9fe3ebf50c9e0cce5eed60d546938632238b6a96"}
+        kwargs = {"revision": revisions[rev], "trust_remote_code": True}
         try:
             m = AutoModel.from_pretrained("ai-sage/GigaAM-v4", fp16_encoder=False, **kwargs)
         except TypeError:
@@ -135,14 +139,42 @@ def _load_one(name: str):
     return m
 
 
+def _retry_v4(wanted):
+    """Called under _lock. Continue serving the fallback while loading the preferred model."""
+    global _recovering
+    if _recovering or not wanted.startswith("v4"):
+        return
+
+    def recover():
+        global _model, _model_name, _retry_at, _recovering
+        try:
+            candidate = _load_one(wanted)
+            with _lock:
+                if candidate is not None and _is_enabled() and _model_chain()[0] == wanted:
+                    _model, _model_name = candidate, wanted
+                    log.info("[STT] восстановлена модель VPS %s", wanted)
+        except Exception as exc:
+            log.warning("[STT] повторная загрузка %s не удалась (%s)", wanted, type(exc).__name__)
+        finally:
+            with _lock:
+                _recovering = False
+                _retry_at = time.monotonic() + _RETRY_SECONDS
+
+    _recovering = True
+    threading.Thread(target=recover, daemon=True, name="GigaAMRecovery").start()
+
+
 def _get_model():
-    global _model, _model_name, _load_failed
+    global _model, _model_name, _retry_at
+    chain = _model_chain()
+    if _retry_at and time.monotonic() >= _retry_at and _model_name != chain[0]:
+        _retry_v4(chain[0])
     if _model is not None:
         return _model, _model_name
-    if _load_failed:
+    if _recovering or time.monotonic() < _retry_at:
         raise SttUnavailableError("previous GigaAM load failed")
     t_start = time.monotonic()
-    for name in _model_chain():
+    for name in chain:
         try:
             m = _load_one(name)
         except Exception as e:
@@ -150,9 +182,10 @@ def _get_model():
             continue
         _model = m
         _model_name = name
+        _retry_at = time.monotonic() + _RETRY_SECONDS if name != chain[0] else 0
         log.info("[STT] Движок VPS: GigaAM %s (cpu, загрузка %.2fс)", name, time.monotonic() - t_start)
         return _model, _model_name
-    _load_failed = True
+    _retry_at = time.monotonic() + _RETRY_SECONDS
     raise SttUnavailableError("no GigaAM model could be loaded")
 
 
@@ -206,6 +239,7 @@ def _run_model(model, model_name: str, audio_f32) -> str:
 
 def transcribe_bytes_sync(audio_bytes: bytes, mime_type: str = "audio/mp4") -> str:
     """Synchronous entry point executed in a worker thread."""
+    global _model, _model_name, _retry_at
     if not _is_enabled():
         raise SttUnavailableError("VPS_STT_ENGINE disabled")
     t0 = time.monotonic()
@@ -220,7 +254,9 @@ def transcribe_bytes_sync(audio_bytes: bytes, mime_type: str = "audio/mp4") -> s
         try:
             text = _run_model(model, name, audio_f32)
         except Exception as e:
-            raise SttUnavailableError(f"GigaAM {name} inference failed: {e}") from e
+            _model, _model_name = None, ""
+            _retry_at = time.monotonic() + 10
+            raise SttUnavailableError(f"GigaAM {name} inference failed: {type(e).__name__}") from e
     log.info("[STT] %r (%.2fс, %s, аудио %.1fс, всего %.2fс)",
              text, time.monotonic() - t1, name, dur, time.monotonic() - t0)
     return text.strip().strip('"\'«»')

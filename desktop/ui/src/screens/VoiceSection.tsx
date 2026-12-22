@@ -19,6 +19,39 @@ export function useTalkHotkey() {
   useEffect(() => { void bridge().core.setTalkHotkey(combo); }, [combo]);
 }
 
+type SttStatus = {
+  active: string; reason?: string; recovering?: boolean; last_ms?: number | null;
+  mic_enabled: boolean; stream_ready: boolean;
+};
+
+function SpeechStatus() {
+  const client = useMediaClient();
+  const [status, setStatus] = useState<SttStatus | null>(null);
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function update() {
+      try {
+        const info = await client.call<SttStatus>("stt_status");
+        if (active) setStatus(info?.active ? info : null);
+      } catch {
+        if (active) setStatus(null);
+      }
+      if (active) timer = setTimeout(update, 3000);
+    }
+    void update();
+    return () => { active = false; clearTimeout(timer); };
+  }, [client]);
+  if (!status) return <div className="text-xs text-ink-dim">Диагностика недоступна</div>;
+  return <div className="mt-1 text-xs text-ink-dim" role="status">
+    {status.active === "none" ? "Нет модели" : `Загружена ${status.active}`}
+    {status.last_ms != null && ` · Последняя фраза — ${status.last_ms} мс`}
+    {!status.mic_enabled ? " · Микрофон выключен" : !status.stream_ready && " · Микрофон не готов"}
+    {status.reason && ` · ${status.reason}`}
+    {status.recovering && " · Восстановление…"}
+  </div>;
+}
+
 export function VoiceSection() {
   const client = useMediaClient();
   const s = useApp((x) => x.settings);
@@ -142,11 +175,11 @@ export function VoiceSection() {
                placeholder={DEFAULT_TALK} onBlur={(e) => void setHotkey(e.target.value.trim())} />
       </div>
       <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-line py-3">
-        <div><div className="text-ink">Модель распознавания (STT)</div><div className="text-xs text-ink-dim">v4 и multilingual понимают русский + английские названия игр и треков</div></div>
-        <select aria-label="Модель распознавания STT" className={input} value={String(s?.stt_model ?? "v2_ctc")}
+        <div><div className="text-ink">Модель распознавания (STT)</div><SpeechStatus /></div>
+        <select aria-label="Модель распознавания STT" className={input} value={String(s?.stt_model ?? "v4_ctc")}
                 onChange={(e) => void set("stt_model", e.target.value)}>
-          <option value="v4_rnnt">GigaAM v4 RNN-T (RU+EN, пунктуация — рекомендуется)</option>
-          <option value="v4_ctc">GigaAM v4 CTC (RU+EN, быстрее на CPU)</option>
+          <option value="v4_rnnt">GigaAM v4 RNN-T (RU+EN)</option>
+          <option value="v4_ctc">GigaAM v4 CTC (RU+EN, по умолчанию)</option>
           <option value="multilingual_ctc">GigaAM Multilingual CTC (RU+EN)</option>
           <option value="v3_e2e_ctc">GigaAM v3 E2E (RU, с пунктуацией)</option>
           <option value="v3_ctc">GigaAM v3 CTC (RU)</option>

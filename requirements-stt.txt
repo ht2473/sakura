@@ -1,0 +1,9 @@
+# Опционально на VPS, для GigaAM v4. Нужен также ffmpeg в PATH.
+# Сначала установите совместимую пару torch и torchaudio для CPU из индекса PyTorch.
+# Затем python -m pip install -r requirements-stt.txt
+torch>=2.6
+torchaudio>=2.6
+transformers>=4.55,<5
+omegaconf>=2.3
+sentencepiece>=0.2
+soundfile>=0.13

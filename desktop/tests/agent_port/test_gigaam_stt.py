@@ -8,6 +8,16 @@ import pytest
 import desktop.core.hearing as H
 
 
+@pytest.fixture(autouse=True)
+def isolate_classic_gigaam(monkeypatch):
+    # These tests stub the classic package. v4 uses a separate transformers loader.
+    monkeypatch.setattr(H.config, "GIGAAM_MODEL", "v2_ctc")
+    monkeypatch.setattr(H.config, "GIGAAM_ENABLED", True)
+    monkeypatch.setattr(H.config, "STT_ENGINE", "gigaam")
+    monkeypatch.setattr(H, "_shared_gigaam_model", None)
+    monkeypatch.setattr(H, "_shared_gigaam_name", "")
+
+
 def test_recognizer_backend_gigaam_when_available():
     """When gigaam + torch available and STT_ENGINE=gigaam, backend=gigaam."""
     import torch
@@ -24,9 +34,9 @@ def test_recognizer_backend_gigaam_when_available():
 
 def test_recognizer_backend_vosk_when_gigaam_missing():
     """When gigaam missing, fallback to Vosk (if model exists)."""
-    with patch.object(H, '_GIGAAM_AVAILABLE', False):
+    with patch.object(H, '_GIGAAM_AVAILABLE', False), patch.object(H.SpeechRecognizer, '_build', return_value=object()):
         r = H.SpeechRecognizer()
-        assert r.backend in ('none', 'vosk')
+        assert r.backend == 'vosk'
 
 
 def test_run_gigaam_direct_path():

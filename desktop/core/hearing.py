@@ -3,7 +3,7 @@
 Архитектура:
   - Vosk ловит wake word «Сакура» (лёгкая модель small-ru-0.22)
   - Silero VAD определяет начало/конец речи
-  - GigaAM v2_ctc распознаёт фразу (основной STT, CPU)
+  - GigaAM v4_ctc распознаёт фразу (по умолчанию, CPU)
   - Vosk — фолбэк STT, если GigaAM недоступен
   - Анализ просодии голоса (энергия/темп → mood_vector)
   - Голосовые закладки («запомни это» → память без VPS-вызова)
@@ -317,7 +317,9 @@ def _giga_v4_load_model(model_name: str, device: str = "cpu"):
     """Загружает ai-sage/GigaAM-v4 через transformers (RU+EN dual-head)."""
     from transformers import AutoModel
     rev = _giga_v4_revision(model_name)
-    kwargs = {"revision": rev, "trust_remote_code": True}
+    # Pin the executable model code, including on background retries.
+    revisions = {"ctc": "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b", "rnnt": "9fe3ebf50c9e0cce5eed60d546938632238b6a96"}
+    kwargs = {"revision": revisions[rev], "trust_remote_code": True}
     try:
         model = AutoModel.from_pretrained("ai-sage/GigaAM-v4", fp16_encoder=False, **kwargs)
     except TypeError:
@@ -411,7 +413,7 @@ def _get_gigaam_model():
 
 
 class SpeechRecognizer:
-    """GigaAM v2_ctc — основной STT; Vosk — фолбэк, если GigaAM недоступен.
+    """GigaAM — основной STT; Vosk — фолбэк, если GigaAM недоступен.
 
     transcribe(audio) принимает numpy float32 16 кГц моно (ровно то, что
     отдаёт Hearing._capture после нормализации int16/32768) и возвращает
@@ -425,6 +427,11 @@ class SpeechRecognizer:
         self._lock    = threading.Lock()
         self.backend  = "none"
         self._fallback_reason = ""
+        self._retry_at = time.monotonic() + 60
+        self._recovering = False
+        self._last_stt_ms = None
+        self._failures = 0
+        self._generation = 0
         # Грузить ОДИН раз при старте агента, держать в памяти.
         reason = ""
         if not _gigaam_wanted():
@@ -458,11 +465,15 @@ class SpeechRecognizer:
     def reload(self, engine: str | None = None, model_name: str | None = None) -> str:
         """Переключает STT-движок/модель на лету без перезапуска ядра."""
         global _shared_gigaam_model, _shared_gigaam_name
-        if engine:
-            config.STT_ENGINE = str(engine).strip().lower()
-        if model_name:
-            config.GIGAAM_MODEL = str(model_name).strip().lower()
         with self._lock:
+            if engine:
+                config.STT_ENGINE = str(engine).strip().lower()
+            if model_name:
+                config.GIGAAM_MODEL = str(model_name).strip().lower()
+            self._generation = getattr(self, "_generation", 0) + 1
+            self._retry_at = time.monotonic() + 60
+            self._failures = 0
+            self._last_stt_ms = None
             if not _gigaam_wanted():
                 self._gigaam = None
                 self._gigaam_name = ""
@@ -491,51 +502,89 @@ class SpeechRecognizer:
             log.warning("[STT] Не удалось переключить на GigaAM — остался на %s", self.backend)
             return self.backend
 
+    def diagnostics(self) -> dict:
+        wanted = config.GIGAAM_MODEL if _gigaam_wanted() else "vosk"
+        active = self._gigaam_name or self.backend
+        return {
+            "requested": wanted, "active": active,
+            "reason": (self._fallback_reason or "основная модель недоступна") if active != wanted else "",
+            "recovering": self._recovering, "last_ms": self._last_stt_ms, "failures": self._failures,
+        }
+
+    def _retry_primary(self):
+        """Called under _lock. A failed retry must not evict a usable fallback."""
+        if not hasattr(self, "_retry_at") or not _gigaam_wanted() or self._gigaam_name == config.GIGAAM_MODEL:
+            return
+        now = time.monotonic()
+        if self._recovering or now < self._retry_at or torch is None:
+            return
+        generation, wanted = self._generation, config.GIGAAM_MODEL
+        self._recovering = True
+        self._retry_at = now + 300
+
+        def recover():
+            global _shared_gigaam_model, _shared_gigaam_name
+            try:
+                with _shared_gigaam_lock:
+                    loaded = _load_gigaam_one(wanted, _gigaam_device())
+                    if loaded is None:
+                        return
+                with self._lock:
+                    if generation != self._generation or not _gigaam_wanted() or config.GIGAAM_MODEL != wanted:
+                        return
+                    with _shared_gigaam_lock:
+                        _shared_gigaam_model, _shared_gigaam_name = loaded, wanted
+                    self._gigaam, self._gigaam_name = loaded, wanted
+                    self.backend, self._fallback_reason = "gigaam", ""
+                    log.info("[STT] восстановлена модель %s", wanted)
+            except Exception as exc:
+                log.warning("[STT] %s: повторная загрузка не удалась (%s)", wanted, type(exc).__name__)
+            finally:
+                self._recovering = False
+
+        threading.Thread(target=recover, name="stt-recovery", daemon=True).start()
+
     def transcribe(self, audio) -> str:
+        with self._lock:
+            start = time.monotonic()
+            try:
+                self._retry_primary()
+                return self._transcribe_locked(audio)
+            finally:
+                self._last_stt_ms = round((time.monotonic() - start) * 1000)
+
+    def _transcribe_locked(self, audio) -> str:
         """Принимает numpy array float32, возвращает строку."""
         audio_sec = _audio_seconds(audio)
+        start = time.monotonic()
         if self._gigaam is not None:
-            with self._lock:
-                try:
-                    t0 = time.monotonic()
-                    text = self._run_gigaam(self._gigaam, audio, self._gigaam_name)
-                    dt = time.monotonic() - t0
-                    if text:
-                        log.info(f"[STT] {text!r} ({dt:.2f}с, {self._gigaam_name}, "
-                                 f"аудио {audio_sec:.1f}с)")
-                    return text
-                except Exception as e:
-                    log.warning(f"GigaAM упал при распознавании ({e}) — фолбэк на Vosk")
-                    model = self._model or self._build()
-                    self._model = model
-                    if model is None:
-                        return ""
-                    t0 = time.monotonic()
-                    try:
-                        text = self._run_vosk(model, audio)
-                    except Exception as e2:
-                        log.error(f"Vosk STT ошибка (фолбэк): {e2}")
-                        return ""
-                    dt = time.monotonic() - t0
-                    if text:
-                        log.info(f"[STT] {text!r} ({dt:.2f}с, vosk-фолбэк, "
-                                 f"аудио {audio_sec:.1f}с)")
-                    return text
-        model = self._model or self._build()
-        self._model = model
-        if model is None:
-            return ""
-        with self._lock:
-            t0 = time.monotonic()
             try:
-                text = self._run_vosk(model, audio)
-            except Exception as e:
-                log.error(f"Vosk STT ошибка: {e}")
+                text = self._run_gigaam(self._gigaam, audio, self._gigaam_name)
+                if text:
+                    log.info("[STT] %r (%.2fс, %s, аудио %.1fс)", text, time.monotonic() - start,
+                             self._gigaam_name, audio_sec)
+                return text
+            except Exception as exc:
+                self._failures += 1
+                self._fallback_reason = "сбой распознавания: " + type(exc).__name__
+                log.warning("[STT] %s, пробую Vosk", self._fallback_reason)
+                self._gigaam, self._gigaam_name = None, ""
+                self._retry_at = time.monotonic() + 10
+        try:
+            self._model = self._model or self._build()
+            self.backend = "vosk" if self._model is not None else "none"
+            if self._model is None:
                 return ""
-        dt = time.monotonic() - t0
-        if text:
-            log.info(f"[STT] {text!r} ({dt:.2f}с, vosk, аудио {audio_sec:.1f}с)")
-        return text
+            text = self._run_vosk(self._model, audio)
+            if text:
+                log.info("[STT] %r (%.2fс, vosk, аудио %.1fс)", text, time.monotonic() - start, audio_sec)
+            return text
+        except Exception as exc:
+            self.backend = "none"
+            self._model = None
+            self._fallback_reason = "ошибка Vosk: " + type(exc).__name__
+            log.warning("[STT] %s", self._fallback_reason)
+            return ""
 
     def _build(self):
         """Загружает Vosk модель для STT-фолбэка (переиспользует пул моделей)."""
@@ -547,7 +596,7 @@ class SpeechRecognizer:
     def _run_gigaam(self, model, audio, model_name: str = "") -> str:
         """Прямой путь из памяти БЕЗ ffmpeg (transcribe() требует ffmpeg,
         которого на машине нет). Проверенный рабочий код.
-        Для GigaAM v4 (HuggingFace) пишет временный PCM16 .wav (без ffmpeg)
+        Для GigaAM v4 (HuggingFace) использует тензор в памяти
         и читает dual-head результат e2e/raw."""
         import numpy as _np
         if torch is None:

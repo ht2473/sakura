@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import time
 import uuid
 
@@ -24,7 +25,7 @@ DEFAULT_SETTINGS = {
     "theme": "sakura-night",
     "voice_volume": 50,
     "cable_volume": 85,
-    "stt_model": "v2_ctc",
+    "stt_model": config.GIGAAM_MODEL if config.STT_ENGINE != "vosk" and config.GIGAAM_ENABLED else "vosk",
     # Зрение (docs/VISION.md): поглядывать без просьбы — только с разрешения.
     "vision_glance_allowed": False,
     "vision_private": [],
@@ -82,6 +83,8 @@ class CoreService:
             from desktop.core.settings import Settings
             settings = Settings(os.path.join(config.DATA_DIR, "ui_settings.json"))
         self.settings = settings
+        self._stt_revision = 0
+        self._stt_lock = threading.Lock()
         if hands is None:
             from desktop.core import hands
         self.hands = hands
@@ -316,6 +319,7 @@ class CoreService:
         c("config_set", self.cmd_config_set)
         c("sound_test", self.cmd_sound_test)
         c("mic_level", self.cmd_mic_level)
+        c("stt_status", self.cmd_stt_status)
         c("secrets_set", self.cmd_secrets_set)
         c("extension_set", self.cmd_extension_set)
         c("browser_resume", self.cmd_browser_resume)
@@ -518,6 +522,13 @@ class CoreService:
         await asyncio.to_thread(lambda: (sd.play(wave, rate, device=device), sd.wait()))
         return {"ok": True}
 
+    async def cmd_stt_status(self, msg: dict):
+        hearing = getattr(self._agent, "hearing", None)
+        rec = getattr(hearing, "recognizer", None)
+        info = rec.diagnostics() if rec else {"active": "none", "reason": "распознавание ещё не готово"}
+        return {**info, "stream_ready": bool(getattr(hearing, "stream_ready", False)),
+                "mic_enabled": bool(getattr(hearing, "mic_enabled", False))}
+
     async def cmd_mic_level(self, msg: dict):
         """Уровень фона микрофона (dBFS) по оценке слуха — для индикатора в мастере."""
         hearing = getattr(self._agent, "hearing", None)
@@ -648,6 +659,10 @@ class CoreService:
         key = msg.get("key")
         if key not in SETTINGS_KEYS:
             raise ApiError("bad_request", f"нельзя менять настройку: {key}")
+        if key == "stt_model" and msg.get("value") not in (
+            "vosk", "v2_ctc", "v3_ctc", "v3_e2e_ctc", "multilingual_ctc", "v4_ctc", "v4_rnnt",
+        ):
+            raise ApiError("bad_request", "неизвестная модель распознавания")
         self.settings.set(key, msg.get("value"))
         self._apply_voice_settings()
         if key == "target_display":
@@ -704,20 +719,24 @@ class CoreService:
                     want_engine, want_model = "gigaam", m
                 changed = want_engine != str(getattr(config, "STT_ENGINE", "gigaam")).strip().lower() or (
                     want_engine == "gigaam"
-                    and want_model != str(getattr(config, "GIGAAM_MODEL", "v2_ctc")).strip().lower()
+                    and want_model != str(getattr(config, "GIGAAM_MODEL", config.DEFAULT_GIGAAM_MODEL)).strip().lower()
                 )
                 config.STT_ENGINE = want_engine
                 if want_engine == "gigaam":
                     config.GIGAAM_MODEL = want_model
                 rec = getattr(hearing, "recognizer", None) if hearing is not None else None
                 if changed and rec is not None and callable(getattr(rec, "reload", None)):
-                    import threading as _th
+                    self._stt_revision += 1
+                    revision = self._stt_revision
+
                     def _do_reload(r=rec, eng=want_engine, mdl=want_model):
                         try:
-                            r.reload(engine=eng, model_name=mdl if eng == "gigaam" else None)
+                            with self._stt_lock:
+                                if revision == self._stt_revision:
+                                    r.reload(engine=eng, model_name=mdl if eng == "gigaam" else None)
                         except Exception as e:
                             log.warning("[STT] ошибка переключения модели на %s/%s: %s", eng, mdl, e)
-                    _th.Thread(target=_do_reload, daemon=True).start()
+                    threading.Thread(target=_do_reload, daemon=True).start()
         if "headphones_mode" in items:
             config.HEADPHONES_MODE = bool(items["headphones_mode"])
             log.info(

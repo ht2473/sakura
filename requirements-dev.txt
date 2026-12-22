@@ -4,3 +4,4 @@ pytest==9.1.1
 ruff==0.16.7
 hypothesis>=6.100   # свойства и фаззинг securechannel (MPL-2.0, только разработка)
 pytest-cov>=5       # покрытие securechannel
+transformers>=4.55,<5  # проверка загрузчика GigaAM в test_module_refs

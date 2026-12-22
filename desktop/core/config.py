@@ -157,17 +157,15 @@ if VOSK_STT_MODEL and not os.path.isabs(VOSK_STT_MODEL):
     VOSK_STT_MODEL = _find_model(VOSK_STT_MODEL)
 VOSK_STT_RATE   = 16000
 
-# ── GigaAM STT (основной; проверено вживую на машине Мастера) ───────
-# pip install gigaam ставит torch<=2.5.1 (откатывает новее) — так и надо:
-# Silero VAD на 2.5.1 работает, слух не ломается.
-# Модель v2_ctc (~444 МБ, из кэша ~1.4с), ТОЛЬКО device='cpu'.
-# transcribe() требует ffmpeg — НЕ использовать; аудио из памяти идёт
-# прямым путём model.forward + decoding.decode (см. core/hearing.py).
+# ── GigaAM STT (основной, CPU) ─────────────────────────────────────
+# Зависимости устанавливаются из agent/requirements.lock.txt и desktop/requirements.txt.
+# Аудио передаётся в модель из памяти (см. core/hearing.py).
 # GigaAM v4 (ai-sage/GigaAM-v4, RU+EN dual-head): v4_rnnt | v4_ctc
 # (через transformers<5, без ffmpeg).
 # Откат на Vosk одной строкой в .env: STT_ENGINE=vosk
 STT_ENGINE    = os.getenv("STT_ENGINE", "gigaam").strip().lower()  # gigaam | vosk
-GIGAAM_MODEL  = os.getenv("GIGAAM_MODEL", "v2_ctc")
+DEFAULT_GIGAAM_MODEL = "v4_ctc"
+GIGAAM_MODEL = os.getenv("GIGAAM_MODEL", "").strip().lower() or DEFAULT_GIGAAM_MODEL
 GIGAAM_DEVICE = os.getenv("GIGAAM_DEVICE", "cpu").strip().lower()  # НЕ cuda
 # Легаси-переключатель (старый .env): GIGAAM_ENABLED=0 тоже отключает GigaAM.
 GIGAAM_ENABLED = os.getenv("GIGAAM_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")

@@ -61,3 +61,46 @@ def test_llm_transcribe_audio_falls_back_to_gemini_on_error():
         res = asyncio.run(llm.transcribe_audio(b"abc", "audio/mp4"))
     assert res == "Привет"
     gen.assert_awaited_once()
+
+
+def test_vps_model_retry_does_not_block_or_replace_the_fallback_early(monkeypatch):
+    import threading
+    import time
+
+    ready, release = threading.Event(), threading.Event()
+    fallback, primary = object(), object()
+    calls = []
+
+    def load(name):
+        calls.append(name)
+        ready.set()
+        assert release.wait(3)
+        return primary
+
+    for key, value in {"_model": fallback, "_model_name": "v3_e2e_ctc", "_recovering": False,
+                       "_retry_at": time.monotonic() - 1, "_load_one": load}.items():
+        monkeypatch.setattr(stt_server, key, value)
+    monkeypatch.setenv("VPS_STT_MODEL", "v4_ctc")
+    monkeypatch.setenv("VPS_STT_ENGINE", "gigaam")
+    try:
+        with stt_server._lock:
+            assert stt_server._get_model()[0] is fallback
+            assert ready.wait(2)
+            assert stt_server._get_model()[0] is fallback
+    finally:
+        release.set()
+        deadline = time.monotonic() + 3
+        while stt_server._recovering and time.monotonic() < deadline:
+            time.sleep(.005)
+    assert calls == ["v4_ctc"]
+    assert stt_server._get_model() == (primary, "v4_ctc")
+
+
+def test_vps_total_load_failure_is_rate_limited(monkeypatch):
+    monkeypatch.setattr(stt_server, "_model", None)
+    monkeypatch.setattr(stt_server, "_retry_at", 0)
+    with patch.object(stt_server, "_load_one", side_effect=OSError) as loader:
+        for _ in range(2):
+            with pytest.raises(stt_server.SttUnavailableError):
+                stt_server._get_model()
+    assert loader.call_count == len(stt_server._model_chain())

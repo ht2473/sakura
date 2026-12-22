@@ -13,6 +13,7 @@ afterEach(() => { cleanup(); delete window.sakura; });
 class C extends DemoClient {
   sets: Record<string, unknown>[] = [];
   override async call<T>(type: string, payload: Record<string, unknown> = {}): Promise<T> {
+    if (type === "stt_status") return { active: "vosk", last_ms: 52, recovering: true, mic_enabled: true } as T;
     if (type === "settings_set") { this.sets.push(payload); return { settings: {} } as T; }
     return super.call<T>(type, payload);
   }
@@ -26,6 +27,7 @@ test("голос: замены сохраняются, занятое сочет
   act(() => { store.getState().init(); });
   render(<MediaProvider client={c as CoreClient}><StoreContext.Provider value={store}><VoiceSection /></StoreContext.Provider></MediaProvider>);
   await waitFor(() => expect(screen.getByLabelText("Чувствительность слова Сакура")).toBeTruthy());
+  expect(await screen.findByText(/Загружена vosk.*52 мс.*Восстановление/)).toBeTruthy();
   fireEvent.click(screen.getByText("Добавить"));
   fireEvent.change(screen.getByLabelText("Распознано 1"), { target: { value: "вал хейм" } });
   fireEvent.change(screen.getByLabelText("Заменить на 1"), { target: { value: "Valheim" } });
@@ -34,7 +36,7 @@ test("голос: замены сохраняются, занятое сочет
   const hk = screen.getByLabelText("Клавиша говорить");
   fireEvent.change(hk, { target: { value: "Control+Alt+Delete" } });
   fireEvent.blur(hk);
-  await waitFor(() => expect(screen.getByRole("status").textContent).toContain("занято"));
+  await waitFor(() => expect(screen.getByText(/занято/)).toBeTruthy());
   expect(c.sets.some((s) => s.key === "hotkey_talk")).toBe(false);
   fireEvent.change(hk, { target: { value: "Control+Alt+K" } });
   fireEvent.blur(hk);
