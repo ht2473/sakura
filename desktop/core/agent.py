@@ -728,6 +728,9 @@ class Agent:
                         continue
                     if _action == "abort_all":
                         self._abort_flag = True
+                        task = getattr(self, "_window_task", None)
+                        if task is not None:
+                            task.cancelled = True
                         if getattr(self, "browser_agent", None) is not None:
                             self.browser_agent.cancel_all()
                         if _cmd_id:
@@ -969,9 +972,9 @@ class Agent:
                 await _send_ack(R.done("скриншот"), extra)
             return
 
-        # computer.do (выполнение задачи по шагам) — только вместе с серверным computer_step (решение владельца).
         if action == "computer.do":
-            await _send_ack(R.unsupported("пока не поддерживается: нужен серверный computer_step"))
+            from desktop.core.guided_task import run_goal
+            await _send_ack(await run_goal(self, _command_socket.get(), arg, confirmed))
             return
 
         # Встроенные плееры (desktop.core.media): если активен встроенный —

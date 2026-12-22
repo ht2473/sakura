@@ -43,6 +43,21 @@ export function VisionSection() {
           </div>
         </div>
       </div>
+      <div className="grid grid-cols-[220px_1fr] items-start gap-4 border-b border-line py-3">
+        <div className="text-ink">Задачи в активном окне</div>
+        <div className="space-y-1">
+          <label className="flex items-center gap-2 text-ink">
+            <input type="checkbox" checked={s?.computer_control_allowed === true} className="accent-accent"
+                   onChange={(e) => void set("computer_control_allowed", e.target.checked)} />
+            Разрешить пошаговое управление
+          </label>
+          <div className="text-xs text-ink-dim">
+            После подтверждения снимки окна уйдут на сервер и в модель. Спрячь личные данные.
+            Поиск и прокрутка выполняются автоматически. Клики и замена текста требуют согласия.
+            Чтобы остановить задачу, отключи разрешение. На сервере нужен COMPUTER_USE=1.
+          </div>
+        </div>
+      </div>
       <div className="grid grid-cols-[220px_1fr] items-start gap-4 py-3">
         <div>
           <div className="text-ink">Приватные окна</div>

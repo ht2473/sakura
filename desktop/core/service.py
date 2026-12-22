@@ -28,6 +28,7 @@ DEFAULT_SETTINGS = {
     "stt_model": config.GIGAAM_MODEL if config.STT_ENGINE != "vosk" and config.GIGAAM_ENABLED else "vosk",
     # Зрение (docs/VISION.md): поглядывать без просьбы — только с разрешения.
     "vision_glance_allowed": False,
+    "computer_control_allowed": False,
     "vision_private": [],
     # Экран Сакуры (desktop/core/screens.py): монитор для зрения, рисования и оверлея; None — основной.
     "target_display": None,
@@ -659,11 +660,17 @@ class CoreService:
         key = msg.get("key")
         if key not in SETTINGS_KEYS:
             raise ApiError("bad_request", f"нельзя менять настройку: {key}")
+        if key == "computer_control_allowed" and type(msg.get("value")) is not bool:
+            raise ApiError("bad_request", "нужно явное разрешение на управление")
         if key == "stt_model" and msg.get("value") not in (
             "vosk", "v2_ctc", "v3_ctc", "v3_e2e_ctc", "multilingual_ctc", "v4_ctc", "v4_rnnt",
         ):
             raise ApiError("bad_request", "неизвестная модель распознавания")
         self.settings.set(key, msg.get("value"))
+        if key == "computer_control_allowed" and not msg["value"]:
+            task = getattr(self._agent, "_window_task", None)
+            if task is not None:
+                task.cancelled = True
         self._apply_voice_settings()
         if key == "target_display":
             from desktop.core import screens
@@ -977,6 +984,9 @@ class CoreService:
             if player is not None:
                 player.interrupt()
             browser_agent = getattr(agent, "browser_agent", None)
+            task = getattr(agent, "_window_task", None)
+            if task is not None:
+                task.cancelled = True
             if browser_agent is not None:
                 browser_agent.cancel_all()  # задачи в браузере тоже останавливаются
             try:

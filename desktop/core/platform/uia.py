@@ -3,13 +3,14 @@
 Только чтение и действия с элементами по явной команде; защищённый рабочий стол (UAC)
 недоступен — вызовы бросают исключение, выше это превращается в честный отказ.
 """
-_uia = None
+import threading
+
+_clients = threading.local()
 
 
 def client():
     """IUIAutomation (ленивая инициализация: генерация обёртки UIAutomationCore при первом вызове)."""
-    global _uia
-    if _uia is None:
+    if not hasattr(_clients, "uia"):
         import comtypes
         import comtypes.client
         try:
@@ -18,8 +19,8 @@ def client():
             pass
         comtypes.client.GetModule("UIAutomationCore.dll")
         from comtypes.gen.UIAutomationClient import CUIAutomation, IUIAutomation
-        _uia = comtypes.client.CreateObject(CUIAutomation, interface=IUIAutomation)
-    return _uia
+        _clients.uia = comtypes.client.CreateObject(CUIAutomation, interface=IUIAutomation)
+    return _clients.uia
 
 
 def focused_is_password() -> bool:
@@ -115,21 +116,26 @@ def type_into(name: str, text: str) -> str:
     return "done"
 
 
-def scroll(direction: str, pages: int = 1) -> bool:
+def scroll(direction: str, pages: int = 1, *, guard=None) -> bool:
     """Прокрутка первого прокручиваемого элемента; иначе колесом мыши."""
-    vert = {"down": 1, "up": 0}  # ScrollAmount_LargeIncrement / LargeDecrement
-    horiz = {"right": 1, "left": 0}
+    vert = {"down": 3, "up": 0}  # ScrollAmount_LargeIncrement / LargeDecrement
+    horiz = {"right": 3, "left": 0}
     g = _gen()
     for el in _descendants():
+        if guard and (el.CurrentIsOffscreen or not el.CurrentIsEnabled):
+            continue
         pat = _pattern(el, _SCROLL, g.IUIAutomationScrollPattern)
         if pat and (pat.CurrentVerticallyScrollable if direction in vert else pat.CurrentHorizontallyScrollable):
             for _ in range(pages):
+                if guard:
+                    guard()
                 if direction in vert:
                     pat.Scroll(2, vert[direction])  # 2 — NoAmount по горизонтали
                 else:
                     pat.Scroll(horiz[direction], 2)
             return True
-    if direction not in vert:
+    # A pointer can be over a completely different window. Guided tasks must stay in the selected window.
+    if guard or direction not in vert:
         return False
     import pyautogui
     pyautogui.scroll((-5 if direction == "down" else 5) * 100 * pages)

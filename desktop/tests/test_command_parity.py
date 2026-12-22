@@ -26,8 +26,8 @@ _CAPS_TEXT = (ROOT / "sakura_core" / "capabilities.yaml").read_text(encoding="ut
 AGENT_CAPS = [c for c in yaml.safe_load(_CAPS_TEXT) if c.get("executor") == "agent"]
 WIRE = json.loads((Path(__file__).parent / "fixtures" / "agent_wire_actions.json")
                   .read_text(encoding="utf-8"))["wire"]
-# computer.do — только вместе с серверным computer_step (решение владельца).
-KNOWN_UNSUPPORTED = {"computer.do"}
+# Прямой вызов без подтверждения и живого соединения отклоняется.
+REQUIRES_SESSION = {"computer.do"}
 EXPECTED_DOMAINS = {"browser": 10, "app": 4, "close_window": 1, "ext": 2, "game_mode": 2,
                     "music": 45, "system": 7, "open": 1, "screenshot": 1, "youtube": 13,
                     "kettle": 5, "files": 9, "window": 7, "power": 3, "process": 2, "clipboard": 3,
@@ -191,7 +191,7 @@ def test_action_reaches_executor(cid, rec):
     results = [m for m in a._ws.sent if m.get("type") == "command_result"]
     assert results and results[-1]["id"] == "c1", f"{cid}: нет command_result"
     last = results[-1]
-    if cid in KNOWN_UNSUPPORTED:  # осознанно не делается — честный отказ, а не ошибка
+    if cid in REQUIRES_SESSION:
         assert last["status"] == "unsupported", f"{cid}: ожидался честный отказ, пришло {last}"
         return
     assert last.get("ok", True) is not False and "error" not in str(last.get("detail", "")), \

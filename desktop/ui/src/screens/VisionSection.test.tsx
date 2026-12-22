@@ -31,6 +31,10 @@ test("зрение: разрешение и список уходят в setting
   expect(box.checked).toBe(false);
   fireEvent.click(box);
   await waitFor(() => expect(c.sets).toContainEqual({ key: "vision_glance_allowed", value: true }));
+  const control = screen.getByLabelText("Разрешить пошаговое управление") as HTMLInputElement;
+  expect(control.checked).toBe(false);
+  fireEvent.click(control);
+  await waitFor(() => expect(c.sets).toContainEqual({ key: "computer_control_allowed", value: true }));
   fireEvent.change(screen.getByLabelText("Приватные окна"), { target: { value: "telegram.exe\nПереписка" } });
   fireEvent.click(screen.getByText("Сохранить список"));
   await waitFor(() => expect(c.sets).toContainEqual({ key: "vision_private", value: ["telegram.exe", "Переписка"] }));

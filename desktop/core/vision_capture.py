@@ -161,7 +161,7 @@ class VisionCapture:
                 self._on_look(purpose, False)
 
     @staticmethod
-    def _jpeg(img, max_side: int, quality: int) -> str | None:
+    def _jpeg(img, max_side: int, quality: int, *, max_b64=None, note_size=True) -> str | None:
         from PIL import Image
         long_side = max(img.width, img.height)
         if long_side > max_side:
@@ -172,9 +172,10 @@ class VisionCapture:
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=q)
             b64 = base64.b64encode(buf.getvalue()).decode()
-            if len(b64) <= MAX_B64:
-                from desktop.core import screens
-                screens.note_shot_size(img.width, img.height)
+            if len(b64) <= (MAX_B64 if max_b64 is None else max_b64):
+                if note_size:
+                    from desktop.core import screens
+                    screens.note_shot_size(img.width, img.height)
                 return b64
             q -= 15
         return None
