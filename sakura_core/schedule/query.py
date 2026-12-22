@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 import config
-from sakura_core.schedule.diff import room_suffix, short_subject
+from sakura_core.schedule.diff import end_dot, lesson_tail, room_suffix, short_subject, short_teacher
 from sakura_core.schedule.parse import Lesson
 from sakura_core.schedule.store import ScheduleStore, get_store
 from sakura_core.speech_format import format_date_ru, humanize_dates_and_abbrevs
@@ -70,9 +70,9 @@ def next_lesson(now: datetime, store: ScheduleStore | None = None) -> Lesson | N
 def line(x: Lesson, *, voice: bool = False) -> str:
     subj = short_subject(x.subject) if voice else x.subject
     if voice:
-        return humanize_dates_and_abbrevs(f"в {x.start:%H:%M} {subj}{room_suffix(x.room)}")
+        return humanize_dates_and_abbrevs(f"в {x.start:%H:%M} {subj}{lesson_tail(x)}")
     kind = f" · {x.kind_raw}" if x.kind_raw else ""
-    teacher = f" · {x.teacher}" if x.teacher else ""
+    teacher = f" · {short_teacher(x.teacher)}" if x.teacher else ""
     return f"{x.start:%H:%M}–{x.end:%H:%M} {subj}{room_suffix(x.room)}{kind}{teacher}"
 
 
@@ -102,7 +102,7 @@ def describe_day(day: date, now: datetime, *, voice: bool,
         return f"{label} пар нет."
     if voice:
         body = "; ".join(line(x, voice=True) for x in lessons)
-        return f"{label} {_plural_pairs(len(lessons))}: {body}."
+        return end_dot(f"{label} {_plural_pairs(len(lessons))}: {body}")
     return f"{label}:\n" + "\n".join(f"— {line(x)}" for x in lessons)
 
 
@@ -116,29 +116,29 @@ def describe_week(now: datetime, *, voice: bool, store: ScheduleStore | None = N
     days = sorted({x.date for x in lessons})
     if voice:
         parts = [f"{day_label(d, today).lower()} — "
-                 + ", ".join(f"{x.start:%H:%M} {short_subject(x.subject)}" for x in on(d, store))
+                 + ", ".join(f"{x.start:%H:%M} {short_subject(x.subject)}{lesson_tail(x)}" for x in on(d, store))
                  for d in days]
-        return "На неделе: " + "; ".join(parts) + "."
+        return end_dot("На неделе: " + "; ".join(parts))
     return "\n\n".join(describe_day(d, now, voice=False, store=store) for d in days)
 
 
 def describe_next(now: datetime, *, voice: bool, store: ScheduleStore | None = None) -> str:
     cur = current_lesson(now, store)
     if cur is not None:
-        return (f"Сейчас идёт {short_subject(cur.subject)}{room_suffix(cur.room)}, "
+        return (f"Сейчас идёт {short_subject(cur.subject)}{lesson_tail(cur)}, "
                 f"до {cur.end:%H:%M}.")
     x = next_lesson(now, store)
     if x is None:
         return "Ближайших пар в расписании нет." if has_data(store) else "Расписания у меня пока нет."
     label = day_label(x.date, now.date())
-    return f"{label} {line(x, voice=True)}." if voice else f"{label}: {line(x)}"
+    return end_dot(f"{label} {line(x, voice=True)}") if voice else f"{label}: {line(x)}"
 
 
 def today_prompt_line(now: datetime, store: ScheduleStore | None = None) -> str:
-    """Строка для промпта: только в дни с парами, ≤ 200 символов."""
+    """Строка для промпта: только в дни с парами, ≤ 320 символов."""
     lessons = on(now.date(), store)
     if not lessons or is_stale(now, store):
         return ""
-    s = "; ".join(f"{x.start:%H:%M}–{x.end:%H:%M} {short_subject(x.subject)}{room_suffix(x.room)}"
+    s = "; ".join(f"{x.start:%H:%M}–{x.end:%H:%M} {short_subject(x.subject)}{lesson_tail(x)}"
                   for x in lessons)
-    return ("ПАРЫ СЕГОДНЯ: " + s)[:200]
+    return ("ПАРЫ СЕГОДНЯ: " + s)[:320]

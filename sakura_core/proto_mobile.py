@@ -69,6 +69,16 @@ def _normalize_remote_wire(action: str, arg: str) -> tuple[str, str]:
 _MIC_TIMEOUT = 3.0
 _mic_waiters: dict[str, tuple[str, object, asyncio.Future]] = {}
 
+_POWER_ACTIONS = frozenset({
+    "system.shutdown",
+    "system.restart",
+    "system.sleep",
+    "system.lock",
+    "system.shutdown_cancel",
+})
+_POWER_ACK_TIMEOUT = 5.0
+_remote_waiters: dict[str, tuple[str, object, asyncio.Future]] = {}
+
 
 def accept_mic_result(websocket, data: dict) -> bool:
     """Consume only our IDs, including late replies. Never trust a claimed device_id alone."""
@@ -82,6 +92,25 @@ def accept_mic_result(websocket, data: dict) -> bool:
                 and data.get("device_id") == target and not result.done()):
             result.set_result(data)
     return True
+
+
+def notify_remote_result(websocket, data: dict) -> bool:
+    """Deliver a PC command_result to an awaiting remote_command without consuming it.
+
+    Normal command_result handling (pending state, replay guard, worklog) still runs.
+    """
+    cid = data.get("id")
+    if not isinstance(cid, str):
+        return False
+    entry = _remote_waiters.get(cid)
+    if not entry:
+        return False
+    target, peer, result = entry
+    if (websocket is peer and st.connected_devices.get(target) is peer
+            and data.get("device_id") == target and not result.done()):
+        result.set_result(data)
+        return True
+    return False
 
 
 async def _finish_mic_request(websocket, rid, cid, target, result):
@@ -105,8 +134,45 @@ async def _finish_mic_request(websocket, rid, cid, target, result):
         _mic_waiters.pop(cid, None)
 
 
+async def _finish_remote_request(websocket, rid, cid, target, action, result):
+    """Wait for desktop command_result on critical remote actions without blocking recv loop."""
+    try:
+        try:
+            ack = await asyncio.wait_for(result, timeout=_POWER_ACK_TIMEOUT)
+        except asyncio.TimeoutError:
+            ack = {}
+        from sakura_core.plan_results import outcome
+        ev = outcome(ack)
+        if ack.get("status") == "done" and ev == "done":
+            log.info("[mobile] remote_command ack action=%s target=%s id=%s status=done",
+                     action, target, cid)
+            reply = {"type": "remote_command_ok", "id": cid, "target": target,
+                     "action": action, "ok": True, "status": "done"}
+        elif ev in ("noop", "failed", "unsupported"):
+            detail = str(ack.get("detail") or "ПК отклонил команду")[:96]
+            log.warning("[mobile] remote_command rejected action=%s target=%s id=%s status=%s detail=%r",
+                        action, target, cid, ev, detail)
+            reply = {"type": "error", "code": "command_rejected", "message": detail}
+        else:
+            log.warning("[mobile] remote_command unconfirmed action=%s target=%s id=%s (timeout=%.1fs)",
+                        action, target, cid, _POWER_ACK_TIMEOUT)
+            reply = {"type": "error", "code": "command_unconfirmed",
+                     "message": "ПК не подтвердил команду"}
+        try:
+            await websocket.send(json.dumps({**reply, "request_id": rid}, ensure_ascii=False))
+        except Exception as e:
+            log.debug("[mobile] remote_command reply send failed id=%s: %s", cid, e)
+    finally:
+        _remote_waiters.pop(cid, None)
+
+
 async def _remote_command(websocket, data: dict, ctx: dict) -> dict | None:
-    """Мгновенное выполнение команды с мобильного пульта на онлайн-ПК без подтверждения."""
+    """Выполнение команды с мобильного пульта на онлайн-ПК.
+
+    Для критических команд питания на proto 2 ждём command_result от ПК
+    (если клиент не передал await_result=False), чтобы не рапортовать ложный успех
+    при полумёртвом сокете.
+    """
     action = str(data.get("action") or "").strip()
     if not action:
         raise V2Error("bad_request", "action: нужна команда")
@@ -117,6 +183,13 @@ async def _remote_command(websocket, data: dict, ctx: dict) -> dict | None:
     wire_action, wire_arg = _normalize_remote_wire(action, arg)
     wait_mic = (wire_action == "voice.listen_now" and wire_arg == "watch_gesture"
                 and data.get("await_result") is True)
+    wait_power = (
+        not wait_mic
+        and wire_action in _POWER_ACTIONS
+        and st.device_proto.get(target_id) == 2
+        and data.get("await_result") is not False
+    )
+    result = None
     if wait_mic:
         if (target_ws is websocket or target_id not in ("pc", "mostech", "laptop")
                 or proto_devices.device(target_id)["kind"] != "pc"):
@@ -148,23 +221,37 @@ async def _remote_command(websocket, data: dict, ctx: dict) -> dict | None:
                 msg["id"] = cmd_id = registered
         except Exception:
             pass
+    if wait_power:
+        result = asyncio.get_running_loop().create_future()
+        _remote_waiters[cmd_id] = (target_id, target_ws, result)
     try:
-        if wait_mic:
+        if wait_mic or wait_power:
             await asyncio.wait_for(target_ws.send(json.dumps(msg)), timeout=1.5)
         else:
             await target_ws.send(json.dumps(msg))
     except asyncio.CancelledError:
         _mic_waiters.pop(cmd_id, None)
+        _remote_waiters.pop(cmd_id, None)
         raise
     except Exception as e:
         _mic_waiters.pop(cmd_id, None)
+        _remote_waiters.pop(cmd_id, None)
         raise V2Error("offline", f"Не удалось отправить на {target_id}: {e}") from e
 
     st._last_command_ts = time.monotonic()
-    log.info("[mobile] remote_command dispatched")
+    log.info(
+        "[mobile] remote_command dispatched action=%s target=%s id=%s confirmed=%s await=%s",
+        wire_action, target_id, cmd_id, bool(msg.get("confirmed", False)),
+        bool(wait_mic or wait_power),
+    )
     if wait_mic:
         spawn(_finish_mic_request(websocket, data.get("request_id"), cmd_id, target_id, result),
               name="watch-mic-result")
+        return None
+    if wait_power:
+        spawn(_finish_remote_request(websocket, data.get("request_id"), cmd_id, target_id,
+                                     wire_action, result),
+              name="remote-power-result")
         return None
     return {
         "type": "remote_command_ok",

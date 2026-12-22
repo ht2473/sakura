@@ -116,11 +116,10 @@ def check_milestone() -> Optional[dict]:
 
     for threshold, label in sorted(MILESTONES.items(), reverse=True):
         if days >= threshold and str(threshold) not in notified:
+            from modules.sakura_narrative import together_phrase
             prompt = (
-                f"Мы вместе уже {days} дней. Пройден рубеж — {label}. "
-                "Отметь это — одной фразой, по-своему. "
-                "Не говори 'поздравляю' или 'ура'. "
-                "Просто оброни что-то тёплое и своё."
+                f"{together_phrase(days).capitalize()} — пройден рубеж ({label}). "
+                "Отметь это одной фразой по-своему: тепло и коротко, без пафоса."
             )
             # threshold — порог вехи, days — реальный возраст
             return {"days": threshold, "actual_days": days, "label": label, "prompt": prompt}
@@ -152,6 +151,7 @@ def increase_closeness(delta: float = 0.005):
     delta = 0.005 → нужно ~200 сессий чтобы дойти до 1.0.
     """
     current = get_closeness()
+    _set("prev_closeness", current)
     _set("closeness", min(1.0, current + delta))
 
 
@@ -163,6 +163,7 @@ def decrease_closeness(delta: float, reason: str = ""):
     MIN_CLOSENESS = 0.05
     current = get_closeness()
     new_val = max(MIN_CLOSENESS, current - delta)
+    _set("prev_closeness", current)
     _set("closeness", new_val)
     if new_val < current:
         log.info(f"[relationship] Близость: {current:.3f} → {new_val:.3f} (−{delta:.3f}) {reason}")
@@ -192,19 +193,18 @@ def check_silence_cooldown(last_interaction_iso: str) -> Optional[float]:
 def get_closeness_hint() -> str:
     """
     Строка для системного промпта — как открыта Сакура.
-    Учитывает не только текущий уровень, но и динамику.
+    Идемпотентное чтение: не мутирует prev_closeness при сборке промпта.
     """
     c = get_closeness()
     prev = float(_get("prev_closeness") or c)
-    _set("prev_closeness", c)
 
     # Динамика: было выше — значит что-то пошло не так
     drift = c - prev
     distance_note = ""
     if drift < -0.01:
-        distance_note = " Ты немного отстранилась — не обижена, но тише."
+        distance_note = " Ты немного отстранилась — спокойно и тише обычного."
     elif drift < -0.005:
-        distance_note = " Чуть отдалилась — не специально, просто так вышло."
+        distance_note = " Ты чуть отдалилась, говоришь сдержаннее."
 
     if c < 0.15:
         return ""
@@ -213,8 +213,8 @@ def get_closeness_hint() -> str:
     if c < 0.60:
         return "Мастер — близкий человек. Можно подкалывать, шутить по-настоящему." + distance_note
     if c < 0.85:
-        return "Очень близко. Иногда можно быть уязвимой — мимолётно, не напоказ." + distance_note
-    return "Глубокое доверие. Она может говорить о том, что её трогает, без оправданий." + distance_note
+        return "Очень близко. Иногда можно быть уязвимой — мимолётно, сдержанно." + distance_note
+    return "Глубокое доверие. Ты можешь говорить о том, что тебя трогает, без оправданий." + distance_note
 
 
 # ── Увлечения Сакуры (№37) ────────────────────────────────────────────

@@ -40,6 +40,7 @@ _DEFAULT_ORDER = ["time", "group", "subject", "room", "kind", "teacher"]
 _KINDS = [
     ("лекц", "lecture"),
     ("семинар", "seminar"),
+    ("спз", "seminar"),
     ("практ", "seminar"),
     ("лаб", "lab"),
     ("экзам", "exam"),

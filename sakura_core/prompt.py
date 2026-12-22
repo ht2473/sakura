@@ -132,6 +132,75 @@ _build_system_lock = threading.Lock()
 _build_system_warm = False   # была ли хотя бы одна сборка в этом процессе
 _BUILD_SYSTEM_TTL = 20.0   # секунд
 
+# Кэш стабильного префикса (контракт + личность + инварианты + правила честности):
+# не зависит от query и situation, поэтому попадает в кэш даже при query != "".
+_prefix_cache: dict[tuple, str] = {}
+_prefix_cache_hits = 0
+_prefix_cache_misses = 0
+
+# Строгий allowlist для режима 18+ (всё остальное вырезается ради изоляции и 16K TPM Gemma).
+INTIMATE_ALLOW_BLOCKS = frozenset({"identity", "time"})
+
+
+def prefix_cache_stats() -> dict[str, int]:
+    with _build_system_lock:
+        return {
+            "entries": len(_prefix_cache),
+            "hits": _prefix_cache_hits,
+            "misses": _prefix_cache_misses,
+        }
+
+
+def reset_prefix_cache() -> None:
+    global _prefix_cache_hits, _prefix_cache_misses
+    with _build_system_lock:
+        _prefix_cache.clear()
+        _prefix_cache_hits = 0
+        _prefix_cache_misses = 0
+
+
+def _rules_signature() -> str:
+    try:
+        from modules.rules import load_rules
+        data = load_rules()
+        stable = (
+            data.get("address"),
+            tuple(data.get("style") or ()),
+            tuple(data.get("permissions") or ()),
+            tuple(data.get("behaviors") or ()),
+        )
+        return hashlib.md5(repr(stable).encode("utf-8")).hexdigest()[:12]
+    except Exception:
+        return "none"
+
+
+def _get_stable_prefix(
+    persona_mode: str,
+    channel: str | None,
+    *,
+    include_time: bool = False,
+) -> str:
+    """Стабильный кэшируемый префикс (работает и при непустом query)."""
+    global _prefix_cache_hits, _prefix_cache_misses
+    from sakura_core import persona as _persona
+    key = (persona_mode, _persona.version(), channel or "", include_time, _rules_signature())
+    with _build_system_lock:
+        hit = _prefix_cache.get(key)
+        if hit is not None:
+            _prefix_cache_hits += 1
+            return hit
+    built = get_system_prompt(
+        mode=persona_mode,
+        include_time=include_time,
+        channel=channel,
+    )
+    with _build_system_lock:
+        _prefix_cache_misses += 1
+        if len(_prefix_cache) > 16:
+            _prefix_cache.clear()
+        _prefix_cache[key] = built
+    return built
+
 # Лёгкий голосовой профиль (perf/voice-2, VOICE_PROMPT_PROFILE=light):
 # контекстные блоки, без которых короткий устный ответ обходится. Персона
 # (identity), характер (self, style, narrative, version), память о Мастере,
@@ -156,7 +225,7 @@ _ON_DEMAND = (
     (("timeline", "achievements"), r"достижен|за неделю|за месяц|что было|итог|вспомни"),
     (("threads",), r"продолжим|тема|вернемся"),
     (("screen",), r"экран|на мониторе|в окне"),
-    (("files_guide",), r"файл|документ|таблиц|отчет|отчёт|pdf|пдф|word|ворд|excel|эксел|pptx|презентац|архив|zip|скрипт|формат|конвертир|передел|сгенерир|скинь|отправь|перешли|рабоч\w*\s+стол|загрузк"),
+    (("files_guide",), r"файл|документ|таблиц|отчет|отчёт|pdf|пдф|word|ворд|excel|эксел|pptx|презентац|архив|zip|формат|конвертир|передел|сгенерир|скинь|отправь|перешли|рабоч\w*\s+стол|загрузк"),
 )
 VOICE_LIGHT_ON_DEMAND = tuple((labels, re.compile(rx, re.IGNORECASE)) for labels, rx in _ON_DEMAND)
 
@@ -252,23 +321,13 @@ async def _build_system(
             value = None
         return label, value
 
-    # Ядро личности: общий контекст нужен только характеру.
+    # Ядро личности: стабильный кэшируемый префикс (не зависит от query и situation).
     async def _identity():
-        _lbl, ctx = await _block("ctx", _full_ctx)
-        persona = None
-        try:
-            if ctx:
-                master = ctx.get("master") or {}
-                persona = get_system_prompt(
-                    active_window=active_window,
-                    ctx_location=master.get("location"),
-                    ctx_status=master.get("status"),
-                    mode=persona_mode,
-                )
-            else:
-                persona = get_system_prompt(mode=persona_mode)
-        except Exception as e:
-            log.debug(f"[prompt] identity: {type(e).__name__}: {e}")
+        persona = await asyncio.to_thread(
+            _get_stable_prefix, persona_mode, channel, include_time=False,
+        )
+        if persona_mode == "intimate":
+            return "identity", (persona, "", "")
         self_blk, session_blk = await asyncio.gather(
             _block("self", _self_ctx) if soul_on else asyncio.sleep(0, result=("self", "")),
             _block("session", _session_ctx),
@@ -404,7 +463,7 @@ async def _build_system(
     def _files_guide():
         return (
             "ФАЙЛЫ И КРОСС-ДЕВАЙСНАЯ ДОСТАВКА:\n"
-            "- Когда пользователь просит создать документ, таблицу, отчёт, PDF, презентацию, архив или скрипт — "
+            "- Когда пользователь просит создать документ, таблицу, отчёт, PDF, презентацию или архив — "
             "НЕ вываливай простыню текста в чат, а создавай реальный файл через инструмент generate_file.\n"
             "- По умолчанию отправляй в текущий канал (в Telegram, если запрос пришёл оттуда); если неоднозначно — уточни.\n"
             "- Если просят отправить «на комп / на ПК / на рабочий стол / на оба устройства» — передавай deliver_to "
@@ -422,10 +481,8 @@ async def _build_system(
         )
 
     def _coding():
-        from capabilities.coding import is_available
-        if not is_available():
-            return None
-        return "КОДИНГ: У тебя есть доступ к MiMo Code. Ты можешь создавать и править файлы на сервере. Используй capabilities/coding.py и modules/prompt_builder.py."
+        # Программирование отключено из личности и системного промпта Сакуры.
+        return None
 
     def _fortune():
         from modules.fortune_cookie import get_context_for_prompt
@@ -446,15 +503,33 @@ async def _build_system(
     # Лёгкий голосовой профиль и SOUL_LAYER: выброшенные блоки не собираются вовсе.
     import config as _cfg
     soul_on = bool(getattr(_cfg, "SOUL_LAYER", True))
-    drop = frozenset() if soul_on else SOUL_LAYER_DROP
     if persona_mode == "intimate":
-        # В 18+ сохраняем правила и память о Мастере, а рабочие/инструментальные блоки
-        # и граф убираем для экономии лимита 16K TPM на gemma-4-31b-it.
-        drop = drop | frozenset({
-            "caps", "tasks", "summary", "coding", "apps", "fortune",
-            "ctx_block", "graph", "files_guide",
-        })
-    elif profile == "light":
+        # Строгий allowlist для 18+: только образ intimate (+ appearance/kb/invariants)
+        # и компактная строка времени; весь рабочий/системный контекст вырезается.
+        def _im_time():
+            from personality import get_time_context
+            return f"Сейчас: {get_time_context()}"
+
+        prefix = await asyncio.to_thread(
+            _get_stable_prefix, "intimate", channel, include_time=False,
+        )
+        im_time = await asyncio.to_thread(_im_time)
+        parts = [prefix, f"<time>\n{im_time}\n</time>"]
+        if blocks_out is not None:
+            blocks_out.extend(parts)
+        result = "\n\n".join(parts)
+        _dt = _t.monotonic() - _bs_t0
+        log.info(
+            f"[build_system] intimate allowlist за {_dt:.2f}с, "
+            f"блоков={len(parts)} символов={len(result)}"
+        )
+        if not query and not situation:
+            with _build_system_lock:
+                _build_system_cache[cache_key] = (result, _t.monotonic() + _BUILD_SYSTEM_TTL)
+        return _with_action_note(result)
+
+    drop = frozenset() if soul_on else SOUL_LAYER_DROP
+    if profile == "light":
         on_demand = light_blocks_for(query)
         drop = drop | (VOICE_LIGHT_DROP - on_demand)
         if on_demand:
@@ -499,8 +574,7 @@ async def _build_system(
         tasks.append(_b("jp", _jp))
     if _mentions(context_query, _APP_KEYS):
         tasks.append(_b("apps", _apps))
-    if _mentions(context_query, _CODE_KEYS):
-        tasks.append(_b("coding", _coding))
+    # Блок coding отключён: программирование не входит в личность Сакуры.
     if _mentions(context_query, _FORTUNE_KEYS):
         tasks.append(_b("fortune", _fortune))
     if include_calendar:
@@ -513,31 +587,22 @@ async def _build_system(
     tasks = [t for t in tasks if t is not None]
     d = dict(await asyncio.gather(*tasks))
 
-    parts: list[str] = []
-    labels: list[str] = []
+    raw_blocks: list[tuple[str, str]] = []
 
-    def _add(label: str, text) -> None:
-        parts.append(text)
-        labels.append(label)
+    def _collect(label: str, text) -> None:
+        if text:
+            raw_blocks.append((label, text))
 
     persona, self_ctx, session_ctx = d["identity"]
-    if persona:
-        _add("identity", persona)
-    if self_ctx:
-        _add("self", self_ctx)
-    if session_ctx:
-        _add("session", session_ctx)
+    _collect("identity", persona)
+    _collect("self", self_ctx)
+    _collect("session", session_ctx)
 
-    if d.get("caps"):
-        _add("caps", d["caps"])
-    if d.get("files_guide"):
-        _add("files_guide", d["files_guide"])
-    if d.get("rules"):
-        _add("rules", d["rules"])
-    if d.get("ctx_block"):
-        _add("ctx_block", d["ctx_block"])
-    if d.get("devices"):
-        _add("devices", d["devices"])
+    _collect("caps", d.get("caps"))
+    _collect("files_guide", d.get("files_guide"))
+    _collect("rules", d.get("rules"))
+    _collect("ctx_block", d.get("ctx_block"))
+    _collect("devices", d.get("devices"))
 
     # Текущий трек — чтобы Сакура всегда знала что играет (с обогащёнными данными YM API)
     if _current_track and _current_track.get("title"):
@@ -553,66 +618,69 @@ async def _build_system(
             _track_str += f" ({t['album_year']})"
         if t.get('cover_url'):
             _track_str += f" [обложка: {t['cover_url']}]"
-        _add("track", _track_str)
+        _collect("track", _track_str)
 
-    if d.get("memory"):
-        _add("memory", d["memory"])
-    if d.get("graph"):
-        _add("graph", d.get("graph"))
-    if d.get("vps"):
-        _add("vps", d.get("vps"))
-    if d.get("threads"):
-        _add("threads", d.get("threads"))
-    if d.get("focus"):
-        _add("focus", d.get("focus"))
-    if d.get("screen"):
-        _add("screen", d.get("screen"))
-    if d.get("timeline"):
-        _add("timeline", d.get("timeline"))
-    if d.get("achievements"):
-        _add("achievements", d.get("achievements"))
-    if d.get("patterns"):
-        _add("patterns", d.get("patterns"))
-    if d.get("return"):
-        _add("return", d["return"])
-    if d.get("identity_model"):
-        _add("identity_model", d["identity_model"])
-    if query and d.get("trigger"):
-        _add("trigger", d["trigger"])
-    if d.get("narrative"):
-        _add("narrative", d["narrative"])
+    _collect("memory", d.get("memory"))
+    _collect("graph", d.get("graph"))
+    _collect("vps", d.get("vps"))
+    _collect("threads", d.get("threads"))
+    _collect("focus", d.get("focus"))
+    _collect("screen", d.get("screen"))
+    _collect("timeline", d.get("timeline"))
+    _collect("achievements", d.get("achievements"))
+    _collect("patterns", d.get("patterns"))
+    _collect("return", d.get("return"))
+    _collect("identity_model", d.get("identity_model"))
+    if query:
+        _collect("trigger", d.get("trigger"))
+    _collect("narrative", d.get("narrative"))
     game_ctx, lib_ctx = d.get("steam") or (None, None)
     if game_ctx:
-        _add("steam", game_ctx)
+        _collect("steam", game_ctx)
     elif lib_ctx:
-        _add("steam", lib_ctx)
-    if d.get("style"):
-        _add("style", d["style"])
+        _collect("steam", lib_ctx)
+    _collect("style", d.get("style"))
     version_season = d.get("version")
     if version_season is not None:
-        _add("version", version_season[0])
-        _add("season", version_season[1])
+        _collect("version", version_season[0])
+        _collect("season", version_season[1])
 
-    if d.get("interests"):
-        _add("interests", d.get("interests"))
-    if d.get("habits"):
-        _add("habits", d.get("habits"))
-    if d.get("jp"):
-        _add("jp", d["jp"])
-    if d.get("apps"):
-        _add("apps", d["apps"])
-    if d.get("coding"):
-        _add("coding", d["coding"])
-    if d.get("fortune"):
-        _add("fortune", d["fortune"])
-    if include_calendar and d.get("calendar"):
-        _add("calendar", d["calendar"])
+    _collect("interests", d.get("interests"))
+    _collect("habits", d.get("habits"))
+    _collect("jp", d.get("jp"))
+    _collect("apps", d.get("apps"))
+    _collect("fortune", d.get("fortune"))
+    if include_calendar:
+        _collect("calendar", d.get("calendar"))
     if d.get("summary"):
-        _add("summary", f"РЕЗЮМЕ ПРОШЛОГО РАЗГОВОРА:\n{d['summary']}")
-    if d.get("tasks"):
-        _add("tasks", d.get("tasks"))
+        _collect("summary", f"РЕЗЮМЕ ПРОШЛОГО РАЗГОВОРА:\n{d['summary']}")
+    _collect("tasks", d.get("tasks"))
 
-    result = "\n\n".join(parts)
+    _MEM_LABELS = frozenset({
+        "memory", "graph", "threads", "timeline", "achievements",
+        "patterns", "identity_model", "self", "narrative", "summary",
+    })
+    prefix_parts: list[str] = []
+    state_parts: list[str] = []
+    mem_parts: list[str] = []
+    parts: list[str] = []
+    labels: list[str] = []
+    for lbl, txt in raw_blocks:
+        parts.append(txt)
+        labels.append(lbl)
+        if lbl == "identity":
+            prefix_parts.append(txt)
+        elif lbl in _MEM_LABELS:
+            mem_parts.append(txt)
+        else:
+            state_parts.append(txt)
+
+    xml_sections = list(prefix_parts)
+    if state_parts:
+        xml_sections.append("<dynamic_state>\n" + "\n\n".join(state_parts) + "\n</dynamic_state>")
+    if mem_parts:
+        xml_sections.append("<memory>\n" + "\n\n".join(mem_parts) + "\n</memory>")
+    result = "\n\n".join(xml_sections)
     if blocks_out is not None:
         blocks_out.extend(parts)
 

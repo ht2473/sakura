@@ -222,3 +222,190 @@ def test_reply_streamer_emits_deltas_and_strips_emotion():
             voice_turns._current.reset(tok)
 
     asyncio.run(run())
+
+
+def test_remote_power_waits_for_desktop_result_and_keeps_pending_state(monkeypatch, caplog):
+    from sakura_core import ws_protocol
+
+    async def run():
+        phone_ws = _FakeWS()
+        pc_ws = _FakeWS()
+        ready = asyncio.Event()
+        orig_send = phone_ws.send
+
+        async def notify_send(raw):
+            await orig_send(raw)
+            ready.set()
+
+        phone_ws.send = notify_send
+        entries = {}
+        monkeypatch.setattr(st, "connected_devices", {"phone": phone_ws, "pc": pc_ws})
+        monkeypatch.setattr(st, "device_proto", {"pc": 2})
+        monkeypatch.setattr(st, "_pending_commands", entries)
+        monkeypatch.setattr(proto_v2, "_is_master", lambda d: d == "phone")
+        monkeypatch.setattr(proto_v2, "connection_secure", lambda ws: True)
+        monkeypatch.setattr(proto_v2.config, "PROTO_V2", True)
+        monkeypatch.setattr(proto_mobile, "_remote_waiters", {})
+
+        def register(action, device):
+            entries["pwr-1"] = {"status": "sent", "device": device, "action": action}
+            return "pwr-1"
+
+        ctx = {"_register_command": register, "ask_gemini": AsyncMock(), "bot": AsyncMock(),
+               "_resolve_command_status": MagicMock()}
+
+        with caplog.at_level("INFO", logger="sakura.mobile_v2"):
+            await proto_v2.handle(
+                phone_ws,
+                {"type": "remote_command", "request_id": "req-1", "device_id": "phone",
+                 "target": "pc", "action": "system.shutdown", "arg": "secret-arg"},
+                ctx,
+            )
+
+        assert not phone_ws.sent
+        assert pc_ws.sent[0]["action"] == "system.shutdown"
+        assert pc_ws.sent[0]["id"] == "pwr-1"
+        assert pc_ws.sent[0]["confirmed"] is True
+        assert "action=system.shutdown target=pc id=pwr-1 confirmed=True await=True" in caplog.text
+        assert "secret-arg" not in caplog.text
+
+        # Spoofed socket / wrong device_id must not resolve the waiter.
+        await ws_protocol.handle_command_result(
+            _FakeWS(), {"id": "pwr-1", "device_id": "pc", "status": "done", "ok": True}, ctx
+        )
+        await ws_protocol.handle_command_result(
+            pc_ws, {"id": "pwr-1", "device_id": "laptop", "status": "done", "ok": True}, ctx
+        )
+        assert not proto_mobile._remote_waiters["pwr-1"][2].done()
+
+        await ws_protocol.handle_command_result(
+            pc_ws, {"id": "pwr-1", "device_id": "pc", "status": "done", "ok": True}, ctx
+        )
+        await asyncio.wait_for(ready.wait(), 1)
+        assert phone_ws.sent[0] == {
+            "type": "remote_command_ok",
+            "id": "pwr-1",
+            "target": "pc",
+            "action": "system.shutdown",
+            "ok": True,
+            "status": "done",
+            "request_id": "req-1",
+        }
+        assert entries["pwr-1"]["plan_outcome"] == "done"
+        assert not proto_mobile._remote_waiters
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", ["failed", "noop", "unsupported"])
+def test_remote_power_rejected_returns_error(monkeypatch, status):
+    from sakura_core import ws_protocol
+
+    async def run():
+        phone_ws = _FakeWS()
+        pc_ws = _FakeWS()
+        ready = asyncio.Event()
+        orig_send = phone_ws.send
+
+        async def notify_send(raw):
+            await orig_send(raw)
+            ready.set()
+
+        phone_ws.send = notify_send
+        monkeypatch.setattr(st, "connected_devices", {"phone": phone_ws, "pc": pc_ws})
+        monkeypatch.setattr(st, "device_proto", {"pc": 2})
+        monkeypatch.setattr(proto_v2, "_is_master", lambda d: d == "phone")
+        monkeypatch.setattr(proto_v2, "connection_secure", lambda ws: True)
+        monkeypatch.setattr(proto_v2.config, "PROTO_V2", True)
+        monkeypatch.setattr(proto_mobile, "_remote_waiters", {})
+
+        await proto_v2.handle(
+            phone_ws,
+            {"type": "remote_command", "request_id": "req-rej", "device_id": "phone",
+             "target": "pc", "action": "system.restart"},
+            {},
+        )
+        cmd_id = pc_ws.sent[0]["id"]
+        await ws_protocol.handle_command_result(
+            pc_ws,
+            {"id": cmd_id, "device_id": "pc", "status": status, "ok": False, "detail": "blocked"},
+            {"ask_gemini": AsyncMock(), "bot": AsyncMock(), "_resolve_command_status": MagicMock()},
+        )
+        await asyncio.wait_for(ready.wait(), 1)
+        assert phone_ws.sent[0]["type"] == "error"
+        assert phone_ws.sent[0]["code"] == "command_rejected"
+        assert phone_ws.sent[0]["message"] == "blocked"
+        assert phone_ws.sent[0]["request_id"] == "req-rej"
+        assert not proto_mobile._remote_waiters
+
+    asyncio.run(run())
+
+
+def test_remote_power_timeout_returns_unconfirmed(monkeypatch):
+    async def run():
+        phone_ws = _FakeWS()
+        pc_ws = _FakeWS()
+        ready = asyncio.Event()
+        orig_send = phone_ws.send
+
+        async def notify_send(raw):
+            await orig_send(raw)
+            ready.set()
+
+        phone_ws.send = notify_send
+        monkeypatch.setattr(st, "connected_devices", {"phone": phone_ws, "pc": pc_ws})
+        monkeypatch.setattr(st, "device_proto", {"pc": 2})
+        monkeypatch.setattr(proto_v2, "_is_master", lambda d: d == "phone")
+        monkeypatch.setattr(proto_v2, "connection_secure", lambda ws: True)
+        monkeypatch.setattr(proto_v2.config, "PROTO_V2", True)
+        monkeypatch.setattr(proto_mobile, "_remote_waiters", {})
+        monkeypatch.setattr(proto_mobile, "_POWER_ACK_TIMEOUT", 0.02)
+
+        await proto_v2.handle(
+            phone_ws,
+            {"type": "remote_command", "request_id": "req-to", "device_id": "phone",
+             "target": "pc", "action": "system.shutdown"},
+            {},
+        )
+        await asyncio.wait_for(ready.wait(), 1)
+        assert phone_ws.sent[0]["type"] == "error"
+        assert phone_ws.sent[0]["code"] == "command_unconfirmed"
+        assert phone_ws.sent[0]["request_id"] == "req-to"
+        assert not proto_mobile._remote_waiters
+
+    asyncio.run(run())
+
+
+def test_remote_power_opt_out_and_send_failure(monkeypatch):
+    async def run():
+        phone_ws = _FakeWS()
+        pc_ws = _FakeWS()
+        monkeypatch.setattr(st, "connected_devices", {"phone": phone_ws, "pc": pc_ws})
+        monkeypatch.setattr(st, "device_proto", {"pc": 2})
+        monkeypatch.setattr(proto_mobile, "_remote_waiters", {})
+
+        res = await proto_mobile._remote_command(
+            phone_ws,
+            {"type": "remote_command", "device_id": "phone", "target": "pc",
+             "action": "system.shutdown", "await_result": False},
+            {},
+        )
+        assert res["type"] == "remote_command_ok"
+        assert "status" not in res
+        assert not proto_mobile._remote_waiters
+
+        async def broken(_raw):
+            raise ConnectionError("closed")
+
+        pc_ws.send = broken
+        with pytest.raises(proto_v2.V2Error) as exc:
+            await proto_mobile._remote_command(
+                phone_ws,
+                {"type": "remote_command", "device_id": "phone", "target": "pc",
+                 "action": "system.shutdown"},
+                {},
+            )
+        assert exc.value.code == "offline"
+        assert not proto_mobile._remote_waiters
+
+    asyncio.run(run())

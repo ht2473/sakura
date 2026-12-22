@@ -297,6 +297,7 @@ def test_light_profile_keeps_persona_drops_context_blocks(monkeypatch, caplog):
             return f"[{name}] " + "x" * size
         return f
     monkeypatch.setattr(prompt, "get_system_prompt", lambda **k: "ПЕРСОНА САКУРЫ")
+    prompt.reset_prefix_cache()
     monkeypatch.setattr(graph, "get_graph_context", _rec("graph", 500))
     monkeypatch.setattr(timeline, "get_timeline_context", _rec("timeline", 700))
     monkeypatch.setattr(tasks_mod, "get_tasks_context", _rec("tasks", 300))

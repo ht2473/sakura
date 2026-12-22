@@ -77,22 +77,22 @@ class TestAppBlockGate(unittest.TestCase):
 
 
 class TestCodingBlockGate(unittest.TestCase):
-    """КОДИНГ — только когда речь про код и файлы."""
+    """КОДИНГ отключён: не попадает в промпт даже на запросах про код."""
 
     def _prompt(self, query):
         with patch("capabilities.coding.is_available", return_value=True):
             return build(query=query)
 
     def test_command_drops_block(self):
-        self.assertNotIn("КОДИНГ: У тебя есть доступ", self._prompt("Громче"))
+        self.assertNotIn("КОДИНГ:", self._prompt("Громче"))
 
-    def test_code_request_keeps_block(self):
-        for q in ("напиши скрипт для бэкапа", "исправь ошибку в коде"):
+    def test_code_request_drops_block(self):
+        for q in ("напиши скрипт для бэкапа", "исправь ошибку в коде", "mimo code"):
             with self.subTest(q=q):
-                self.assertIn("КОДИНГ: У тебя есть доступ", self._prompt(q))
+                self.assertNotIn("КОДИНГ:", self._prompt(q))
 
     def test_empty_query_drops_block(self):
-        self.assertNotIn("КОДИНГ: У тебя есть доступ", self._prompt(""))
+        self.assertNotIn("КОДИНГ:", self._prompt(""))
 
 
 class TestJapaneseBlockGate(unittest.TestCase):

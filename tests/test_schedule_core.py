@@ -56,12 +56,34 @@ def test_merge_today_is_union():
 def test_diff_kinds():
     today = date(2026, 11, 5)
     old = parse_ttable(ttable(L(D, "Крипто", "ауд.505"), L(date(2026, 11, 11), "Отменят"),
-                              L(date(2026, 11, 12), "Перенесут"), L(date(2026, 11, 13), "Время")))
+                              L(date(2026, 11, 12), "Перенесут"), L(date(2026, 11, 13), "Время"),
+                              L(date(2026, 11, 15), "Тип", kind="Лекции", teacher="Иванов Иван Иванович")))
     new = parse_ttable(ttable(L(D, "Крипто", "ауд.507"), L(date(2026, 11, 14), "Перенесут"),
-                              L(date(2026, 11, 13), "Время", t="18:40-20:10"), L(date(2026, 11, 16), "Новая")))
+                              L(date(2026, 11, 13), "Время", t="18:40-20:10"),
+                              L(date(2026, 11, 15), "Тип", kind="Экзамен", teacher="Петров Пётр Петрович"),
+                              L(date(2026, 11, 16), "Новая")))
     kinds = {(c.kind, c.lesson.subject) for c in diff(old, new, today)}
     assert kinds == {("room_changed", "Крипто"), ("removed", "Отменят"), ("moved", "Перенесут"),
-                     ("time_changed", "Время"), ("added", "Новая")}
+                     ("time_changed", "Время"), ("kind_changed", "Тип"), ("teacher_changed", "Тип"),
+                     ("added", "Новая")}
+
+
+def test_short_teacher_and_kind_label():
+    from sakura_core.schedule.diff import kind_label, short_teacher
+    assert short_teacher("Иванов Иван Иванович") == "Иванов И. И."
+    assert short_teacher("Сидоров П. П.") == "Сидоров П. П."
+    assert short_teacher("Петрова А.С.") == "Петрова А. С."
+    assert short_teacher("Иванов Иван") == "Иванов И."
+    assert short_teacher("Иванов") == "Иванов"
+    assert short_teacher("") == ""
+    assert kind_label("lecture", "Лекции") == "лекция"
+    assert kind_label("seminar", "Семинары ИПЗ") == "семинар ИПЗ"
+    assert kind_label("seminar", "СПЗ") == "СПЗ"
+    assert kind_label("credit", "Зачет") == "зачёт"
+    assert kind_label("credit", "Дифференцированный зачет") == "дифзачёт"
+    assert kind_label("exam", "Экзамен") == "экзамен"
+    assert kind_label("lab", "Лабораторные") == "лабораторная"
+    assert kind_label("consult", "Консультация") == "консультация"
 
 
 def test_diff_ignores_today_and_beyond_horizon():
@@ -176,12 +198,14 @@ def test_queries(store):
     assert query.describe_day(date(2026, 11, 7), datetime(2026, 11, 6, 12), voice=True,
                               store=store) == "Завтра пар нет."
     v = query.describe_day(date(2026, 11, 5), datetime(2026, 11, 5, 12), voice=True, store=store)
-    assert v.startswith("Сегодня 1 пара: в 18:40 Технологическая практика, аудитория 531")
+    assert v == "Сегодня 1 пара: в 18:40 Технологическая практика, аудитория 531, семинар ИПЗ, Иванов И. И."
     t = query.describe_day(date(2026, 11, 5), datetime(2026, 11, 5, 12), voice=False, store=store)
-    assert "Иванов Иван Иванович" in t and "Семинары ИПЗ" in t and "(проектно-технологическая)" in t
+    assert "Иванов И. И." in t and "Семинары ИПЗ" in t and "(проектно-технологическая)" in t
     assert "расписания на этот день у меня нет" in query.describe_day(
         date(2026, 12, 25), datetime(2026, 11, 5, 12), voice=True, store=store)
-    assert query.today_prompt_line(datetime(2026, 11, 5, 9), store).startswith("ПАРЫ СЕГОДНЯ: 18:40–21:50")
+    prompt_line = query.today_prompt_line(datetime(2026, 11, 5, 9), store)
+    assert prompt_line.startswith("ПАРЫ СЕГОДНЯ: 18:40–21:50")
+    assert "семинар ИПЗ" in prompt_line and "Иванов И. И." in prompt_line
     assert query.today_prompt_line(datetime(2026, 11, 7, 9), store) == ""
     assert query.is_stale(datetime(2026, 11, 20), store) and not query.is_stale(NOW, store)
 
@@ -189,8 +213,8 @@ def test_queries(store):
 def test_week_voice(store):
     ingest(FIXTURE.read_text(encoding="utf-8"), "push", NOW, store, FakeNotifier())
     w = query.describe_week(datetime(2026, 11, 5, 9), voice=True, store=store)
-    assert w.startswith("На неделе: сегодня — 18:40 Технологическая практика")
-    assert "вторник, 10 ноября" in w
+    assert w.startswith("На неделе: сегодня — 18:40 Технологическая практика, аудитория 531, семинар ИПЗ, Иванов И. И.")
+    assert "вторник, 10 ноября" in w and "лекция, Сидоров П. П." in w
 
 
 def test_lesson_time_parsed():

@@ -82,6 +82,7 @@ def test_room(raw, exp):
 
 
 @pytest.mark.parametrize("raw,exp", [("Лекции", "lecture"), ("Семинары ИПЗ", "seminar"),
+                                     ("СПЗ", "seminar"),
                                      ("Экзамен", "exam"), ("Зачет", "credit"), ("Что-то", "other")])
 def test_kind(raw, exp):
     assert normalize_kind(raw) == exp

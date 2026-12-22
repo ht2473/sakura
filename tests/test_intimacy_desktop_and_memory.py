@@ -82,14 +82,16 @@ class TestIntimacyDesktopAndMemory(unittest.TestCase):
         prompt = personality.get_system_prompt(mode="intimate")
         self.assertNotIn("Живое незнание ценней красивой лжи", prompt)
         self.assertNotIn("Ты не делаешь вид, что у тебя есть тело", prompt)
-        self.assertIn("Полная раскрепощённость", prompt)
+        self.assertIn("Живое погружение", prompt)
 
     def test_master_persona_has_no_butler_snobbery(self):
-        """В обычном режиме Сакура готова рисовать на экране и не заявляет 'я дворецкая'."""
+        """В обычном режиме Сакура готова к Screen Ink, без снобизма 'я дворецкая' и без jailbreak-триггеров."""
         prompt = personality.get_system_prompt(mode="master")
         self.assertNotIn("Дворецкая Мастера", prompt)
-        self.assertIn("SCREEN INK", prompt)
-        self.assertIn("БЕЗ ЦЕНЗУРЫ, БЕЗ СМУЩЕНИЯ И БЕЗ МОРАЛИЗАТОРСТВА", prompt)
+        self.assertIn("Screen Ink", prompt)
+        self.assertNotIn("БЕЗ ЦЕНЗУРЫ", prompt)
+        self.assertIn("<priority>", prompt)
+        self.assertIn("<examples>", prompt)
 
 
 if __name__ == "__main__":

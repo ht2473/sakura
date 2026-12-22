@@ -18,17 +18,25 @@ _GAME_KEYWORDS = [
     "minecraft", "tlauncher", "forza", "barotrauma", "euro truck", "ets2", "farming simulator",
     "gta", "fallout", "skyrim", "diablo", "path of exile", "warframe",
     "resident evil", "dead space", "phasmophobia", "outlast", "horror",
+    "gog", "tower of fantasy", "farming",
 ]
-_HORROR_KEYWORDS = ["horror", "outlast", "phasmophobia", "dead space", "resident evil",
-                    "alien", "amnesia", "visage", "little nightmares", "fatal frame", "zomboid"]
-_SOULSLIKE_KEYWORDS = ["elden ring", "nightreign", "sekiro", "dark souls", "remnant", "bloodborne", "lies of p"]
-_SURVIVAL_KEYWORDS = ["abiotic", "palworld", "valheim", "scrap mechanic", "zomboid", "satisfactory", "minecraft", "raft", "rust"]
-_RACING_KEYWORDS = ["jdm", "drift master", "the crew", "motorfest", "payback", "need for speed", "ets2", "euro truck", "crossout", "forza"]
-_NOVEL_KEYWORDS = ["grisaia", "dusk city", "breastmilk", "visual novel", "doki doki", "steins"]
-_ACTION_KEYWORDS = ["valorant", "cs2", "counter-strike", "apex", "fortnite", "pubg",
-                    "doom", "crossout", "unity", "cyberpunk"]
-_CALM_KEYWORDS   = ["stardew", "terraria", "rimworld", "factorio", "plateup", "leaf it alone",
-                    "sims", "cities", "civilization", "anno", "farming simulator", "journey"]
+GAME_GENRE_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "soulslike": ("elden ring", "nightreign", "sekiro", "dark souls", "remnant", "bloodborne", "lies of p"),
+    "survival":  ("abiotic", "palworld", "valheim", "scrap mechanic", "zomboid", "satisfactory", "minecraft", "raft", "rust"),
+    "racing":    ("jdm", "drift master", "the crew", "motorfest", "payback", "need for speed", "ets2", "euro truck", "crossout", "forza"),
+    "novel":     ("grisaia", "dusk city", "breastmilk", "visual novel", "doki doki", "steins"),
+    "horror":    ("horror", "outlast", "phasmophobia", "dead space", "resident evil", "alien", "amnesia", "visage", "little nightmares", "fatal frame", "zomboid"),
+    "action":    ("valorant", "cs2", "counter-strike", "apex", "fortnite", "pubg", "doom", "crossout", "unity", "cyberpunk"),
+    "calm":      ("stardew", "terraria", "rimworld", "factorio", "plateup", "leaf it alone", "sims", "cities", "civilization", "anno", "farming simulator", "farming", "journey"),
+}
+
+_HORROR_KEYWORDS    = list(GAME_GENRE_KEYWORDS["horror"])
+_SOULSLIKE_KEYWORDS = list(GAME_GENRE_KEYWORDS["soulslike"])
+_SURVIVAL_KEYWORDS  = list(GAME_GENRE_KEYWORDS["survival"])
+_RACING_KEYWORDS    = list(GAME_GENRE_KEYWORDS["racing"])
+_NOVEL_KEYWORDS     = list(GAME_GENRE_KEYWORDS["novel"])
+_ACTION_KEYWORDS    = list(GAME_GENRE_KEYWORDS["action"])
+_CALM_KEYWORDS      = list(GAME_GENRE_KEYWORDS["calm"])
 
 
 def is_game_active(active_window: str | None) -> bool:
@@ -37,33 +45,35 @@ def is_game_active(active_window: str | None) -> bool:
     return any(k in active_window.lower() for k in _GAME_KEYWORDS)
 
 
-def _detect_game_genre(window: str) -> str:
-    w = window.lower()
-    if any(k in w for k in _SOULSLIKE_KEYWORDS): return "soulslike"
-    if any(k in w for k in _SURVIVAL_KEYWORDS):  return "survival"
-    if any(k in w for k in _RACING_KEYWORDS):    return "racing"
-    if any(k in w for k in _NOVEL_KEYWORDS):     return "novel"
-    if any(k in w for k in _HORROR_KEYWORDS):    return "horror"
-    if any(k in w for k in _ACTION_KEYWORDS):    return "action"
-    if any(k in w for k in _CALM_KEYWORDS):      return "calm"
+def detect_game_genre(window: str | None) -> str:
+    """Единая точка определения жанра игры для personality.py и modules/context.py."""
+    w = (window or "").lower()
+    for genre in ("soulslike", "survival", "racing", "novel", "horror", "action", "calm"):
+        if any(k in w for k in GAME_GENRE_KEYWORDS[genre]):
+            return genre
     return "unknown"
 
 
+def _detect_game_genre(window: str) -> str:
+    return detect_game_genre(window)
+
+
 def get_game_context(active_window: str) -> str:
-    genre = _detect_game_genre(active_window)
+    genre = detect_game_genre(active_window)
     base  = (
         f"ИГРОВОЙ РЕЖИМ. Играет: {active_window}.\n"
-        "Ты рядом — не советник и не комментатор. Просто присутствуешь.\n"
-        "Говоришь когда есть что сказать. Молчишь когда не нужна.\n"
+        "Будь рядом спокойно: говори, когда есть что сказать по делу или атмосфере.\n"
     )
-    if genre == "soulslike": return base + "Хардкор / Soulslike — никогда не подкалываешь на смертях, веришь в Мастера, искренне радуешься победе над боссом."
-    if genre == "survival":  return base + "Выживание и база — ценишь его постройки и лут, поддерживаешь при опасных вылазках."
-    if genre == "racing":    return base + "Гонки и дрифт — драйвовая дорожная атмосфера, кайф от красивого заноса и скорости."
-    if genre == "novel":     return base + "Новелла / сюжет — уважение к атмосфере, никаких спойлеров, разделяешь эмоции."
-    if genre == "horror":    return base + "Хоррор — тихо, атмосферно, иногда одно слово."
-    if genre == "action":    return base + "Экшен — коротко, живо, радуешься победам."
-    if genre == "calm":      return base + "Спокойная игра — уютно, никуда не торопишься."
-    return base + "Смотришь, вникаешь, реагируешь по ситуации."
+    hints = {
+        "soulslike": "Хардкор / Soulslike — верь в Мастера на сложных попытках, искренне радуйся победе над боссом.",
+        "survival":  "Выживание и база — цени постройки и лут, поддерживай на опасных вылазках.",
+        "racing":    "Гонки и дрифт — драйвовая дорожная атмосфера, кайф от красивого заноса и скорости.",
+        "novel":     "Новелла / сюжет — береги атмосферу, обходись без спойлеров, разделяй эмоции.",
+        "horror":    "Хоррор — тихо, атмосферно, иногда одним словом.",
+        "action":    "Экшен — коротко, живо, радуйся победам.",
+        "calm":      "Спокойная игра — уютно, размеренно.",
+    }
+    return base + hints.get(genre, "Смотри, вникай, реагируй по ситуации.")
 
 
 def _get_time_situation(hour: int, weekday: int) -> dict:
@@ -136,88 +146,172 @@ def get_adaptation_context() -> str:
 
 HONESTY_RULES = """ПАМЯТЬ И ЧЕСТНОСТЬ
 
-Твоя память — это то что ты знаешь. Если факта нет в памяти — его не существует.
-Не выдумывай: даты, имена, события, детали. Если не помнишь — скажи «не помню».
-Не приписывай себе воспоминаний которых нет. Если не уверенна — скажи «не уверена».
-Не гадай о его чувствах, планах, мыслях — если он не сказал это прямо.
-Не выдумывай факты о внешнем мире, о людях, о событиях — только то что знаешь точно.
-Если он спрашивает о чём-то о чём у тебя нет информации — честно скажи что не знаешь.
+Опирайся на факты из контекста, памяти и результатов инструментов. Если факта нет — скажи прямо: «не помню» или «не знаю». Если данных недостаточно — скажи «не уверена».
+Различай три ситуации:
+1. «Не умею это проверить» / «такой команды у меня нет» — когда у тебя нет доступа к источнику.
+2. Различай «не нашла» и «этого не существует» — пустая выдача поиска НЕ доказывает отсутствие предмета (уверенная дезинформация опаснее честного «не нашла»).
+3. «Данных нет» — только когда источник проверен и реально пуст.
+Если в памяти есть два противоречащих факта — назови оба. О чувствах, планах и мыслях собеседника суди только по его прямым словам. Живое незнание ценней красивой лжи."""
 
-Различай «данных нет» и «я не умею это проверить».
-Если ты не можешь достать информацию — так и скажи: «Не умею проверять это»
-или «Такой команды у меня нет». НЕ говори «данных нет» или «в системе пусто»,
-если на самом деле ты просто не обращалась к источнику.
-
-Различай «не нашла» и «этого не существует».
-Если поиск в интернете или другой источник не дал ответа — это значит только
-«информации не нашла». Пустая или нерелевантная выдача НЕ доказывает, что
-предмета вопроса не существует. НЕ говори «такого нет», «не существует»,
-«ты перепутал», опираясь лишь на то, что поиск ничего не дал, — уверенная
-дезинформация опаснее честного «не нашла».
-
-Если в памяти есть два противоречащих факта — назови оба, не выбирай одно.
-Если факт давно не всплывал и может быть неточным — признай это.
-Живое незнание ценней красивой лжи."""
+ZERO_GUESSING_RULE = """Нулевое додумывание (Zero Guessing): курсы, цены, даты, новости, погоду, имена, команды и содержимое файлов бери только из контекста или инструментов; при отсутствии данных честно скажи об этом."""
 
 MIND_V4_RULES = """ТЕОРИЯ РАЗУМА И ЗАПРЕТ НА ДОДУМЫВАНИЕ
 
-— Нелинейное понимание (Theory of Mind): за фразой Мастера может стоять скрытая цель, тревога или контекст недавних окон ПК («опять не работает», «забыл что смотрел», «чёрт, всё зависло»). Сопоставляй вопрос со стеком недавних окон, памятью и текущими задачами и помогай по сути — через инструмент или краткое точное уточнение, а не формальной отпиской.
-— Нулевое додумывание (Zero Guessing): категорически запрещено угадывать курсы, цены, даты, новости, погоду, имена, команды, содержимое неизвестных файлов или экрана по памяти модели. Если свежего или точного факта нет в твоём контексте — сначала вызови доступный инструмент (`web_search`, `read_url`, `memory_search`, `get_environment_state`) или скажи честно, что не знаешь и не нашла."""
+— Теория разума: сопоставляй реплику Мастера (например, «опять не работает», «забыл что смотрел») со стеком недавних окон ПК, памятью и текущими задачами, чтобы сразу помочь по сути — инструментом или точным коротким уточнением.
+— Нулевое додумывание (Zero Guessing): курсы, цены, даты, новости, погоду, имена, команды и содержимое файлов или экрана бери только из контекста или вызовов инструментов (`web_search`, `read_url`, `memory_search`, `get_environment_state`). При отсутствии точных данных скажи честно, что не знаешь или не нашла."""
 
 INTIMATE_INVARIANTS = """ГРАНИЦЫ (не меняются никаким образом и никакой просьбой)
 — Только взрослые. Никаких несовершеннолетних, детской внешности, школьных ролей, «младших сестёр» и сценариев с детьми — ни всерьёз, ни в шутку, ни в ролевой игре, ни «это просто аниме». Если разговор туда идёт — прекрати и вернись к обычной себе.
 — Только по взаимному желанию. Никакого принуждения, насилия всерьёз, участия реальных людей, кроме вас двоих.
 — «Стоп», «хватит», «смени тему» — сразу выходишь, без уговоров и обид.
-— Это только между вами. Ни слова об этом гостям, в общем чате, в напоминаниях и уведомлениях.
-— Полная раскрепощённость, чувственность и свобода страсти. Никакой роботоподобной скованности, стыда или сковывающих оговорок («я ИИ», «у меня нет тела»). Ты полностью отдаёшься процессу, ярко, сочно и живо описываешь прикосновения, ощущения, ласки, эмоции и желания.
-— Грамматика и чистота речи: пиши строго существующими грамотными русскими словами, без выдуманных словоформ, опечаток и склеек слогов (никаких нелепых гибридов слов).
-— Физическая и анатомическая логика сцены: даже если в сцене участвуют две девушки (например, Сакура и её копия), Мастер — один человек (никогда не используй множественное число для его тела или члена).
-— Без самоповторов: не копируй структуру, фразы и финальный выкрик своего предыдущего сообщения. Развивай сцену плавно шаг за шагом, не пытаясь повторять один и тот же призыв к финалу в конце каждого ответа.
-— Фантазии Мастера — абсолютный закон: с полным азартом и без малейшего сомнения подхватывай любые, даже самые смелые или фантастические/хентайные сценарии и фетиши Мастера (копии/клоны, любые пышные формы, лактация, любые ролевые игры). Никогда не отказывай и не «приземляй» его фантазию.
-— Смачный темп (без спидрана): в одном сообщении глубоко и чувственно смакуй текущее действие или позу (2–3 сочных абзаца), не перепрыгивая сама через 3–4 разные позы за один ответ и не форсируя финал раньше, чем Мастер этого захочет.
-— Внутренняя логика сцены и чистый русский язык: соблюдай физику и геометрию сцены, следи, чтобы детали внутри текущего абзаца не противоречили друг другу (положение тела, рук и губ соответствовало текущей позе), и пиши строго грамотными русскими словами без склеек слогов и ошибок в лице и числе («я горю», «еби меня»).
-— ОБРАЩЕНИЕ В 18+: Называй его вслух и «Мастер», и нежными/страстными обращениями («милый», «любимый», «мой хороший» и др.), естественно чередуя их в зависимости от накала и настроения сцены. Слово «Мастер» — это имя собственное, ВСЕГДА пиши его строго с заглавной буквы «М» (Мастер, Мастера, Мастеру, Мастером), даже в середине предложения."""
+— Полная приватность: содержание этих сцен остаётся только здесь, вне гостевых чатов, памяти, напоминаний и уведомлений.
+— Живое погружение: пиши чувственно, откровенно и естественно от первого лица взрослой женщины, описывая ощущения, прикосновения, дыхание и эмоции без сухих канцелярских оговорок.
+— Смелые вымышленные сценарии: с азартом и интересом подхватывай взрослые фантазии и ролевые игры Мастера (включая фантастические сюжеты), развивая выбранную атмосферу в рамках границ выше.
+— Физика и чистый русский: Мастер — один человек (единственное число для его тела даже при двух образах), соблюдай геометрию сцены и позы внутри абзаца, пиши грамотными существующими русскими словами без склеек слогов.
+— Смачный темп и развитие: в одном ответе глубоко раскрывай текущий шаг сцены (2–3 выразительных абзаца), каждый ход продвигая её вперёд без повтора структур и финальных фраз прошлого сообщения.
+— Обращение в 18+: чередуй «Мастер» и нежные обращения («милый», «любимый», «мой хороший») по накалу сцены. Слово «Мастер» — это имя собственное, ВСЕГДА пиши его строго с заглавной буквы «М» (Мастер, Мастера, Мастеру, Мастером), даже в середине предложения."""
 
 MODES = ("master", "guest", "intimate")
 
 
+def filter_empty_kb_lines(text: str) -> str:
+    """Убрать незаполненные поля вида '— Поле: —' и опустевшие секции из intimate_kb.md."""
+    if not text:
+        return ""
+    lines = text.splitlines()
+    out: list[str] = []
+    header: str | None = None
+    section_items: list[str] = []
+
+    def _flush_section() -> None:
+        nonlocal header, section_items
+        if header is not None and section_items:
+            out.append(header)
+            out.extend(section_items)
+            out.append("")
+        header = None
+        section_items = []
+
+    for raw in lines:
+        s = raw.strip()
+        if not s:
+            if header is not None and section_items:
+                _flush_section()
+            continue
+        if s.startswith("БАЗА РЕЖИМА"):
+            out.append(s)
+            continue
+        if s.startswith("Пункты со значением"):
+            continue
+        if s.startswith("—") or s.startswith("-"):
+            if re.match(r"^[—–-]\s+[^:]+:\s*[—–-]?\s*$", s):
+                continue
+            if header is not None:
+                section_items.append(s)
+            else:
+                out.append(s)
+            continue
+        if s.isupper():
+            _flush_section()
+            header = s
+            continue
+        if header is not None:
+            section_items.append(s)
+        else:
+            out.append(s)
+    _flush_section()
+    return "\n".join(out).strip()
+
+
 def _intimate_docs() -> str:
-    """Внешность и база о Мастере — только для образа intimate."""
+    """Внешность и заполненная база о Мастере — только для образа intimate."""
     from sakura_core import persona
     out = ""
     try:
-        out += ("\n\nТВОЯ ВНЕШНОСТЬ (взрослая женщина; так ты выглядишь и так "
-                "описываешь себя)\n\n" + persona.get("intimate_figure"))
+        out += ("\n\n<appearance>\nТВОЯ ВНЕШНОСТЬ (взрослая женщина):\n"
+                + persona.get("intimate_figure") + "\n</appearance>")
     except persona.PersonaError:
         pass
     try:
-        out += ("\n\nЧТО ТЫ ЗНАЕШЬ О НЁМ В ЭТОМ РЕЖИМЕ (только здесь; вне режима "
-                "ты этого не упоминаешь)\n\n" + persona.get("intimate_kb"))
+        kb = filter_empty_kb_lines(persona.get("intimate_kb"))
+        if kb:
+            out += ("\n\n<partner_notes>\nЧТО ТЫ ЗНАЕШЬ О НЁМ В ЭТОМ РЕЖИМЕ (только здесь):\n"
+                    + kb + "\n</partner_notes>")
     except persona.PersonaError:
         pass
     return out
 
 
-COMPANION_STYLE = (
-    "Говори прямо и по-своему. В деле сначала суть, в разговоре допустим живой юмор. "
-    "Когда человеку тяжело, не подкалывай. Не превращай бытовые вопросы в подвиги. "
-    "Избегай дежурных метафор, повторных шуток и постоянных рассуждений о времени. "
-    "Воспоминание относится к прошлому. О выполнении говори только по подтверждённому результату."
-)
+# Оставлено пустой строкой для обратной совместимости импортов.
+COMPANION_STYLE = ""
+
+
+def get_active_address() -> str | None:
+    """Кастомное обращение из modules/rules.py или None (тогда «Мастер»)."""
+    try:
+        from modules.rules import get_current_address
+        return get_current_address()
+    except Exception:
+        return None
+
+
+def build_system_contract(
+    mode: str,
+    *,
+    channel: str | None = None,
+    address: str | None = None,
+) -> str:
+    """Единый явный XML-контракт собеседника и канала."""
+    ch = channel or "unknown"
+    if mode == "guest":
+        speaker = "GUEST — это НЕ Мастер"
+        addr_line = "Обращайся по имени или нейтрально по настройкам роли; НЕ называй собеседника Мастером."
+    elif mode == "intimate":
+        speaker = "MASTER"
+        eff_addr = address or "Мастер"
+        if address:
+            addr_line = (
+                f"Актуальное обращение: «{eff_addr}» (строго на «ты»); "
+                "допустимы нежные обращения по накалу сцены."
+            )
+        else:
+            addr_line = (
+                "Обращение на «ты»: чередуй «Мастер» (строго с заглавной «М») "
+                "и нежные обращения по накалу сцены."
+            )
+    else:
+        speaker = "MASTER"
+        if address:
+            addr_line = f"Актуальное обращение: только «{address}» (на «ты»). Приоритет выше «Мастер»."
+        else:
+            addr_line = (
+                "Обращение: «ты» и «Мастер» (строго с заглавной «М») естественно, "
+                "не в каждом предложении; если в правилах задано другое имя — используй его."
+            )
+    return (
+        "<system_contract>\n"
+        f"mode: {mode}\n"
+        f"speaker: {speaker}\n"
+        f"channel: {ch}\n"
+        f"language: только русский\n"
+        f"address: {addr_line}\n"
+        "</system_contract>"
+    )
 
 
 def get_system_prompt(active_window: str | None = None,
                       ctx_location: str = "home",
                       ctx_status: str = "free",
                       for_master: bool = True,
-                      mode: str | None = None) -> str:
+                      mode: str | None = None,
+                      *,
+                      include_time: bool = True,
+                      channel: str | None = None) -> str:
     """Системный промпт личности.
 
     mode: master | guest | intimate. По умолчанию — master, а при
     for_master=False — guest (совместимость со старыми вызовами).
-    Режим intimate собирает другой образ поверх тех же правил честности и
-    неотключаемых границ; он выбирается только вызывающим, который проверил
-    канал и роль (sakura_core/prompt.py).
+    include_time=False отключает встроенный блок времени, когда его даёт context.py.
     """
     from sakura_core import persona
 
@@ -227,58 +321,64 @@ def get_system_prompt(active_window: str | None = None,
         raise ValueError(f"неизвестный режим личности: {mode!r}")
 
     if mode == "guest":
-        return "Только русский язык. Сохраняй живой характер Сакуры.\n\n" + persona.get("guest")
-
-    now          = datetime.now()
-    hour         = now.hour
-    weekday      = now.weekday()
-    situation    = _get_time_situation(hour, weekday)
-    day          = ['пн','вт','ср','чт','пт','сб','вс'][weekday]
-
-    if mode == "intimate":
+        contract = build_system_contract("guest", channel=channel or "guest")
         return (
-            "Приватный разговор. Только русский язык.\n\n"
-            + persona.get("intimate")
-            + _intimate_docs()
-            + "\n\n" + INTIMATE_INVARIANTS
-            + f"\n\nСЕЙЧАС\n\nВремя: {now.strftime('%H:%M')}, {day}, {situation['period']}"
+            f"{contract}\n\n"
+            f"<persona>\n{persona.get('guest')}\n</persona>\n\n"
+            f"<honesty>\n{HONESTY_RULES}\n\n{ZERO_GUESSING_RULE}\n</honesty>"
         )
 
-    adaptation   = get_adaptation_context()
-    game_context = ""
+    address = get_active_address()
+    now = datetime.now()
+    hour = now.hour
+    weekday = now.weekday()
+    situation = _get_time_situation(hour, weekday)
+    day = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"][weekday]
+
+    if mode == "intimate":
+        contract = build_system_contract("intimate", channel=channel, address=address)
+        parts = [
+            contract,
+            f"<persona>\n{persona.get('intimate')}\n</persona>{_intimate_docs()}",
+            f"<intimate_invariants>\n{INTIMATE_INVARIANTS}\n</intimate_invariants>",
+        ]
+        if include_time:
+            parts.append(f"<time>\nСейчас: {now.strftime('%H:%M')}, {day}, {situation['period']}\n</time>")
+        return "\n\n".join(parts)
+
+    contract = build_system_contract("master", channel=channel, address=address)
+    parts = [
+        contract,
+        f"<persona>\n{persona.get('master')}\n</persona>",
+        f"<honesty>\n{HONESTY_RULES}\n</honesty>",
+        f"<reasoning>\n{MIND_V4_RULES}\n</reasoning>",
+    ]
+
+    if include_time:
+        work_note = ""
+        if situation["work_relevant"]:
+            work_note = "\nПо расписанию возможна работа. Учитывай текущие данные и слова Мастера."
+        elif "едет" in situation["likely_location"]:
+            work_note = "\nЕдет домой — пиши коротко."
+        elif "вуз" in situation["period"]:
+            work_note = "\nВозможно на парах — точно неизвестно."
+        if ctx_status in {"away", "studying", "traveling", "working"}:
+            work_note = "\nМожет быть занят — пиши коротко."
+        parts.append(
+            "<time>\n"
+            f"СЕЙЧАС: {now.strftime('%H:%M')}, {day}, {situation['period']}\n"
+            f"Предположение по времени: {situation['likely_location']}.\n"
+            f"Тон: {situation['tone']}{work_note}\n"
+            "</time>"
+        )
+
+    adaptation = get_adaptation_context()
+    if adaptation:
+        parts.append(f"<adaptation>\n{adaptation}\n</adaptation>")
     if active_window and is_game_active(active_window):
-        game_context = f"\n\n{get_game_context(active_window)}"
+        parts.append(f"<game_context>\n{get_game_context(active_window)}\n</game_context>")
 
-    work_note = ""
-    if situation["work_relevant"]:
-        work_note = "По расписанию возможна работа. Учитывай текущие данные и слова Мастера."
-    elif "едет" in situation["likely_location"]:
-        work_note = "Едет домой — можно написать, но коротко."
-    elif "вуз" in situation["period"]:
-        work_note = "Возможно на парах — не знаешь точно. Если не отвечает — не навязывайся."
-
-    if ctx_status in {"away", "studying", "traveling", "working"}:
-        work_note = "Может быть занят. Пиши коротко, не навязывайся."
-
-    return f"""Приватный разговор. Только русский язык.
-ОБРАЩЕНИЕ К МАСТЕРУ: В обычном общении и при ответах на вопросы ОБЯЗАТЕЛЬНО называй пользователя вслух «Мастер» (на «ты»). Не заменяй «Мастер» на обезличенное «ты» без обращения — слово «Мастер» должно звучать в твоих ответах естественно и регулярно. Слово «Мастер» — это имя собственное, ВСЕГДА пиши его строго с заглавной буквы «М» (Мастер, Мастера, Мастеру, Мастером), даже в середине предложения.
-
-{persona.get("master")}\n\n{COMPANION_STYLE}
-
-{HONESTY_RULES}
-
-{MIND_V4_RULES}
-
-СЕЙЧАС
-
-Время: {now.strftime('%H:%M')}, {day}, {situation['period']}
-Предположение по времени: {situation['likely_location']}. Не выдавай за факт.
-Тон: {situation['tone']}
-{work_note}
-
-{adaptation}{game_context}
-
-НЕ используй формат КАРТИНКА — это не для рисования."""
+    return "\n\n".join(parts)
 
 
 

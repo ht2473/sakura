@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 
 import config
 from sakura_core.schedule import query
-from sakura_core.schedule.diff import Change, room_suffix, short_subject
+from sakura_core.schedule.diff import Change, end_dot, lesson_tail, short_subject
 from sakura_core.schedule.store import ScheduleStore, get_store
 
 log = logging.getLogger("sakura.schedule")
@@ -24,7 +24,7 @@ log = logging.getLogger("sakura.schedule")
 URGENT_WINDOW = timedelta(hours=48)
 NIGHT_START, NIGHT_END = 23, 7
 STALE_NAG_HOUR = 10
-URGENT_KINDS = ("removed", "moved", "room_changed", "time_changed", "added")
+URGENT_KINDS = ("removed", "moved", "room_changed", "time_changed", "teacher_changed", "kind_changed", "added")
 
 
 def _default_quiet() -> bool:
@@ -132,8 +132,8 @@ class Notifier:
             return None
         more = len(lessons) - 1
         tail = f" Всего сегодня пар: {len(lessons)}." if more else ""
-        text = (f"В {first.start:%H:%M} {short_subject(first.subject)}"
-                f"{room_suffix(first.room)}.{tail}")
+        text = end_dot(f"В {first.start:%H:%M} {short_subject(first.subject)}"
+                       f"{lesson_tail(first)}") + tail
         return text, lambda: self.store.set_meta("reminded", today)
 
     def _stale(self, now: datetime):

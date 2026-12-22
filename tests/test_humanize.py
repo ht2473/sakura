@@ -51,7 +51,7 @@ def test_humanize_command_reply_success():
     assert "В Москве сейчас +5 градусов" in call_args[0]
     assert call_kwargs["system"] == HUMANIZE_SYSTEM_PROMPT
     assert "спутниц" in call_kwargs["system"]
-    assert "на «вы»" in call_kwargs["system"]
+    assert "на «ты»" in call_kwargs["system"]
     assert "J.A.R.V.I.S." not in call_kwargs["system"]
 
 

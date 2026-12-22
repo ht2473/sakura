@@ -55,16 +55,28 @@ def _ensure_tables():
 
 # ── №7: Эмоциональные триггеры ───────────────────────────────────────
 
+_TECH_AND_CMD_STOP = frozenset({
+    "это", "что", "как", "тебя", "меня", "нужно", "можно", "очень",
+    "хочу", "буду", "будет", "когда", "потому", "просто", "вообще",
+    "сделай", "включи", "выключи", "поставь", "открой", "закрой",
+    "покажи", "найди", "создай", "запусти", "привет", "спасибо",
+    "почему", "хорошо", "мастер", "сакура", "ошибка", "ошибку",
+    "ошибки", "файл", "файлы", "файла", "скрипт", "скрипта", "python",
+    "питон", "json", "yaml", "html", "docker", "linux", "server",
+    "сервер", "логи", "логов", "трейсбек", "traceback", "тест", "тесты",
+    "баги", "запрос", "метод", "класс", "функци", "функция", "модуль",
+    "дебаг", "билд", "коммит", "релиз", "ветка", "git", "http", "error",
+})
+
+
 def track_topic_reaction(text: str):
     """Обновляет счётчики тем из сообщения Мастера."""
     _ensure_tables()
     from memory.db import _conn
 
-    # Ищем ключевые существительные (темы)
+    # Ищем ключевые существительные (темы), исключая командные и рабочие термины
     words = re.findall(r'[а-яёА-ЯЁa-zA-Z]{4,}', text.lower())
-    stop = {"это", "что", "как", "тебя", "меня", "нужно", "можно", "очень",
-            "хочу", "буду", "будет", "когда", "потому", "просто", "вообще"}
-    topics = [w for w in words if w not in stop][:5]
+    topics = [w for w in words if w not in _TECH_AND_CMD_STOP][:5]
 
     conn = _conn()
     for topic in topics:
@@ -102,7 +114,10 @@ def get_trigger_hint(text: str) -> str:
     _ensure_tables()
     from memory.db import _conn
 
-    words = set(re.findall(r'[а-яёА-ЯЁa-zA-Z]{4,}', text.lower()))
+    words = {
+        w for w in re.findall(r'[а-яёА-ЯЁa-zA-Z]{4,}', text.lower())
+        if w not in _TECH_AND_CMD_STOP
+    }
     if not words:
         return ""
 
@@ -116,11 +131,11 @@ def get_trigger_hint(text: str) -> str:
 
     hints = []
     for row in rows:
-        # №8: Усталость от темы
+        # №8: Усталость от темы (только не-рабочие темы)
         if row["fatigue"] > 0.6:
             hints.append(
                 f"ТЕМА «{row['topic']}» поднимается очень часто — "
-                "можешь слегка зевнуть или предложить другой угол."
+                "можешь мягко сменить угол разговора."
             )
         # №7: Любимая тема (много упоминаний, нет усталости)
         elif row["count"] >= 5 and row["fatigue"] < 0.3:
@@ -133,13 +148,21 @@ def get_trigger_hint(text: str) -> str:
 
 # ── №26: Двухсторонние подколы ────────────────────────────────────────
 
+_ADDRESSED_TO_SAKURA_RE = re.compile(
+    r"(?<!\w)(?:ты|сакура|сакуру|тебе|тобой)(?!\w)", re.IGNORECASE
+)
+_SAKURA_JOKE_TRIGGERS = (
+    "тупая", "глупая", "бесполезн", "просто бот", "просто скрипт",
+    "просто робот", "не понимаешь", "глупый бот", "жестянка", "железка",
+)
+
+
 def detect_joke_about_sakura(text: str) -> bool:
-    """Определяет является ли сообщение подколом в адрес Сакуры."""
-    tl = text.lower()
-    triggers = ("тупая", "глупая", "сломалась", "баг", "глючит",
-                "зависла", "не понимаешь", "бесполезн", "робот",
-                "просто бот", "программа", "машина")
-    return any(t in tl for t in triggers)
+    """Определяет подкол в адрес Сакуры (требует явной адресации, не ловит баг-репорты)."""
+    tl = (text or "").lower()
+    if not _ADDRESSED_TO_SAKURA_RE.search(tl):
+        return False
+    return any(t in tl for t in _SAKURA_JOKE_TRIGGERS)
 
 
 def save_joke(joke_text: str):
