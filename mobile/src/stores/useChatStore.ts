@@ -395,7 +395,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ isSending: true, sakuraState: 'thinking' });
     try {
       const env = await buildPhoneContextEnvelope({
-        textOrAudio: base64,
+        textOrAudio: '',
         isAudio: true,
         audioMime: mimeType,
         originDevice: 'phone',

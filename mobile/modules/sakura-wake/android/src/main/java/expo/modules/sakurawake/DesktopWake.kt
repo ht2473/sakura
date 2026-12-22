@@ -22,22 +22,25 @@ internal class DesktopWake {
   fun reset(): Request? = pending.also { pending = null }
 
   companion object {
+    internal fun JSONObject.optNonNullString(key: String, fallback: String = ""): String =
+      if (isNull(key)) fallback else optString(key, fallback)
+
     fun target(request: JSONObject, mode: String, devices: Map<String, JSONObject>): String? {
-      val target = request.optString("targetMic", if (mode == "auto") "pc" else mode)
-      val explicit = request.optString("routeMode", "auto") == target
+      val target = request.optNonNullString("targetMic", if (mode == "auto") "pc" else mode)
+      val explicit = request.optNonNullString("routeMode", "auto") == target
       if (!explicit && mode != "auto" && mode != target) return null
       if (target !in listOf("pc", "mostech")) return null
       val device = devices[target] ?: return null
       if (!device.optBoolean("online")) return null
       if (!explicit && mode == "auto" &&
-        (target != "pc" || device.optJSONObject("stats")?.optString("presence")?.uppercase() != "AT_DESK")
+        (target != "pc" || device.optJSONObject("stats")?.optNonNullString("presence")?.uppercase() != "AT_DESK")
       ) return null
       return target
     }
 
     fun confirmed(msg: JSONObject, target: String): Boolean =
-      msg.optString("type") == "remote_command_ok" && msg.optString("target") == target &&
-        msg.optString("status") == "done" && msg.optBoolean("ok")
+      msg.optNonNullString("type") == "remote_command_ok" && msg.optNonNullString("target") == target &&
+        msg.optNonNullString("status") == "done" && msg.optBoolean("ok")
   }
 }
 

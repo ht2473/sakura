@@ -69,6 +69,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   private var lastPinchAtMs = 0L
   private var lastBackDownMs = 0L
+  private var lastBackEventMs = 0L
   private var stepsDayBaseline = -1
   private var stepsDayKey = ""
 
@@ -94,7 +95,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
   private val pinchReceiver = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      if (isForegroundActive && intent.action == SakuraLinkClient.ACTION_DOUBLE_PINCH) {
+      if (intent.action == SakuraLinkClient.ACTION_DOUBLE_PINCH) {
         handlePinchOrTap("imu_pinch")
       }
     }
@@ -105,6 +106,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       Log.i(TAG, "AmbientLifecycle: onEnterAmbient")
       isSystemAmbient = true
       inactivityJob?.cancel()
+      unregisterHeartRateSensor()
       glView.setActiveRenderMode(false)
       renderState()
     }
@@ -118,6 +120,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       Log.i(TAG, "AmbientLifecycle: onExitAmbient")
       isSystemAmbient = false
       isSoftAod = false
+      if (isForegroundActive) registerHeartRateSensor()
       glView.setActiveRenderMode(true)
       ensureOrbFocus("exit_ambient")
       resetInactivityTimer()
@@ -157,22 +160,18 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
 
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
-        if (coreState == CoreState.IDLE && replyText.isBlank()) {
-          moveTaskToBack(true)
-        } else {
-          handleBottomButtonPress()
-        }
+        handleBottomButtonPress()
       }
     })
 
     registerReceiversAndSensors()
     requestMissingPermissions()
 
-    SakuraLinkService.start(applicationContext)
+    startLinkServiceIfPermitted()
 
     lifecycleScope.launch {
       while (isActive) {
-        if (!isSystemAmbient && !isSoftAod) {
+        if (isForegroundActive && !isSystemAmbient && !isSoftAod) {
           hudOverlay.updateClock()
         }
         delay(1_000L)
@@ -182,6 +181,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     ensureOrbFocus("onCreate")
     resetInactivityTimer()
     renderState()
+    maybeStartLocalMicFromIntent(intent)
 
   }
 
@@ -203,12 +203,11 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       isFocusable = true
       isFocusableInTouchMode = true
       isClickable = true
+      isLongClickable = true
       defaultFocusHighlightEnabled = false
       contentDescription = "Сакура. Удерживайте для жестов, телефона и приложений"
       setOnLongClickListener {
-        if (coreState == CoreState.IDLE || coreState == CoreState.WAITING) {
-          startActivity(Intent(this@SakuraHomeActivity, PinchSettingsActivity::class.java))
-        }
+        openSettingsMenu()
         true
       }
       setOnClickListener {
@@ -258,6 +257,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     setIntent(intent)
     wakeFromSoftAod()
     ensureOrbFocus("onNewIntent")
+    maybeStartLocalMicFromIntent(intent)
   }
 
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -307,21 +307,19 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       return
     }
 
-    // 3. Second pinch during speaking / reply card -> barge-in (stop TTS on phone) & return to IDLE
+    // 3. Pinch during speaking / reply card -> immediate barge-in: stop TTS and start mic right away
     if (coreState == CoreState.SPEAKING || replyText.isNotBlank()) {
-      SakuraGestureDispatcher.vibrateShort(this, 25L)
       val wasSpeaking = coreState == CoreState.SPEAKING
       turnSeq++
       listeningTimeoutJob?.cancel()
       replyDismissJob?.cancel()
       replyText = ""
-      setCoreState(CoreState.IDLE)
       if (wasSpeaking) {
         lifecycleScope.launch(Dispatchers.IO) {
           SakuraLinkClient.sendTtsStop()
         }
       }
-      return
+      // Fall through to immediately start the active microphone
     }
 
     // Remote capture has two phases: the phone receives the request, then the selected device confirms.
@@ -421,7 +419,27 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     }
   }
 
+  private fun openSettingsMenu() {
+    wakeFromSoftAod()
+    SakuraGestureDispatcher.vibrateShort(this, 35L)
+    if (coreState == CoreState.LISTENING || coreState == CoreState.THINKING || coreState == CoreState.SPEAKING) {
+      turnSeq++
+      audioRecorder.cancel()
+      listeningTimeoutJob?.cancel()
+      replyDismissJob?.cancel()
+      glView.renderer.setAudioLevel(null)
+      replyText = ""
+      setCoreState(CoreState.IDLE)
+    }
+    Log.i(TAG, "Opening PinchSettingsActivity")
+    startActivity(Intent(this@SakuraHomeActivity, PinchSettingsActivity::class.java))
+  }
+
   private fun handleBottomButtonPress() {
+    val eventNow = SystemClock.elapsedRealtime()
+    if (eventNow - lastBackEventMs < 60L) return
+    lastBackEventMs = eventNow
+
     wakeFromSoftAod()
     ensureOrbFocus("back_button")
 
@@ -466,7 +484,13 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
       .edit()
       .putString(SakuraLinkClient.KEY_MIC_ROUTE, micRouteMode.prefValue)
       .apply()
-    SakuraGestureDispatcher.vibrateShort(this, 25L)
+    val pattern = when (micRouteMode) {
+      MicRouteMode.AUTO -> longArrayOf(0L, 25L, 45L, 25L)
+      MicRouteMode.WATCH -> longArrayOf(0L, 40L)
+      MicRouteMode.PC -> longArrayOf(0L, 55L, 55L, 55L)
+      MicRouteMode.PHONE -> longArrayOf(0L, 25L, 40L, 25L, 40L, 25L)
+    }
+    SakuraGestureDispatcher.vibratePattern(this, pattern)
     Log.i(TAG, "Mic route mode cycled -> ${micRouteMode.prefValue}")
     renderState()
   }
@@ -667,24 +691,59 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     )
     timeTickRegistered = true
 
-    ContextCompat.registerReceiver(
-      this,
-      pinchReceiver,
-      IntentFilter(SakuraLinkClient.ACTION_DOUBLE_PINCH),
-      ContextCompat.RECEIVER_NOT_EXPORTED
-    )
-    pinchReceiverRegistered = true
-
     sensorManager = getSystemService(SensorManager::class.java)
     registerHealthSensors()
   }
 
+  private var heartRateRegistered = false
+
+  private fun hasBluetoothConnectPermission(): Boolean {
+    return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+      ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    } else {
+      true
+    }
+  }
+
+  private fun startLinkServiceIfPermitted() {
+    if (hasBluetoothConnectPermission()) {
+      SakuraLinkService.start(applicationContext)
+    }
+  }
+
+  private fun hasHeartRatePermission(): Boolean {
+    return if (android.os.Build.VERSION.SDK_INT >= 36) {
+      ContextCompat.checkSelfPermission(this, "android.permission.health.READ_HEART_RATE") == PackageManager.PERMISSION_GRANTED
+    } else {
+      ContextCompat.checkSelfPermission(this, Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED
+    }
+  }
+
+  private fun registerHeartRateSensor() {
+    if (heartRateRegistered) return
+    val mgr = sensorManager ?: return
+    if (hasHeartRatePermission()) {
+      mgr.getDefaultSensor(Sensor.TYPE_HEART_RATE)?.let {
+        if (mgr.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)) {
+          heartRateRegistered = true
+        }
+      }
+    }
+  }
+
+  private fun unregisterHeartRateSensor() {
+    if (!heartRateRegistered) return
+    val mgr = sensorManager ?: return
+    mgr.getDefaultSensor(Sensor.TYPE_HEART_RATE)?.let {
+      mgr.unregisterListener(this, it)
+    }
+    heartRateRegistered = false
+  }
+
   private fun registerHealthSensors() {
     val mgr = sensorManager ?: return
-    if (ContextCompat.checkSelfPermission(this, Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED) {
-      mgr.getDefaultSensor(Sensor.TYPE_HEART_RATE)?.let {
-        mgr.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
-      }
+    if (isForegroundActive && !isSystemAmbient) {
+      registerHeartRateSensor()
     }
     if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED) {
       mgr.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let {
@@ -718,10 +777,8 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
             .apply()
         }
         val stepsToday = (rawSteps - stepsDayBaseline).coerceAtLeast(0)
-        // If baseline was just set mid-day, fall back to rawSteps if stepsToday == 0 and rawSteps > 0
-        val displaySteps = if (stepsToday == 0 && rawSteps > 0) rawSteps else stepsToday
-        if (displaySteps != SakuraLinkClient.latestTelemetry.stepsToday) {
-          SakuraLinkClient.updateLocalSensors(stepsToday = displaySteps)
+        if (stepsToday != SakuraLinkClient.latestTelemetry.stepsToday) {
+          SakuraLinkClient.updateLocalSensors(stepsToday = stepsToday)
           renderState()
         }
       }
@@ -750,9 +807,13 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
   private fun requestMissingPermissions() {
     val needed = mutableListOf(
       Manifest.permission.RECORD_AUDIO,
-      Manifest.permission.BODY_SENSORS,
       Manifest.permission.ACTIVITY_RECOGNITION
     )
+    if (android.os.Build.VERSION.SDK_INT >= 36) {
+      needed.add("android.permission.health.READ_HEART_RATE")
+    } else {
+      needed.add(Manifest.permission.BODY_SENSORS)
+    }
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
       needed.add(Manifest.permission.BLUETOOTH_CONNECT)
       needed.add(Manifest.permission.BLUETOOTH_SCAN)
@@ -774,6 +835,7 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     if (requestCode == REQ_PERMS) {
       registerHealthSensors()
+      startLinkServiceIfPermitted()
       SakuraLinkClient.triggerReconnect()
     }
   }
@@ -781,7 +843,21 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
   override fun onResume() {
     super.onResume()
     isForegroundActive = true
+    micRouteMode = MicRouteMode.fromPref(
+      getSharedPreferences(SakuraLinkClient.PREFS_NAME, MODE_PRIVATE)
+        .getString(SakuraLinkClient.KEY_MIC_ROUTE, MicRouteMode.AUTO.prefValue)
+    )
+    if (!pinchReceiverRegistered) {
+      ContextCompat.registerReceiver(
+        this,
+        pinchReceiver,
+        IntentFilter(SakuraLinkClient.ACTION_DOUBLE_PINCH),
+        ContextCompat.RECEIVER_NOT_EXPORTED
+      )
+      pinchReceiverRegistered = true
+    }
     if (!SakuraPinchSensorService.configuring) SakuraPinchSensorService.sync(applicationContext)
+    if (!isSystemAmbient) registerHeartRateSensor()
     glView.onResume()
     glView.renderer.resetFrameClock()
     if (!isSystemAmbient) {
@@ -793,15 +869,24 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     }
     updateWatchBattery()
     SakuraLinkClient.triggerReconnect()
-    SakuraLinkClient.sendSyncRequest()
-    SakuraLinkClient.sendHealthPing()
+    lifecycleScope.launch(Dispatchers.IO) {
+      SakuraLinkClient.sendSyncRequest()
+      SakuraLinkClient.sendHealthPing()
+    }
     ensureOrbFocus("onResume")
     renderState()
   }
 
   override fun onPause() {
     isForegroundActive = false
+    if (pinchReceiverRegistered) {
+      try {
+        unregisterReceiver(pinchReceiver)
+      } catch (_: IllegalArgumentException) {}
+      pinchReceiverRegistered = false
+    }
     inactivityJob?.cancel()
+    unregisterHeartRateSensor()
     if (!isSystemAmbient) {
       glView.onPause()
     }
@@ -823,10 +908,25 @@ class SakuraHomeActivity : ComponentActivity(), SensorEventListener, SakuraLinkC
     super.onDestroy()
   }
 
+  private fun maybeStartLocalMicFromIntent(src: Intent?) {
+    if (src?.getBooleanExtra(EXTRA_START_LOCAL_MIC, false) != true) return
+    src.removeExtra(EXTRA_START_LOCAL_MIC)
+    if (coreState == CoreState.LISTENING || coreState == CoreState.THINKING) return
+    wakeFromSoftAod()
+    activeMicTarget = "watch"
+    replyText = ""
+    listeningTimeoutJob?.cancel()
+    replyDismissJob?.cancel()
+    SakuraGestureDispatcher.vibrateShort(this, 35L)
+    setCoreState(CoreState.LISTENING)
+    startLocalWatchMic()
+  }
+
   companion object {
     private const val TAG = "SakuraOS"
     private const val REQ_PERMS = 2001
     private const val INACTIVITY_AOD_MS = 12_000L
+    const val EXTRA_START_LOCAL_MIC = "ru.sakura.mobile.wear.START_LOCAL_MIC"
 
     @Volatile
     var isForegroundActive: Boolean = false

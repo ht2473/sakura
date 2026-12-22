@@ -8,22 +8,19 @@ from PIL import Image, ImageDraw, ImageFont
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRAMES_DIR = Path(__file__).resolve().parent / "frames"
 WATCHFACE_RES = REPO_ROOT / "mobile" / "android" / "watchface" / "src" / "main" / "res"
-WEAR_RES = REPO_ROOT / "mobile" / "android" / "wear" / "src" / "main" / "res"
 FONT_DIR = REPO_ROOT / "mobile" / "node_modules" / "@expo-google-fonts" / "orbitron"
 
 
 def ensure_dirs() -> None:
-    for base in (WATCHFACE_RES, WEAR_RES):
-        for sub in ("drawable", "drawable-nodpi", "font", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi"):
-            (base / sub).mkdir(parents=True, exist_ok=True)
+    for sub in ("drawable", "drawable-nodpi", "font", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi"):
+        (WATCHFACE_RES / sub).mkdir(parents=True, exist_ok=True)
 
 
 def copy_fonts() -> None:
     reg = FONT_DIR / "400Regular" / "Orbitron_400Regular.ttf"
     med = FONT_DIR / "500Medium" / "Orbitron_500Medium.ttf"
-    for base in (WATCHFACE_RES, WEAR_RES):
-        (base / "font" / "orbitron_regular.ttf").write_bytes(reg.read_bytes())
-        (base / "font" / "orbitron_medium.ttf").write_bytes(med.read_bytes())
+    (WATCHFACE_RES / "font" / "orbitron_regular.ttf").write_bytes(reg.read_bytes())
+    (WATCHFACE_RES / "font" / "orbitron_medium.ttf").write_bytes(med.read_bytes())
 
 
 def build_animated_webp() -> None:
@@ -116,14 +113,13 @@ def draw_sakura_icon(size: int, round_mask: bool = False) -> Image.Image:
 
 def generate_icons() -> None:
     sizes = {"mipmap-hdpi": 72, "mipmap-xhdpi": 96, "mipmap-xxhdpi": 144}
-    for base in (WATCHFACE_RES, WEAR_RES):
-        for folder, px in sizes.items():
-            draw_sakura_icon(px, round_mask=False).save(base / folder / "ic_launcher.png")
-            draw_sakura_icon(px, round_mask=True).save(base / folder / "ic_launcher_round.png")
+    for folder, px in sizes.items():
+        draw_sakura_icon(px, round_mask=False).save(WATCHFACE_RES / folder / "ic_launcher.png")
+        draw_sakura_icon(px, round_mask=True).save(WATCHFACE_RES / folder / "ic_launcher_round.png")
 
 
 def generate_mini_icons() -> None:
-    """Create crisp 24x24 mini-icons for watchface & wear stats."""
+    """Create crisp 24x24 mini-icons for watchface stats."""
     s = 24
     pink = (255, 152, 206, 255)
     cyan = (122, 240, 255, 255)
@@ -134,7 +130,6 @@ def generate_mini_icons() -> None:
         d = ImageDraw.Draw(im)
         fn(d)
         im.save(WATCHFACE_RES / "drawable-nodpi" / f"{name}.png")
-        im.save(WEAR_RES / "drawable-nodpi" / f"{name}.png")
 
     # Battery
     def draw_bat(d: ImageDraw.ImageDraw) -> None:
@@ -185,7 +180,7 @@ def main() -> None:
     build_animated_webp()
     generate_icons()
     generate_mini_icons()
-    print("All watchface & wear assets generated successfully.")
+    print("All watchface assets generated successfully.")
 
 
 if __name__ == "__main__":

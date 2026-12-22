@@ -88,6 +88,12 @@ object SakuraLinkClient {
     private set
 
   @Volatile
+  private var lastTelemetryPrefsWriteMs: Long = 0L
+
+  @Volatile
+  private var lastTelemetrySig: String = ""
+
+  @Volatile
   var lastRemoteState: String? = null
     private set
 
@@ -301,12 +307,14 @@ object SakuraLinkClient {
         "ack" -> {
           val reqId = obj.optString("req_id", "").ifBlank { null }
           val status = obj.optString("status", "accepted")
+          if (status != "accepted") Log.i(TAG, "Watch Ack [$reqId]: $status")
           if (reqId != null) pending[reqId]?.complete(status)
           listeners.forEach { it.onAckReceived(reqId, status) }
         }
         "error" -> {
           val reqId = obj.optString("req_id", "").ifBlank { null }
           val msg = obj.optString("message", "Ошибка связи").ifBlank { "Ошибка связи" }
+          Log.w(TAG, "Watch Error [$reqId]: $msg")
           if (reqId != null) pending[reqId]?.complete("rejected")
           listeners.forEach { it.onErrorReceived(reqId, msg) }
         }
@@ -420,16 +428,28 @@ object SakuraLinkClient {
       lastRemoteState = remoteState
 
       if (broadcast) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-          .edit()
-          .putString(KEY_LAST_TELEMETRY, json)
-          .apply()
+        val nowMs = SystemClock.elapsedRealtime()
+        val sig = "${next.vpsOnline}|${next.pcOnline}|${next.mostechOnline}|${next.pcPresence}|${next.watchGestureEnabled}|${next.phoneRoute.prefValue}|${next.phoneMicReady}|${remoteState.orEmpty()}|${next.pcCpu}|${next.phoneBattery}|${next.ping}"
+        val changed = sig != lastTelemetrySig
+        lastTelemetrySig = sig
+        if (changed || nowMs - lastTelemetryPrefsWriteMs >= 15_000L) {
+          lastTelemetryPrefsWriteMs = nowMs
+          context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_TELEMETRY, json)
+            .apply()
+        }
 
-        if (next.watchGestureEnabled != gestureWasEnabled) SakuraPinchSensorService.sync(context)
-        listeners.forEach { it.onTelemetryUpdated(next, remoteState) }
-        context.sendBroadcast(
-          Intent(ACTION_TELEMETRY).setPackage(context.packageName).putExtra("telemetry", json)
-        )
+        if (next.watchGestureEnabled != gestureWasEnabled) {
+          Log.i(TAG, "watchGestureEnabled changed -> ${next.watchGestureEnabled}")
+          SakuraPinchSensorService.sync(context)
+        }
+        if (changed) {
+          listeners.forEach { it.onTelemetryUpdated(next, remoteState) }
+          context.sendBroadcast(
+            Intent(ACTION_TELEMETRY).setPackage(context.packageName).putExtra("telemetry", json)
+          )
+        }
       }
     } catch (e: Exception) {
       Log.e(TAG, "Failed to parse telemetry JSON", e)

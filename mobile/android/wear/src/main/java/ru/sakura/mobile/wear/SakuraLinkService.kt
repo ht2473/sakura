@@ -51,17 +51,22 @@ class SakuraLinkService : Service() {
     }
   }
 
+  @Volatile private var wakeupPending = false
+
   override fun onCreate() {
     super.onCreate()
     SakuraLinkClient.hydrateFromPrefs(applicationContext)
     ensureChannel()
-    startForegroundCompat()
+    if (!startForegroundCompat()) {
+      stopSelf()
+      return
+    }
 
     val filter = IntentFilter().apply {
       addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
       addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
     }
-    ContextCompat.registerReceiver(this, btReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+    ContextCompat.registerReceiver(this, btReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     receiverRegistered = true
 
     SakuraLinkClient.setReconnectWakeup { wakeWorker() }
@@ -69,7 +74,10 @@ class SakuraLinkService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    startForegroundCompat()
+    if (!startForegroundCompat()) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
     if (intent?.action == ACTION_RECONNECT) {
       wakeWorker()
     }
@@ -99,6 +107,7 @@ class SakuraLinkService : Service() {
 
   private fun wakeWorker() {
     synchronized(sleepLock) {
+      wakeupPending = true
       sleepLock.notifyAll()
     }
   }
@@ -132,9 +141,14 @@ class SakuraLinkService : Service() {
         shouldKeepRunning = { running },
         onSleepWait = { ms ->
           synchronized(sleepLock) {
+            if (wakeupPending) {
+              wakeupPending = false
+              return@connectAndPump
+            }
             try {
               sleepLock.wait(ms)
             } catch (_: InterruptedException) {}
+            wakeupPending = false
           }
         },
         onAcquireReconnectWakeLock = { acquireReconnectWakeLock() },
@@ -191,7 +205,7 @@ class SakuraLinkService : Service() {
     }
   }
 
-  private fun startForegroundCompat() {
+  private fun startForegroundCompat(): Boolean {
     val pi = PendingIntent.getActivity(
       this,
       4430,
@@ -206,14 +220,16 @@ class SakuraLinkService : Service() {
       .setShowWhen(false)
       .setContentIntent(pi)
       .build()
-    try {
+    return try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
         startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
       } else {
         startForeground(NOTIFICATION_ID, notif)
       }
+      true
     } catch (e: Exception) {
-      Log.w("SakuraLink", "Foreground promotion skipped: ${e.message}")
+      Log.w("SakuraLink", "Foreground promotion failed — stopping service: ${e.message}")
+      false
     }
   }
 

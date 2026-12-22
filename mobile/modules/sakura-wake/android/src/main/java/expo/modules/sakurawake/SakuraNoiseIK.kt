@@ -693,6 +693,25 @@ class SakuraSecureChannel(
     val flags = plain[1]
     val data = plain.copyOfRange(2, plain.size)
 
+    if ((flags.toInt() and SakuraFrames.FLAG_MORE.toInt().inv()) != 0) {
+      throw NoiseProtocolException("Unknown inner flags: $flags")
+    }
+    if (inner != SakuraFrames.INNER_DATA &&
+      inner != SakuraFrames.INNER_REKEY &&
+      inner != SakuraFrames.INNER_CLOSE &&
+      inner != SakuraFrames.INNER_PING &&
+      inner != SakuraFrames.INNER_PONG
+    ) {
+      throw NoiseProtocolException("Unknown inner type: $inner")
+    }
+    if (parts.isNotEmpty() &&
+      inner != SakuraFrames.INNER_DATA &&
+      inner != SakuraFrames.INNER_PING &&
+      inner != SakuraFrames.INNER_PONG
+    ) {
+      throw NoiseProtocolException("Unexpected inner frame during fragmentation: $inner")
+    }
+
     if (inner == SakuraFrames.INNER_REKEY) {
       recvCipher.rekey()
       return emptyList()

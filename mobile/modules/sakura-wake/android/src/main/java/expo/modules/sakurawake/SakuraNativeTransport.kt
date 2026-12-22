@@ -82,7 +82,6 @@ object SakuraNativeTransport {
   }
 
   private val okHttp: OkHttpClient = OkHttpClient.Builder()
-    .pingInterval(20, TimeUnit.SECONDS)
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(0, TimeUnit.SECONDS)
     .writeTimeout(15, TimeUnit.SECONDS)
@@ -165,9 +164,14 @@ object SakuraNativeTransport {
   private val desktopWake = DesktopWake()
   private var wakeTimeout: ScheduledFuture<*>? = null
 
+  private data class PendingWatchReply(val watchReqId: String, val future: ScheduledFuture<*>)
+
   private val registerWaiters = ConcurrentHashMap<Int, CountDownLatch>()
-  private val activeWatchReplyTimeouts = ConcurrentHashMap<String, ScheduledFuture<*>>()
+  private val activeWatchReplyTimeouts = ConcurrentHashMap<String, PendingWatchReply>()
   private val devicesCache = ConcurrentHashMap<String, JSONObject>()
+
+  @Volatile
+  private var lastWatchHealth: JSONObject? = null
 
   fun start(context: Context) {
     val appCtx = context.applicationContext
@@ -229,18 +233,25 @@ object SakuraNativeTransport {
         prev.devicePrivB64 != next.devicePrivB64 ||
         prev.serverPubB64 != next.serverPubB64
 
-      if (map.containsKey("url")) intentionalDisconnect = false
+      val autoConnect = map["autoConnect"] as? Boolean
+      if (autoConnect == true) {
+        intentionalDisconnect = false
+      } else if (autoConnect == false || (map.containsKey("url") && next.url.isBlank())) {
+        intentionalDisconnect = true
+      } else if (map.containsKey("url") && next.canConnect) {
+        intentionalDisconnect = false
+      }
       if (connChanged) {
         Log.i(TAG, "Synced native transport config CHANGED (url=${next.url.take(36)}, noise=${next.hasNoiseKeys}, device=${next.deviceId})")
       } else {
         Log.d(TAG, "Synced native transport config unchanged (connected=$isConnected, registered=$isRegistered)")
       }
 
-      if (!next.canConnect) {
-        closeSocketLocked("missing_credentials")
+      if (!next.canConnect || intentionalDisconnect) {
+        closeSocketLocked(if (!next.canConnect) "missing_credentials" else "manual_disconnect")
         setLinkStateLocked(
-          if (next.url.isBlank()) "disconnected" else "pairing_required",
-          if (next.url.isBlank()) "Укажите адрес сервера" else "Выполните спаривание (/pair в Telegram)"
+          if (next.url.isBlank()) "disconnected" else if (!next.canConnect) "pairing_required" else "disconnected",
+          if (next.url.isBlank()) "Укажите адрес сервера" else if (!next.canConnect) "Выполните спаривание (/pair в Telegram)" else null
         )
       } else if (connChanged) {
         closeSocketLocked("config_changed")
@@ -698,8 +709,11 @@ object SakuraNativeTransport {
           try {
             val obj = JSONObject(String(item.data, Charsets.UTF_8))
             if (obj.optString("type") == "secure_server_key" && obj.has("pub")) {
-              val newPub = obj.optString("pub").trim()
-              if (newPub.isNotBlank()) {
+              val newPub = (if (obj.isNull("pub")) "" else obj.optString("pub")).trim()
+              val decodedLen = try {
+                if (newPub.isNotBlank()) android.util.Base64.decode(newPub, android.util.Base64.NO_WRAP).size else 0
+              } catch (_: Exception) { 0 }
+              if (decodedLen == 32) {
                 synchronized(stateLock) {
                   config = config.copy(serverPubB64 = newPub)
                   appContext?.let { saveConfigLocked(it, config) }
@@ -708,6 +722,8 @@ object SakuraNativeTransport {
                 try {
                   onServerKeyRotatedForJs?.invoke(newPub)
                 } catch (_: Exception) {}
+              } else {
+                Log.w(TAG, "Rejected invalid rotated Noise server key (len=$decodedLen)")
               }
               continue
             }
@@ -792,7 +808,9 @@ object SakuraNativeTransport {
         }
       }
       if (request != null) {
-        if (DesktopWake.confirmed(msg, request.target)) {
+        val ok = DesktopWake.confirmed(msg, request.target)
+        Log.i(TAG, "DesktopWake result reqId=${msg.optString("request_id")} target=${request.target} ok=$ok msg=${msg.toString().take(220)}")
+        if (ok) {
           SakuraLinkServer.sendAck(request.watchId, "listening")
         } else {
           val reason = msg.optString("message").ifBlank { "ПК не подтвердил включение микрофона" }
@@ -866,10 +884,10 @@ object SakuraNativeTransport {
       "tts_chunk" -> {
         val ctx = appContext
         if (ctx != null && SakuraLinkServer.playback.canSpeak(config.voiceRepliesEnabled)) {
-          val audio = msg.optString("audio", "")
+          val audio = if (msg.isNull("audio")) "" else msg.optString("audio", "")
           if (audio.isNotBlank()) {
             val sr = msg.optInt("sample_rate", 24000)
-            val turnId = msg.optString("turn_id", "").ifBlank { null }
+            val turnId = (if (msg.isNull("turn_id")) "" else msg.optString("turn_id", "")).ifBlank { null }
             SakuraTtsPlayer.feedChunk(ctx, audio, sr, turnId, config.ttsSpeed)
           }
         }
@@ -878,13 +896,13 @@ object SakuraNativeTransport {
       }
 
       "tts_end" -> {
-        val turnId = msg.optString("turn_id", "").ifBlank { null }
+        val turnId = (if (msg.isNull("turn_id")) "" else msg.optString("turn_id", "")).ifBlank { null }
         SakuraTtsPlayer.finishTurn(turnId)
         SakuraLinkServer.sendState("idle")
       }
 
       "reply" -> {
-        val text = msg.optString("text", "").trim()
+        val text = (if (msg.isNull("text")) "" else msg.optString("text", "")).trim()
         if (text.isNotBlank()) {
           val proactive = msg.optString("kind") == "proactive"
           if (!proactive) clearAllWatchReplyTimeouts()
@@ -893,8 +911,8 @@ object SakuraNativeTransport {
           }
           val ctx = appContext
           if (ctx != null && config.notificationsEnabled && !jsForegroundActive) {
-            val title = if (msg.optString("kind") == "proactive") "Сакура · напоминание" else "Сакура"
-            val tag = msg.optString("turn_id", "").takeIf { it.isNotBlank() }?.let { "turn_$it" }
+            val title = if (proactive) "Сакура · напоминание" else "Сакура"
+            val tag = (if (msg.isNull("turn_id")) "" else msg.optString("turn_id", "")).takeIf { it.isNotBlank() }?.let { "turn_$it" }
             SakuraNotifications.showPopup(ctx, title, text, "(tabs)/chat", tag)
           }
         }
@@ -903,7 +921,7 @@ object SakuraNativeTransport {
       "chat_message" -> {
         val m = msg.optJSONObject("message")
         if (m != null && m.optString("role") == "assistant") {
-          val text = m.optString("text", "").trim()
+          val text = (if (m.isNull("text")) "" else m.optString("text", "")).trim()
           if (text.isNotBlank()) {
             val proactive = m.optString("kind") == "proactive" || m.optString("channel") == "proactive"
             if (!proactive) clearAllWatchReplyTimeouts()
@@ -912,8 +930,9 @@ object SakuraNativeTransport {
             }
             val ctx = appContext
             if (ctx != null && config.notificationsEnabled && !jsForegroundActive) {
-              val tag = m.optString("turn_id", "").takeIf { it.isNotBlank() }?.let { "turn_$it" }
-              SakuraNotifications.showPopup(ctx, "Сакура", text, "(tabs)/chat", tag)
+              val title = if (proactive) "Сакура · напоминание" else "Сакура"
+              val tag = (if (m.isNull("turn_id")) "" else m.optString("turn_id", "")).takeIf { it.isNotBlank() }?.let { "turn_$it" }
+              SakuraNotifications.showPopup(ctx, title, text, "(tabs)/chat", tag)
             }
           }
         }
@@ -932,22 +951,30 @@ object SakuraNativeTransport {
       }
 
       "context_envelope_ok" -> {
-        val transcript = msg.optString("transcript", "")
+        val transcript = if (msg.isNull("transcript")) "" else msg.optString("transcript", "")
         if (transcript.isBlank()) {
-          clearAllWatchReplyTimeouts()
-          SakuraLinkServer.sendError(null, "Речь не распознана")
+          val vpsReqId = (if (msg.isNull("request_id")) "" else msg.optString("request_id", "")).ifBlank { null }
+          val watchReqId = vpsReqId?.let { activeWatchReplyTimeouts.remove(it) }?.also { it.future.cancel(false) }?.watchReqId
+          if (watchReqId != null) {
+            SakuraLinkServer.sendError(watchReqId, "Речь не распознана")
+            SakuraClanService.releaseProcessingWakeLock("native_watch_cmd")
+          } else {
+            clearAllWatchReplyTimeouts()
+            SakuraLinkServer.sendError(null, "Речь не распознана")
+          }
           SakuraClanService.releaseProcessingWakeLock("empty_transcript")
         }
       }
 
       "error" -> {
-        val errMsg = msg.optString("message", "Ошибка сервера").ifBlank { "Ошибка сервера" }
+        val errMsg = (if (msg.isNull("message")) "" else msg.optString("message", "Ошибка сервера")).ifBlank { "Ошибка сервера" }
         Log.w(TAG, "VPS error response: ${msg.optString("code")} — $errMsg")
-        val reqId = msg.optString("request_id", "").ifBlank { null }
-        if (reqId != null && activeWatchReplyTimeouts.containsKey(reqId)) {
-          cancelWatchReplyTimeout(reqId)
-          SakuraLinkServer.sendError(reqId, errMsg.take(64))
-          SakuraClanService.releaseProcessingWakeLock("vps_error")
+        val vpsReqId = (if (msg.isNull("request_id")) "" else msg.optString("request_id", "")).ifBlank { null }
+        val pending = vpsReqId?.let { activeWatchReplyTimeouts.remove(it) }
+        if (pending != null) {
+          pending.future.cancel(false)
+          SakuraLinkServer.sendError(pending.watchReqId, errMsg.take(64))
+          SakuraClanService.releaseProcessingWakeLock("native_watch_cmd")
         }
       }
     }
@@ -1077,6 +1104,7 @@ object SakuraNativeTransport {
       if (type == "gesture_wake") {
         val error = synchronized(stateLock) { startDesktopWakeLocked(obj, reqId) }
         if (error != null) {
+          Log.w(TAG, "gesture_wake rejected watchId=$reqId error=$error")
           SakuraLinkServer.sendError(reqId, error)
           SakuraClanService.releaseProcessingWakeLock("gesture_unavailable")
         }
@@ -1191,26 +1219,48 @@ object SakuraNativeTransport {
     }
   }
 
+  fun forwardWatchHealth(rawJson: String) {
+    try {
+      val health = JSONObject(rawJson)
+      lastWatchHealth = health
+      if (isRegistered && activeWs != null && config.telemetryEnabled) {
+        val ping = JSONObject()
+          .put("type", "ping")
+          .put("device_id", config.deviceId)
+          .put("proto", 2)
+          .put("system_info", JSONObject().put("watch_health", health))
+        if (!config.hasNoiseKeys && config.token.isNotBlank()) {
+          ping.put("token", config.token)
+        }
+        sendJsonCurrent(ping)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed forwarding watch_health natively: ${e.message}")
+    }
+  }
+
   private fun armWatchReplyTimeout(vpsReqId: String, watchReqId: String, timeoutMs: Long) {
     val f = scheduler.schedule({
       if (activeWatchReplyTimeouts.remove(vpsReqId) != null) {
         Log.w(TAG, "Watch command timed out waiting for VPS reply ($vpsReqId)")
         SakuraLinkServer.sendError(watchReqId, "VPS не ответил")
-        SakuraClanService.releaseProcessingWakeLock("vps_reply_timeout")
+        SakuraClanService.releaseProcessingWakeLock("native_watch_cmd")
       }
     }, timeoutMs, TimeUnit.MILLISECONDS)
-    activeWatchReplyTimeouts[vpsReqId] = f
+    activeWatchReplyTimeouts[vpsReqId] = PendingWatchReply(watchReqId, f)
   }
 
   private fun cancelWatchReplyTimeout(vpsReqId: String) {
-    activeWatchReplyTimeouts.remove(vpsReqId)?.cancel(false)
+    activeWatchReplyTimeouts.remove(vpsReqId)?.future?.cancel(false)
+    SakuraClanService.releaseProcessingWakeLock("native_watch_cmd")
   }
 
   private fun clearAllWatchReplyTimeouts() {
     val keys = activeWatchReplyTimeouts.keys.toList()
     for (k in keys) {
-      activeWatchReplyTimeouts.remove(k)?.cancel(false)
+      activeWatchReplyTimeouts.remove(k)?.future?.cancel(false)
     }
+    SakuraClanService.releaseProcessingWakeLock("native_watch_cmd")
   }
 
   private fun enrichWatchEnvelope(context: Context, raw: JSONObject): JSONObject {
@@ -1248,7 +1298,9 @@ object SakuraNativeTransport {
       .put("target", target).put("action", "voice.listen_now").put("arg", "watch_gesture")
       .put("confirmed", true).put("await_result", true)
     if (!config.hasNoiseKeys && config.token.isNotBlank()) payload.put("token", config.token)
-    if (!sendJsonCurrent(payload)) {
+    val sent = sendJsonCurrent(payload)
+    Log.i(TAG, "startDesktopWakeLocked watchId=$watchId id=$id target=$target mode=${config.micRoutingMode} sent=$sent")
+    if (!sent) {
       desktopWake.take(id)
       return "ПК/VPS недоступен"
     }

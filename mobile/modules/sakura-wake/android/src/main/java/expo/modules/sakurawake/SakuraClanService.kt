@@ -181,9 +181,12 @@ class SakuraClanService : Service() {
         .apply()
     }
 
+    private val wakeLockLeases = HashMap<String, Long>()
+
     /**
-     * Acquires a timed PARTIAL_WAKE_LOCK so Samsung One UI / Doze does not suspend CPU
-     * mid-command, mid-handshake, or mid-TTS playback. Always auto-expires after timeoutMs.
+     * Acquires a timed, keyed PARTIAL_WAKE_LOCK so Samsung One UI / Doze does not suspend CPU
+     * mid-command, mid-handshake, or mid-TTS playback. Overlapping operations cannot shorten
+     * or prematurely release another operation's lease.
      */
     fun acquireProcessingWakeLock(context: Context, reason: String, timeoutMs: Long = 45_000L) {
       synchronized(wakeLockGuard) {
@@ -196,9 +199,13 @@ class SakuraClanService : Service() {
             setReferenceCounted(false)
             sharedWakeLock = this
           }
+          val now = android.os.SystemClock.elapsedRealtime()
           val safeTimeout = timeoutMs.coerceIn(5_000L, 90_000L)
-          wl.acquire(safeTimeout)
-          Log.d(TAG, "Acquired PARTIAL_WAKE_LOCK ($reason, ${safeTimeout}ms)")
+          wakeLockLeases[reason] = now + safeTimeout
+          wakeLockLeases.entries.removeAll { it.value <= now }
+          val maxRemaining = wakeLockLeases.values.maxOfOrNull { it - now } ?: safeTimeout
+          wl.acquire(maxRemaining.coerceIn(5_000L, 90_000L))
+          Log.d(TAG, "Acquired PARTIAL_WAKE_LOCK ($reason, ${safeTimeout}ms, active=${wakeLockLeases.size})")
         } catch (e: Exception) {
           Log.w(TAG, "Failed to acquire WakeLock ($reason): ${e.message}")
         }
@@ -208,9 +215,17 @@ class SakuraClanService : Service() {
     fun releaseProcessingWakeLock(reason: String = "done") {
       synchronized(wakeLockGuard) {
         try {
-          if (sharedWakeLock?.isHeld == true) {
-            sharedWakeLock?.release()
-            Log.d(TAG, "Released PARTIAL_WAKE_LOCK ($reason)")
+          val now = android.os.SystemClock.elapsedRealtime()
+          wakeLockLeases.remove(reason)
+          wakeLockLeases.entries.removeAll { it.value <= now }
+          val maxRemaining = wakeLockLeases.values.maxOfOrNull { it - now }
+          if (maxRemaining == null) {
+            if (sharedWakeLock?.isHeld == true) {
+              sharedWakeLock?.release()
+              Log.d(TAG, "Released PARTIAL_WAKE_LOCK ($reason)")
+            }
+          } else if (sharedWakeLock?.isHeld == true) {
+            sharedWakeLock?.acquire(maxRemaining.coerceIn(1_000L, 90_000L))
           }
         } catch (_: Exception) {}
       }
@@ -218,6 +233,7 @@ class SakuraClanService : Service() {
 
     private fun releaseAllWakeLocks() {
       synchronized(wakeLockGuard) {
+        wakeLockLeases.clear()
         try {
           if (sharedWakeLock?.isHeld == true) {
             sharedWakeLock?.release()

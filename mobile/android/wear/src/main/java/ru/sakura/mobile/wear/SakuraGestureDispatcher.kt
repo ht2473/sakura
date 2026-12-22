@@ -22,8 +22,16 @@ import java.util.Locale
 object SakuraGestureDispatcher {
   const val ONLY_IN_APP = "pinch_foreground_only"
   private val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+  @Volatile var hapticMuteUntilMs: Long = 0L
+    private set
+
+  private fun markHaptic(durationMs: Long) {
+    val until = android.os.SystemClock.elapsedRealtime() + durationMs + 700L
+    if (until > hapticMuteUntilMs) hapticMuteUntilMs = until
+  }
 
   fun vibrateShort(context: Context, durationMs: Long = 35L) {
+    markHaptic(durationMs)
     try {
       val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         context.getSystemService(VibratorManager::class.java)?.defaultVibrator
@@ -35,7 +43,23 @@ object SakuraGestureDispatcher {
     } catch (_: Exception) {}
   }
 
+  fun vibratePattern(context: Context, pattern: LongArray) {
+    var total = 0L
+    for (v in pattern) total += v
+    markHaptic(total)
+    try {
+      val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+      } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+      }
+      vibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+    } catch (_: Exception) {}
+  }
+
   fun vibrateError(context: Context) {
+    markHaptic(230L)
     try {
       val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         context.getSystemService(VibratorManager::class.java)?.defaultVibrator
@@ -114,25 +138,45 @@ object SakuraGestureDispatcher {
         }
         return
       }
-      // Never replace another app or start the watch microphone from the background.
+      // Wake screen and launch SakuraHomeActivity immediately (with full-screen intent fallback)
+      // so screen-off double pinch on the WATCH route starts recording hands-free.
+      try {
+        val pm = appCtx.getSystemService(android.os.PowerManager::class.java)
+        @Suppress("DEPRECATION")
+        val wake = pm?.newWakeLock(
+          android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+          "SakuraWatch:PinchWakeScreen"
+        )
+        wake?.acquire(3_000L)
+      } catch (e: Exception) {
+        Log.w("SakuraWatch", "Screen wake lock skipped: ${e.message}")
+      }
+      val openIntent = Intent(appCtx, SakuraHomeActivity::class.java)
+        .putExtra(SakuraHomeActivity.EXTRA_START_LOCAL_MIC, true)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      try {
+        appCtx.startActivity(openIntent)
+      } catch (e: Exception) {
+        Log.w("SakuraWatch", "Direct activity launch blocked by OS, posting full-screen notification", e)
+      }
       try {
         val manager = appCtx.getSystemService(NotificationManager::class.java) ?: return
         if (!manager.areNotificationsEnabled()) {
-          vibrateError(appCtx)
           return
         }
         val channel = "sakura_pinch"
-        manager.createNotificationChannel(NotificationChannel(channel, "Жест Сакуры", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = PendingIntent.getActivity(appCtx, 314, Intent(appCtx, SakuraHomeActivity::class.java),
+        manager.createNotificationChannel(NotificationChannel(channel, "Жест Сакуры", NotificationManager.IMPORTANCE_HIGH))
+        val open = PendingIntent.getActivity(appCtx, 314, openIntent,
           PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         manager.notify(7314, Notification.Builder(appCtx, channel)
           .setSmallIcon(android.R.drawable.ic_btn_speak_now)
           .setContentTitle("Сакура")
-          .setContentText("Откройте и коснитесь сферы для записи")
-          .setContentIntent(open).setAutoCancel(true).setTimeoutAfter(15_000L).build())
+          .setContentText("Нажмите, чтобы начать запись")
+          .setContentIntent(open)
+          .setFullScreenIntent(open, true)
+          .setAutoCancel(true).setTimeoutAfter(10_000L).build())
       } catch (e: Exception) {
         Log.w("SakuraWatch", "Gesture notification unavailable", e)
-        vibrateError(appCtx)
       }
     }
   }

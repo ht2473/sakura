@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="watchface_name">Sakura Core</string>
+    <string name="slot_pc_status">PC status</string>
+    <string name="slot_a34_status">A34 status</string>
+    <string name="slot_vps_status">VPS status</string>
+    <string name="slot_sakura_status">Sakura status</string>
 </resources>

@@ -23,8 +23,8 @@ const KEY_DEVICE_FP = 'sakura_device_fp';
 const KEY_SERVER_PUB = 'sakura_server_pub_b64';
 const KEY_SERVER_FP = 'sakura_server_fp';
 
-export const DEFAULT_SERVER_URL = 'wss://sub.kizune-ryoiki.ru/ws-f35dd3bb670e9cc3';
-export const DEFAULT_WS_TOKEN = 'ae89231d100bd2adf5981a079e2c7de8e5ae7c35dbfc58347ad30c97df69fe20';
+export const DEFAULT_SERVER_URL = '';
+export const DEFAULT_WS_TOKEN = '';
 
 async function setMany(entries: [string, string][]): Promise<void> {
   await Promise.all(entries.map(([k, v]) => safeStorage.setItem(k, v)));
@@ -69,6 +69,7 @@ function syncToNative(state: {
   deviceId: string;
   devicePrivB64: string | null;
   serverPubB64: string | null;
+  autoConnect?: boolean;
 }) {
   if (Platform.OS !== 'android') return;
   syncNativeTransportConfig({
@@ -77,6 +78,7 @@ function syncToNative(state: {
     deviceId: state.deviceId,
     devicePrivB64: state.devicePrivB64,
     serverPubB64: state.serverPubB64,
+    ...(typeof state.autoConnect === 'boolean' ? { autoConnect: state.autoConnect } : {}),
   });
 }
 
@@ -188,16 +190,18 @@ export const useConnectionStore = create<ConnectionState>((set, get) => {
             isInitialized: true,
           });
 
-          syncToNative({ serverUrl, token, deviceId, devicePrivB64, serverPubB64 });
+          syncToNative({ serverUrl, token, deviceId, devicePrivB64, serverPubB64, autoConnect: Boolean(serverUrl && (token || (devicePrivB64 && serverPubB64))) });
           bindConnectionLifecycle();
 
-          sakuraClient.connect({
-            url: serverUrl,
-            token,
-            deviceId,
-            devicePrivB64,
-            serverPubB64,
-          });
+          if (serverUrl && (token || (devicePrivB64 && serverPubB64))) {
+            sakuraClient.connect({
+              url: serverUrl,
+              token,
+              deviceId,
+              devicePrivB64,
+              serverPubB64,
+            });
+          }
         } catch (e: any) {
           set({ isInitialized: true, error: e?.message || 'Ошибка чтения хранилища' });
         } finally {
@@ -224,6 +228,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => {
         deviceId,
         devicePrivB64,
         serverPubB64,
+        autoConnect: true,
       });
       sakuraClient.connect({
         url: cleanUrl,
@@ -273,6 +278,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => {
           deviceId: res.deviceId,
           devicePrivB64: res.devicePrivB64,
           serverPubB64: res.serverPubB64,
+          autoConnect: true,
         });
 
         sakuraClient.connect({
@@ -316,11 +322,20 @@ export const useConnectionStore = create<ConnectionState>((set, get) => {
         deviceId: 'phone',
         devicePrivB64: null,
         serverPubB64: null,
+        autoConnect: false,
       });
     },
 
     reset: async () => {
       sakuraClient.disconnect();
+      syncToNative({
+        serverUrl: '',
+        token: '',
+        deviceId: 'phone',
+        devicePrivB64: null,
+        serverPubB64: null,
+        autoConnect: false,
+      });
       await removeMany([
         KEY_URL,
         KEY_TOKEN,

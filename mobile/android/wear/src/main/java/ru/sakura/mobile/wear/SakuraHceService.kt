@@ -14,18 +14,16 @@ class SakuraHceService : HostApduService() {
     if (commandApdu == null || commandApdu.size < 4) {
       return SW_WRONG_LENGTH
     }
-    val cla = commandApdu[0].toInt() and 0xFF
-    val ins = commandApdu[1].toInt() and 0xFF
-    if (cla == 0x00 && ins == 0xA4) {
-      val json = JSONObject()
-        .put("app", "sakura")
-        .put("node", "watch4")
-        .put("ts", System.currentTimeMillis())
-        .toString()
-      Log.i("SakuraNFC", "HCE SELECT AID handled: $json")
-      return json.toByteArray(Charsets.UTF_8) + SW_OK
+    if (!commandApdu.contentEquals(EXPECTED_SELECT_AID)) {
+      return SW_FILE_NOT_FOUND
     }
-    return SW_INS_NOT_SUPPORTED
+    val json = JSONObject()
+      .put("app", "sakura")
+      .put("node", "watch4")
+      .put("ts", System.currentTimeMillis())
+      .toString()
+    Log.i("SakuraNFC", "HCE SELECT AID handled")
+    return json.toByteArray(Charsets.UTF_8) + SW_OK
   }
 
   override fun onDeactivated(reason: Int) {
@@ -33,8 +31,13 @@ class SakuraHceService : HostApduService() {
   }
 
   companion object {
+    // 00 A4 04 00 08 F0 53 41 4B 55 52 41 01
+    private val EXPECTED_SELECT_AID = byteArrayOf(
+      0x00, 0xA4.toByte(), 0x04, 0x00, 0x08,
+      0xF0.toByte(), 0x53, 0x41, 0x4B, 0x55, 0x52, 0x41, 0x01
+    )
     private val SW_OK = byteArrayOf(0x90.toByte(), 0x00.toByte())
-    private val SW_INS_NOT_SUPPORTED = byteArrayOf(0x6D.toByte(), 0x00.toByte())
+    private val SW_FILE_NOT_FOUND = byteArrayOf(0x6A.toByte(), 0x82.toByte())
     private val SW_WRONG_LENGTH = byteArrayOf(0x67.toByte(), 0x00.toByte())
   }
 }

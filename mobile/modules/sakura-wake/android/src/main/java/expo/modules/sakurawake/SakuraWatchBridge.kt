@@ -70,13 +70,7 @@ object SakuraWatchBridge {
           listener.invoke(json)
         } catch (_: Exception) {}
       } else {
-        try {
-          val obj = JSONObject(json)
-          if (obj.optString("type") == "sync" || obj.optString("kind") == "sync") {
-            val cached = getCachedTelemetry()
-            if (!cached.isNullOrBlank()) sendTelemetry(appCtx, cached)
-          }
-        } catch (_: Exception) {}
+        // Already pushed cached telemetry in SakuraLinkServer when handling "sync"
       }
       return
     }

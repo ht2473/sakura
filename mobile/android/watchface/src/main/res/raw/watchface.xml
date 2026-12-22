@@ -20,6 +20,7 @@
 
         <!-- Top Digital Clock via PartText + Orbitron (below One UI charging icon) -->
         <PartText x="95" y="50" width="260" height="58">
+            <Variant mode="AMBIENT" target="alpha" value="140" />
             <Text align="CENTER">
                 <Font family="orbitron_medium" size="44" color="#FFFAEFF5">
                     <Template>%s:%s
@@ -92,7 +93,7 @@
             <Image resource="ic_stat_pc" />
         </PartImage>
         <ComplicationSlot x="292" y="146" width="92" height="26" slotId="0"
-            displayName="PC status" supportedTypes="SHORT_TEXT EMPTY">
+            displayName="@string/slot_pc_status" supportedTypes="SHORT_TEXT EMPTY">
             <BoundingBox x="0" y="0" width="92" height="26" />
             <DefaultProviderPolicy
                 primaryProvider="ru.sakura.mobile/ru.sakura.mobile.wear.SakuraComplicationDataSourceService"
@@ -128,7 +129,7 @@
             <Image resource="ic_stat_a34" />
         </PartImage>
         <ComplicationSlot x="292" y="194" width="92" height="26" slotId="1"
-            displayName="A34 status" supportedTypes="SHORT_TEXT EMPTY">
+            displayName="@string/slot_a34_status" supportedTypes="SHORT_TEXT EMPTY">
             <BoundingBox x="0" y="0" width="92" height="26" />
             <DefaultProviderPolicy
                 primaryProvider="ru.sakura.mobile/ru.sakura.mobile.wear.SakuraComplicationDataSourceService"
@@ -164,7 +165,7 @@
             <Image resource="ic_stat_vps" />
         </PartImage>
         <ComplicationSlot x="292" y="242" width="92" height="26" slotId="2"
-            displayName="VPS status" supportedTypes="SHORT_TEXT EMPTY">
+            displayName="@string/slot_vps_status" supportedTypes="SHORT_TEXT EMPTY">
             <BoundingBox x="0" y="0" width="92" height="26" />
             <DefaultProviderPolicy
                 primaryProvider="ru.sakura.mobile/ru.sakura.mobile.wear.SakuraComplicationDataSourceService"
@@ -197,7 +198,7 @@
 
         <!-- Bottom Status ComplicationSlot -->
         <ComplicationSlot x="95" y="376" width="260" height="28" slotId="3"
-            displayName="Sakura status" supportedTypes="SHORT_TEXT EMPTY">
+            displayName="@string/slot_sakura_status" supportedTypes="SHORT_TEXT EMPTY">
             <BoundingBox x="0" y="0" width="260" height="28" />
             <DefaultProviderPolicy
                 primaryProvider="ru.sakura.mobile/ru.sakura.mobile.wear.SakuraComplicationDataSourceService"

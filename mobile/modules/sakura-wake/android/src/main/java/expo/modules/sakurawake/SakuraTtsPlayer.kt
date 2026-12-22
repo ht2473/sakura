@@ -57,8 +57,11 @@ object SakuraTtsPlayer {
   @Volatile
   var onAudioLevel: ((Float) -> Unit)? = null
 
+  private val stateLock = Any()
   private var focusRequest: AudioFocusRequest? = null
   private var hasAudioFocus = false
+  @Volatile
+  private var activeTrack: AudioTrack? = null
 
   private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
     if (change == AudioManager.AUDIOFOCUS_LOSS) {
@@ -84,13 +87,15 @@ object SakuraTtsPlayer {
     }
     if (pcm.size < 2) return false
 
-    if (!turnId.isNullOrBlank() && activeTurnId != null && activeTurnId != turnId) {
-      // New turn preempts previous turn cleanly
-      generation.incrementAndGet()
-      queue.clear()
-    }
-    if (!turnId.isNullOrBlank()) {
-      activeTurnId = turnId
+    synchronized(stateLock) {
+      if (!turnId.isNullOrBlank() && activeTurnId != null && activeTurnId != turnId) {
+        // New turn preempts previous turn cleanly
+        generation.incrementAndGet()
+        queue.clear()
+      }
+      if (!turnId.isNullOrBlank()) {
+        activeTurnId = turnId
+      }
     }
 
     val safeRate = if (sampleRate in 8000..48000) sampleRate else DEFAULT_SAMPLE_RATE
@@ -104,19 +109,28 @@ object SakuraTtsPlayer {
   }
 
   fun finishTurn(turnId: String? = null) {
-    if (!turnId.isNullOrBlank() && activeTurnId != null && activeTurnId != turnId) {
-      return
+    val gen: Int
+    synchronized(stateLock) {
+      if (!turnId.isNullOrBlank() && activeTurnId != null && activeTurnId != turnId) {
+        return
+      }
+      gen = generation.get()
+      activeTurnId = null
     }
-    val gen = generation.get()
-    activeTurnId = null
     queue.offer(QueueItem.End(gen))
   }
 
   fun stop() {
-    generation.incrementAndGet()
-    activeTurnId = null
-    queue.clear()
-    queue.offer(QueueItem.End(-1))
+    synchronized(stateLock) {
+      generation.incrementAndGet()
+      activeTurnId = null
+      queue.clear()
+      queue.offer(QueueItem.End(-1))
+      try {
+        activeTrack?.pause()
+        activeTrack?.flush()
+      } catch (_: Exception) {}
+    }
     emitLevel(0f)
     setSpeaking(false)
     abandonAudioFocus()
@@ -145,21 +159,24 @@ object SakuraTtsPlayer {
     var lastLevelEmitMs = 0L
 
     fun releaseTrack() {
+      val toRelease: AudioTrack?
+      synchronized(stateLock) {
+        toRelease = track
+        track = null
+        activeTrack = null
+        trackRate = 0
+        trackPlaying = false
+      }
       try {
-        if (track != null) {
-          if (trackPlaying) {
-            try {
-              track?.pause()
-              track?.flush()
-            } catch (_: Exception) {}
-          }
-          track?.stop()
-          track?.release()
+        if (toRelease != null) {
+          try {
+            toRelease.pause()
+            toRelease.flush()
+          } catch (_: Exception) {}
+          toRelease.stop()
+          toRelease.release()
         }
       } catch (_: Exception) {}
-      track = null
-      trackRate = 0
-      trackPlaying = false
       prebuffer.clear()
       prebufferBytes = 0
       emitLevel(0f)
@@ -225,6 +242,7 @@ object SakuraTtsPlayer {
           .build()
         applyPlaybackSpeed(created, speed)
         track = created
+        activeTrack = created
         trackRate = sampleRate
         trackSpeed = speed
         trackPlaying = false
@@ -313,7 +331,9 @@ object SakuraTtsPlayer {
           }
           releaseTrack()
           currentGen = -1
-          SakuraClanService.releaseProcessingWakeLock("tts_finished")
+          if (queue.isEmpty()) {
+            SakuraClanService.releaseProcessingWakeLock("tts_stream")
+          }
         }
       }
     }
@@ -359,52 +379,56 @@ object SakuraTtsPlayer {
   }
 
   private fun requestAudioFocus() {
-    if (hasAudioFocus) return
-    val ctx = appContext ?: return
-    val am = ctx.getSystemService(AudioManager::class.java) ?: return
-    try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val attrs = AudioAttributes.Builder()
-          .setUsage(AudioAttributes.USAGE_ASSISTANT)
-          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-          .build()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-          .setAudioAttributes(attrs)
-          .setAcceptsDelayedFocusGain(false)
-          .setOnAudioFocusChangeListener(focusListener)
-          .build()
-        val granted = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        if (granted) {
-          focusRequest = req
-          hasAudioFocus = true
+    synchronized(stateLock) {
+      if (hasAudioFocus) return
+      val ctx = appContext ?: return
+      val am = ctx.getSystemService(AudioManager::class.java) ?: return
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+          val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(attrs)
+            .setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+          val granted = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+          if (granted) {
+            focusRequest = req
+            hasAudioFocus = true
+          }
+        } else {
+          @Suppress("DEPRECATION")
+          val granted = am.requestAudioFocus(
+            focusListener,
+            AudioManager.STREAM_MUSIC,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+          ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+          hasAudioFocus = granted
         }
-      } else {
-        @Suppress("DEPRECATION")
-        val granted = am.requestAudioFocus(
-          focusListener,
-          AudioManager.STREAM_MUSIC,
-          AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-        ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        hasAudioFocus = granted
+      } catch (e: Exception) {
+        Log.w(TAG, "requestAudioFocus error: ${e.message}")
       }
-    } catch (e: Exception) {
-      Log.w(TAG, "requestAudioFocus error: ${e.message}")
     }
   }
 
   private fun abandonAudioFocus() {
-    if (!hasAudioFocus) return
-    val ctx = appContext ?: return
-    val am = ctx.getSystemService(AudioManager::class.java) ?: return
-    try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        focusRequest?.let { am.abandonAudioFocusRequest(it) }
-        focusRequest = null
-      } else {
-        @Suppress("DEPRECATION")
-        am.abandonAudioFocus(focusListener)
-      }
-    } catch (_: Exception) {}
-    hasAudioFocus = false
+    synchronized(stateLock) {
+      if (!hasAudioFocus) return
+      val ctx = appContext ?: return
+      val am = ctx.getSystemService(AudioManager::class.java) ?: return
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          focusRequest?.let { am.abandonAudioFocusRequest(it) }
+          focusRequest = null
+        } else {
+          @Suppress("DEPRECATION")
+          am.abandonAudioFocus(focusListener)
+        }
+      } catch (_: Exception) {}
+      hasAudioFocus = false
+    }
   }
 }

@@ -441,9 +441,8 @@ export async function getTrackStreamUrl(
   const chosen = pool[0];
   if (!chosen?.downloadInfoUrl) throw new Error('Ссылка на поток не найдена');
 
-  const xmlRes = await fetch(`${chosen.downloadInfoUrl}&format=json`, {
-    headers: headers(token),
-  });
+  const sep = chosen.downloadInfoUrl.includes('?') ? '&' : '?';
+  const xmlRes = await fetch(`${chosen.downloadInfoUrl}${sep}format=json`);
   if (!xmlRes.ok) throw new Error(`Ошибка download-info (${xmlRes.status})`);
 
   let host = '';
@@ -484,7 +483,7 @@ export async function setTrackLike(
 ): Promise<void> {
   const op = like ? 'add-multiple' : 'remove';
   const body = new URLSearchParams({ 'track-ids': trackId }).toString();
-  await fetch(`${API_BASE}/users/${uid}/likes/tracks/${op}`, {
+  const res = await fetch(`${API_BASE}/users/${uid}/likes/tracks/${op}`, {
     method: 'POST',
     headers: {
       ...headers(token),
@@ -492,6 +491,7 @@ export async function setTrackLike(
     },
     body,
   });
+  if (!res.ok) throw new Error(`Ошибка обновления лайка (${res.status})`);
 }
 
 export async function sendWaveFeedback(

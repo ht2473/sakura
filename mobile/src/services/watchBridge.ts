@@ -209,7 +209,10 @@ async function push(force = false) {
 async function handleGestureWake(request: Record<string, unknown>) {
   const settings = usePhoneSettingsStore.getState();
   const reqId = typeof request.req_id === 'string' ? request.req_id : null;
-  const fail = (message: string) => sendWatchError(reqId, message);
+  const fail = (message: string) => {
+    console.warn('[SakuraWatch] gesture_wake fail:', reqId, message);
+    return sendWatchError(reqId, message);
+  };
   if (!settings.watch_gesture_enabled) return fail('Жест отключён на телефоне');
   if (gesturePending || useWakeControlStore.getState().micBusy) return fail('Микрофон занят');
   if (sakuraClient.getStatus() !== 'connected') return fail('Нет связи с VPS');
@@ -229,6 +232,7 @@ async function handleGestureWake(request: Record<string, unknown>) {
       const res = await sakuraClient.call('remote_command', {
         target, action: 'voice.listen_now', arg: 'watch_gesture', confirmed: true, await_result: true,
       }, 6000);
+      console.info('[SakuraWatch] gesture_wake remote_command result:', target, JSON.stringify(res));
       if (res.type !== 'remote_command_ok' || res.target !== target || res.status !== 'done' || res.ok !== true) {
         return fail('ПК не подтвердил включение микрофона');
       }
@@ -309,15 +313,29 @@ async function handleContextEnvelopeFromWatch(
     }
   } catch (err: any) {
     if (err?.code === 'unsupported') {
-      if (enriched.input.is_audio) {
-        await sakuraClient.sendVoiceAudio(
-          enriched.input.text_or_audio,
-          enriched.input.audio_mime || 'audio/mp4',
-          speak,
-          enriched
-        );
-      } else {
-        await sakuraClient.sendVoiceCommand(enriched.input.text_or_audio, 'voice', speak, enriched);
+      try {
+        if (enriched.input.is_audio) {
+          const slimEnv = { ...enriched, input: { ...enriched.input, text_or_audio: '' } };
+          await sakuraClient.sendVoiceAudio(
+            enriched.input.text_or_audio,
+            enriched.input.audio_mime || 'audio/mp4',
+            speak,
+            slimEnv
+          );
+        } else {
+          await sakuraClient.sendVoiceCommand(enriched.input.text_or_audio, 'voice', speak, enriched);
+        }
+      } catch (fbErr: any) {
+        console.error('[SakuraWatch] Fallback dispatch failed', fbErr);
+        const msg =
+          fbErr?.code === 'offline'
+            ? 'Нет связи с VPS'
+            : fbErr?.code === 'timeout'
+            ? 'VPS не ответил'
+            : 'Ошибка связи с VPS';
+        void sendWatchError(reqId, msg);
+        coreState = 'idle';
+        void push(true);
       }
     } else {
       console.error('[SakuraWatch] Failed to dispatch UserContextEnvelope', err);

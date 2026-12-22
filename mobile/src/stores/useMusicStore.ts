@@ -117,7 +117,7 @@ interface MusicState {
   removeCached: (trackId: string) => Promise<void>;
   clearCache: () => Promise<void>;
   verifyAccount: (tokenOverride?: string) => Promise<YandexAccountInfo>;
-  ensureLikedIds: (force?: boolean) => Promise<void>;
+  ensureLikedIds: (force?: boolean) => Promise<boolean>;
   startMyWave: (stationId?: string, stationName?: string) => Promise<void>;
   setWaveMix: (mood: WaveMood, diversity: WaveDiversity) => Promise<void>;
   loadStations: () => Promise<void>;
@@ -566,7 +566,10 @@ export const useMusicStore = create<MusicState>((set, get) => {
     },
 
     purgeUnlikedCache: async () => {
-      await get().ensureLikedIds();
+      const ok = await get().ensureLikedIds(true);
+      if (!ok || !get().likedIdsLoaded) {
+        throw new Error('Не удалось обновить список лайков — очистка кэша отменена');
+      }
       const { cachedMap, likedIds } = get();
       const toDelete = Object.keys(cachedMap).filter((id) => !likedIds[id]);
       for (const id of toDelete) {
@@ -600,8 +603,8 @@ export const useMusicStore = create<MusicState>((set, get) => {
       }
     },
 
-    ensureLikedIds: async (force = false) => {
-      if (!force && get().likedIdsLoaded) return;
+    ensureLikedIds: async (force = false): Promise<boolean> => {
+      if (!force && get().likedIdsLoaded) return true;
       try {
         const { token, acc } = await ensureAccount();
         const ids = await getLikedTrackIds(token, acc.uid);
@@ -619,7 +622,10 @@ export const useMusicStore = create<MusicState>((set, get) => {
           searchResults: withLikedFlag(s.searchResults, map),
           chartTracks: withLikedFlag(s.chartTracks, map),
         }));
-      } catch {}
+        return true;
+      } catch {
+        return false;
+      }
     },
 
     startMyWave: async (stationId?: string, stationName?: string) => {
@@ -1022,17 +1028,16 @@ export const useMusicStore = create<MusicState>((set, get) => {
     },
 
     toggleTrackLike: async (track: YandexTrack) => {
-      try {
-        const prevLiked = Boolean(get().likedIds[track.id] ?? track.liked);
-        const nextLiked = !prevLiked;
-
+      const prevLiked = Boolean(get().likedIds[track.id] ?? track.liked);
+      const nextLiked = !prevLiked;
+      const applyLikedState = (liked: boolean) => {
         set((s) => {
           const nextMap = { ...s.likedIds };
-          if (nextLiked) nextMap[track.id] = true;
+          if (liked) nextMap[track.id] = true;
           else delete nextMap[track.id];
 
           let nextLikedList = s.likedTracks;
-          if (nextLiked) {
+          if (liked) {
             if (!nextLikedList.some((x) => x.id === track.id)) {
               nextLikedList = [{ ...track, liked: true }, ...nextLikedList];
             } else {
@@ -1044,22 +1049,26 @@ export const useMusicStore = create<MusicState>((set, get) => {
 
           return {
             likedIds: nextMap,
-            likedTotal: Math.max(0, s.likedTotal + (nextLiked ? 1 : -1)),
+            likedTotal: Math.max(0, s.likedTotal + (liked ? 1 : -1)),
             likedTracks: nextLikedList,
             currentTrack:
-              s.currentTrack?.id === track.id ? { ...s.currentTrack, liked: nextLiked } : s.currentTrack,
-            queue: patchTrackLiked(s.queue, track.id, nextLiked),
-            playlistTracks: patchTrackLiked(s.playlistTracks, track.id, nextLiked),
-            searchResults: patchTrackLiked(s.searchResults, track.id, nextLiked),
-            chartTracks: patchTrackLiked(s.chartTracks, track.id, nextLiked),
+              s.currentTrack?.id === track.id ? { ...s.currentTrack, liked } : s.currentTrack,
+            queue: patchTrackLiked(s.queue, track.id, liked),
+            playlistTracks: patchTrackLiked(s.playlistTracks, track.id, liked),
+            searchResults: patchTrackLiked(s.searchResults, track.id, liked),
+            chartTracks: patchTrackLiked(s.chartTracks, track.id, liked),
             selectedCollection: s.selectedCollection
               ? {
                   ...s.selectedCollection,
-                  tracks: patchTrackLiked(s.selectedCollection.tracks, track.id, nextLiked),
+                  tracks: patchTrackLiked(s.selectedCollection.tracks, track.id, liked),
                 }
               : null,
           };
         });
+      };
+
+      try {
+        applyLikedState(nextLiked);
 
         if (get().currentTrack?.id === track.id) {
           if (lastNativeLiked !== nextLiked) {
@@ -1075,6 +1084,10 @@ export const useMusicStore = create<MusicState>((set, get) => {
           void get().cacheTrack({ ...track, liked: true });
         }
       } catch (e: any) {
+        applyLikedState(prevLiked);
+        if (get().currentTrack?.id === track.id) {
+          syncNativeMedia();
+        }
         set({ error: formatOfflineError(e, false) });
       }
     },

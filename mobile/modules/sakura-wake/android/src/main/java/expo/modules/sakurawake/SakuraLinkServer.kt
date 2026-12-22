@@ -295,7 +295,14 @@ object SakuraLinkServer {
           SakuraTtsPlayer.stop()
           SakuraWatchBridge.handleIncomingRequest(context, line, isCommand = false)
         }
-        "watch_health" -> SakuraWatchBridge.emitTelemetry(line)
+        "watch_health" -> {
+          val jsListener = SakuraWatchBridge.telemetryListener
+          if (SakuraWatchBridge.jsForegroundActive && jsListener != null) {
+            SakuraWatchBridge.emitTelemetry(line)
+          } else {
+            SakuraNativeTransport.forwardWatchHealth(line)
+          }
+        }
         "sync" -> {
           val cached = SakuraWatchBridge.getCachedTelemetry()
           if (!cached.isNullOrBlank()) {
@@ -353,6 +360,7 @@ object SakuraLinkServer {
       .put("status", status)
       .put("ts", System.currentTimeMillis())
     if (!reqId.isNullOrBlank()) payload.put("req_id", reqId)
+    if (status != "accepted") Log.i(TAG, "sendAck reqId=$reqId status=$status")
     return sendJson(payload.toString())
   }
 
@@ -362,6 +370,7 @@ object SakuraLinkServer {
       .put("message", message)
       .put("ts", System.currentTimeMillis())
     if (!reqId.isNullOrBlank()) payload.put("req_id", reqId)
+    Log.w(TAG, "sendError reqId=$reqId msg=$message")
     return sendJson(payload.toString())
   }
 

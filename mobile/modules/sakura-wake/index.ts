@@ -74,6 +74,7 @@ export interface NativeTransportConfigPayload {
   watchGestureEnabled?: boolean;
   micRoutingMode?: string;
   telemetryEnabled?: boolean;
+  autoConnect?: boolean;
 }
 
 export interface NativeMediaStatePayload {

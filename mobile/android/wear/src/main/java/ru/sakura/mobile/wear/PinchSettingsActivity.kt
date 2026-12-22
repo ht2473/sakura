@@ -26,7 +26,26 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
   private val prefs by lazy { getSharedPreferences(SakuraLinkClient.PREFS_NAME, Context.MODE_PRIVATE) }
   private val handler = Handler(Looper.getMainLooper())
   private var trial: PinchTrial? = null
+  private var collectLabel: String? = null
+  private var collectSession: String = ""
+  private var collectEndMs: Long = 0L
+  private var collectRows: Int = 0
+  private var collectBuf: StringBuilder? = null
+  private val lastGyro = FloatArray(3)
+  private val lastGrav = FloatArray(3)
   private var generation = 0
+  private val collectTick = object : Runnable {
+    override fun run() {
+      val lbl = collectLabel ?: return
+      val remSec = ((collectEndMs - android.os.SystemClock.elapsedRealtime()) / 1000L).coerceAtLeast(0L)
+      if (remSec <= 0L) {
+        finishCollect(lbl)
+        return
+      }
+      counter.text = "${remSec} сек · $collectRows"
+      handler.postDelayed(this, 250L)
+    }
+  }
   private val report = Runnable {
     val result = trial ?: return@Runnable
     menu(when {
@@ -109,6 +128,9 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
     sensors?.unregisterListener(this)
     handler.removeCallbacks(timeout)
     handler.removeCallbacks(report)
+    handler.removeCallbacks(collectTick)
+    collectLabel = null
+    collectBuf = null
     trial = null
     training = null
     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -117,7 +139,20 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
     val profile = PinchProfile.decode(prefs.getString(SakuraPinchSensorService.PROFILE, null))
     label(note.ifBlank { if (profile == null) "Базовый профиль" else "Личный профиль" }, 12f)
     if (!SakuraLinkClient.latestTelemetry.watchGestureEnabled) label("Жест выключен на телефоне", 12f)
-    button("Калибровка", true) { prepare() }
+    button("Сбор ML-данных", true) { mlMenu() }
+    val mlOn = SakuraPinchSensorService.isMlEnabled(this)
+    button(if (mlOn) "Детектор: ML-модель" else "Детектор: классический") {
+      SakuraPinchSensorService.setMlEnabled(this, !mlOn)
+      menu()
+    }
+    if (mlOn) {
+      val thr = SakuraPinchSensorService.getMlThreshold(this)
+      button("Порог: ${SakuraPinchSensorService.thresholdLabel(thr)}") {
+        SakuraPinchSensorService.setMlThreshold(this, SakuraPinchSensorService.nextMlThreshold(thr))
+        menu()
+      }
+    }
+    button("Калибровка") { prepare() }
     button("Проверка движений") { testMovement(profile ?: PinchProfile()) }
     button("Телефон") { phone() }
     button("Приложения") { apps() }
@@ -208,6 +243,87 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
     }, "SakuraPhoneControl").start()
   }
 
+  private fun datasetFile(): java.io.File {
+    val dir = getExternalFilesDir(null) ?: filesDir
+    if (!dir.exists()) dir.mkdirs()
+    return java.io.File(dir, "pinch_dataset.csv")
+  }
+
+  private fun mlMenu(note: String = "") {
+    sensors?.unregisterListener(this)
+    handler.removeCallbacks(collectTick)
+    collectLabel = null
+    collectBuf = null
+    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    page()
+    val f = datasetFile()
+    val sizeKb = if (f.exists()) f.length() / 1024 else 0
+    label("Сбор ML-данных", 15f)
+    label(note.ifBlank { "Файл: ${sizeKb} КБ" }, 12f)
+    button("1. Щипки (30 сек)", true) { startCollect("pinch", 30_000L, "Мягкие двойные щипки раз в 2 сек") }
+    button("2. Клавиатура (20 сек)") { startCollect("typing", 20_000L, "Печатай обычно на клавиатуре") }
+    button("3. Рука / фон (20 сек)") { startCollect("idle", 20_000L, "Поправляй часы, двигай рукой") }
+    button("4. Ходьба / руль / быт (30 сек)") { startCollect("daily", 30_000L, "Ходьба, руль, двери, обычные дела") }
+    if (f.exists() && f.length() > 0) {
+      button("Очистить файл") {
+        f.delete()
+        mlMenu("Файл очищен")
+      }
+    }
+    button("Назад") { menu() }
+  }
+
+  private fun startCollect(label: String, durationMs: Long, hint: String) {
+    val mgr = sensors
+    val acc = mgr?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+    val gyro = mgr?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    val grav = mgr?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+    if (mgr == null || acc == null || gyro == null ||
+        !mgr.registerListener(this, gyro, 10_000) ||
+        !mgr.registerListener(this, acc, 10_000)) {
+      mlMenu("Датчики недоступны")
+      return
+    }
+    if (grav != null) mgr.registerListener(this, grav, 10_000)
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    collectLabel = label
+    collectSession = "${System.currentTimeMillis()}"
+    collectRows = 0
+    collectBuf = StringBuilder(65536)
+    collectEndMs = android.os.SystemClock.elapsedRealtime() + durationMs
+    page()
+    instruction = label(hint, 14f)
+    counter = label("${durationMs / 1000} сек · 0", 20f, Color.parseColor("#FFB4CC"))
+    button("Стоп и сохранить") { finishCollect(label) }
+    SakuraGestureDispatcher.vibrateShort(this, 45L)
+    android.util.Log.i("SakuraML", "Collect START label=$label dur=${durationMs}ms session=$collectSession")
+    handler.postDelayed(collectTick, 250L)
+  }
+
+  private fun finishCollect(label: String) {
+    sensors?.unregisterListener(this)
+    handler.removeCallbacks(collectTick)
+    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    val buf = collectBuf
+    val rows = collectRows
+    collectLabel = null
+    collectBuf = null
+    if (buf != null && rows > 0) {
+      val f = datasetFile()
+      val writeHeader = !f.exists() || f.length() == 0L
+      try {
+        f.appendText((if (writeHeader) "session,label,t_ms,ax,ay,az,gx,gy,gz,grx,gry,grz\n" else "") + buf.toString())
+        android.util.Log.i("SakuraML", "Collect SAVED label=$label rows=$rows path=${f.absolutePath}")
+      } catch (e: Exception) {
+        android.util.Log.e("SakuraML", "Collect save error", e)
+        mlMenu("Ошибка записи")
+        return
+      }
+    }
+    SakuraGestureDispatcher.vibratePattern(this, longArrayOf(0L, 40L, 50L, 65L))
+    mlMenu("Сохранено: $label ($rows)")
+  }
+
   private fun startSensors(): Boolean {
     val mgr = sensors
     val acc = mgr?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
@@ -242,7 +358,7 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
       instruction = label("Держите руку спокойно", 15f)
       counter = label("2 сек", 22f, Color.parseColor("#FFB4CC"))
       button("Отмена") { menu() }
-      handler.postDelayed(timeout, 45_000)
+      handler.postDelayed(timeout, 90_000)
     }
     button("Назад") { menu() }
   }
@@ -251,6 +367,27 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
     val t = event.timestamp / 1_000_000L
     if (android.os.SystemClock.elapsedRealtime() - t > 500L) return
     val v = event.values
+    val lbl = collectLabel
+    if (lbl != null) {
+      when (event.sensor.type) {
+        Sensor.TYPE_GYROSCOPE -> {
+          lastGyro[0] = v[0]; lastGyro[1] = v[1]; lastGyro[2] = v[2]
+        }
+        Sensor.TYPE_GRAVITY -> {
+          lastGrav[0] = v[0]; lastGrav[1] = v[1]; lastGrav[2] = v[2]
+        }
+        Sensor.TYPE_LINEAR_ACCELERATION -> {
+          val b = collectBuf ?: return
+          b.append(collectSession).append(',').append(lbl).append(',').append(t)
+            .append(',').append(v[0]).append(',').append(v[1]).append(',').append(v[2])
+            .append(',').append(lastGyro[0]).append(',').append(lastGyro[1]).append(',').append(lastGyro[2])
+            .append(',').append(lastGrav[0]).append(',').append(lastGrav[1]).append(',').append(lastGrav[2])
+            .append('\n')
+          collectRows++
+        }
+      }
+      return
+    }
     trial?.let { test ->
       val before = test.hits
       when (event.sensor.type) {
@@ -270,11 +407,21 @@ class PinchSettingsActivity : Activity(), SensorEventListener {
     if (session.stage == before && n == session.progress) return
     when (session.stage) {
       PinchCalibration.Stage.READY -> {
+        SakuraGestureDispatcher.vibratePattern(this, longArrayOf(0L, 45L, 50L, 75L))
         prefs.edit().putString(SakuraPinchSensorService.PROFILE, session.result!!.encode()).apply()
+        android.util.Log.i("SakuraPinch", "Calibration SAVED: ${session.result}")
         menu(session.message)
       }
-      PinchCalibration.Stage.FAILED -> menu(session.message)
+      PinchCalibration.Stage.FAILED -> {
+        SakuraGestureDispatcher.vibrateError(this)
+        android.util.Log.i("SakuraPinch", "Calibration FAILED: ${session.message}")
+        menu(session.message)
+      }
       else -> {
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, 60_000)
+        SakuraGestureDispatcher.vibrateShort(this, 30L)
+        android.util.Log.i("SakuraPinch", "Calibration ${session.stage}: ${session.progress}")
         instruction.text = session.message
         val goal = if (session.stage == PinchCalibration.Stage.LEARN) 5 else 2
         counter.text = "${session.progress} / $goal"
