@@ -508,12 +508,13 @@ async def _say_music_result(action, detail, dev_name, bot,
 async def handle_command_result(websocket, data, ctx) -> None:
     """Результат команды агента. Ответ на него — продолжение голосового
     хода, отправившего команду: его turn_id, вытеснен ход — без озвучки."""
-    from sakura_core.proto_mobile import accept_mic_result
+    from sakura_core.proto_mobile import accept_mic_result, notify_remote_result
     if (data.get("id") is not None and not isinstance(data["id"], str)
             or "device_id" in data and not isinstance(data["device_id"], str)):
         return
     if accept_mic_result(websocket, data):
         return
+    notify_remote_result(websocket, data)
     _cmd = st._pending_commands.get(data.get("id") or "") or {}
     tok = voice_turns.use(_cmd.get("turn"))
     try:
