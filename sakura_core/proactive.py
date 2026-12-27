@@ -274,13 +274,16 @@ async def _maintenance():
 
 
 async def proactive_loop():
-    from adapters.telegram import send_telegram_text
+    from adapters.telegram import bot, send_telegram_text
     from config import MASTER_ID
+    from sakura_core import personal_hints
 
     await asyncio.sleep(60)
     while True:
         try:
             result = await tick(lambda text: send_telegram_text(MASTER_ID, text))
+            if result == "idle":
+                await personal_hints.tick(bot)
             if result not in ("quiet", "deferred"):
                 await _maintenance()
         except Exception:

@@ -36,6 +36,7 @@ TOPIC_COOLDOWN = {
     "monitor_device":    2,
     "long_session":      6,
     "achievement":       1,
+    "preparation":      12,
 }
 
 NIGHT_SILENT_START = 2
@@ -107,6 +108,7 @@ def initiative_report(args=""):
     if _last_skip:
         lines.append("Последний пропуск с запуска: " + " · ".join(_last_skip))
     lines.append("Пример /initiative music -  (+ чаще, - реже, off отключить, reset сбросить).")
+    lines.append("Подсказки перед занятиями и сроками настраиваются отдельно через /hints.")
     return "\n".join(lines)
 
 

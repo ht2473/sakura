@@ -554,8 +554,10 @@ async def handle_voice_command(websocket, data, ctx) -> None:
         async def _speak(phrase):
             if ws_dev is not None:
                 await stream_tts_to_device(phrase, ws_dev, device_id or "laptop", literal=True)
-        from sakura_core import chat_hooks, errands
+        from sakura_core import chat_hooks, errands, personal_hints
         if await chat_hooks.on_voice_request(data, _speak):
+            return
+        if await personal_hints.voice(websocket, data, _speak):
             return
         if await errands.voice(websocket, data, _speak):
             return
