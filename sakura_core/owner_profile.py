@@ -14,6 +14,7 @@ from memory import db
 
 PERIODS = {"morning": "утром", "day": "днём", "evening": "вечером"}
 KINDS = {"daily": "сводка дня", "health": "нагрузка на ПК",
+         "project": "вернуться к проекту",
          "docs": "список названий документов", "app": "любимое приложение"}
 DEVICE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
 _PRIVATE = re.compile(
@@ -54,9 +55,18 @@ class Profile:
     habits: dict[str, str] = field(default_factory=dict)
     days: dict[str, list[int]] = field(default_factory=dict)
     quiet: dict[str, int] = field(default_factory=dict)
+    projects: dict[str, dict[str, str]] = field(default_factory=dict)
+    active: str = ""
 
     def __post_init__(self):
         slots = {f"{part}:{kind}" for part in PERIODS for kind in KINDS}
+        if (not isinstance(self.projects, dict) or len(self.projects) > 8
+                or (self.active != "" and self.active not in self.projects)
+                or any(not safe(name, 30) or not isinstance(item, dict)
+                       or not safe(item.get("topic"), 100)
+                       or any(k not in {"topic", "progress", "next"} or not safe(v, 100)
+                              for k, v in item.items()) for name, item in self.projects.items())):
+            raise ValueError("Повреждены данные проекта")
         if (type(self.paused) is not bool or type(self.learning) is not bool
                 or not isinstance(self.revision, str)
                 or any(name != "" and not DEVICE.fullmatch(name) for name in (self.pc, self.phone))

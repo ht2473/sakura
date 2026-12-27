@@ -66,6 +66,66 @@ def command(env, text):
     return ""
 
 
+def test_project_checkpoints_survive_switch_and_forget(env):
+    command(env, "/mine project диплом = солнечные панели")
+    command(env, "запомни прогресс собраны данные")
+    command(env, "запомни следующий шаг проверить расчёты")
+    command(env, "запомни проект ремонт по теме замена окон")
+    assert "данные" not in command(env, "/mine where")
+    command(env, "вернись к проекту диплом")
+    reply = command(env, "Сакура, на чём мы остановились?")
+    assert "собраны данные" in reply and "проверить расчёты" in reply
+    assert not transact(OWNER + 1).projects
+    assert not transact(OWNER).days
+    command(env, "/mine forget next")
+    assert "проверить расчёты" not in command(env, "/mine where")
+    command(env, "/mine pause")
+    assert "данные" not in command(env, "/mine where")
+    command(env, "забудь проект диплом")
+    command(env, "/mine resume")
+    assert not transact(OWNER).active and list(transact(OWNER).projects) == ["ремонт"]
+    command(env, "/mine clear")
+    assert not transact(OWNER).projects
+
+
+def test_project_materials_are_query_only_and_require_single_connected_pc(env, monkeypatch):
+    command(env, "/mine project диплом = энергия солнца")
+    connect("pc1", "documents.search")
+    connect("pc2", "documents.search")
+    monkeypatch.setattr(errands, "handle", AsyncMock(return_value=("OK", [])))
+    command(env, "/materials расчёты")
+    command(env, "/mine pc @pc1")
+    command(env, "/materials /send_doc отчёт")
+    command(env, "/materials @pc2 расчёты")
+    errands.handle.assert_not_awaited()
+    assert command(env, "найди материалы проекта расчёты") == "OK"
+    errands.handle.assert_awaited_once()
+    assert errands.handle.await_args.args[0] == Request("search", "энергия солнца расчёты", "pc1")
+    for text in ("/mine progress пароль 123456", "запомни прогресс C:/данные",
+                 "запомни следующий шаг отправь документ", "/materials паспорт"):
+        assert for_history(text) == "Личная настройка Сакуры"
+        command(env, text)
+    assert transact(OWNER).projects["диплом"] == {"topic": "энергия солнца"}
+
+
+def test_project_suggestion_is_private_and_expires_on_switch(env):
+    command(env, "/mine project диплом = финансовый анализ")
+    command(env, "/mine learn")
+    for day in range(3):
+        env.now = NOW + timedelta(days=day)
+        command(env, "/mine where")
+    env.now = NOW + timedelta(days=3)
+    assert asyncio.run(owner_habits.suggest(env.bot))
+    message = env.bot.send_message.await_args
+    assert "диплом" not in message.args[1] and "проект" in message.args[1]
+    env.call.data = message.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    command(env, "/mine project поездка = билеты на поезд")
+    asyncio.run(owner_memory.callback(env.call, env.bot))
+    assert "изменились" in env.bot.send_message.await_args.args[1]
+    command(env, "/mine stop")
+    assert not transact(OWNER).days
+
+
 def test_default_does_not_create_database_or_learn_without_permission(env):
     req = Request("pc.health")
     assert asyncio.run(owner_memory.resolve(req)) == req

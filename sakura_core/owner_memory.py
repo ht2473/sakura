@@ -18,10 +18,10 @@ from sakura_core.owner_profile import DEVICE, KINDS, PERIODS, safe, transact
 
 log = logging.getLogger("sakura.owner_memory")
 _DB_ERRORS = (sqlite3.Error, OSError, TypeError, ValueError, AttributeError, OverflowError)
-_PC = {"search", "watch_doc", "process", "pc.health", "pc.pair", "on_pc"}
+_PC = {"search", "semantic", "watch_doc", "process", "pc.health", "pc.pair", "on_pc"}
 _PHONE = {"phone.app", "phone.calendar", "phone.dial", "phone.photo", "phone.timer", "phone.alarm",
           "phone.volume", "phone.settings", "phone.media", "phone.file", "phone.navigate"}
-_COUNTS = {"daily": "daily", "pc.health": "health", "search": "docs", "phone.app": "app"}
+_COUNTS = {"daily": "daily", "pc.health": "health", "search": "docs", "phone.app": "app", "where": "project"}
 _NAMES = {"pc": "ПК", "phone": "Телефон", "app": "Приложение"}
 _PRIVATE = "Личная память приостановлена настройками приватности."
 _OFFLINE = "Не удалось открыть личную память. Попробуй позже."
@@ -31,9 +31,13 @@ _HELP = """Личная память
 /mine pc @pc и /mine phone @phone — выбрать подключённые устройства
 /mine app Telegram — приложение для /myapp
 /mine doc курсовая = презентация по физике — поиск по команде /mydoc курсовая
+/mine project диплом = солнечные панели — создать проект и выбрать его
+/mine progress собраны данные и /mine next проверить расчёты — две отдельные команды
+/mine where — на чём остановились. /materials [слова] — поиск по теме на ПК
+/mine use диплом, /mine leave, /mine forget project диплом
 /mine habit morning daily — предлагать сводку утром
 Время по Москве. morning 7–12, day 12–17, evening 17–22.
-Действия daily, health, docs, app. В каждом окне одна явная привычка.
+Действия daily, health, docs, app, project. В каждом окне одна явная привычка.
 /mine learn — учитывать частоту успешных действий для предложений
 /mine stop — остановить учёт и стереть счётчики
 /mine forget doc курсовая, /mine forget habit morning, /mine forget pc|phone|app
@@ -44,10 +48,15 @@ _PHRASES = {
     "приостанови личную память": "pause", "возобнови личную память": "resume",
     "учитывай частоту моих действий": "learn", "не учитывай частоту моих действий": "stop",
     "открой любимое приложение на телефоне": "myapp",
+    "на чём остановились": "where", "на чем остановились": "where",
+    "на чём мы остановились": "where", "на чем мы остановились": "where",
+    "выйди из проекта": "leave", "найди материалы проекта": "materials",
 }
 _PREFIX = re.compile(
-    r"^(?:/(?:mine|myapp|mydoc)\b|(?:запомни|забудь) (?:документ|основной пк|основной телефон|"
-    r"любимое приложение)\b|(?:найди|поищи) по метке\b)", re.IGNORECASE,
+    r"^(?:/(?:mine|myapp|mydoc|materials)\b|(?:запомни|забудь) (?:проект|документ|основной пк|основной телефон|"
+    r"прогресс|следующий шаг|"
+    r"любимое приложение)\b|(?:вернись к проекту|найди материалы проекта|на ч[её]м (?:мы )?остановились)\b|"
+    r"(?:найди|поищи) по метке\b)", re.IGNORECASE,
 )
 
 
@@ -68,7 +77,7 @@ def parse(text):
     if len(clean) > 250 or not clean.isprintable():
         return "help" if _PREFIX.match(clean) else None
     clean = " ".join(clean.split())
-    phrase = clean.casefold().rstrip(".!")
+    phrase = clean.casefold().rstrip(".!?")
     if phrase in _PHRASES:
         return _PHRASES[phrase]
     if match := re.fullmatch(r"(?:по )?(утрам|вечерам|днём|днем) предлагай "
@@ -81,10 +90,17 @@ def parse(text):
         return None
     if m := re.fullmatch(r"/mine(?: (.+))?", clean, re.IGNORECASE):
         return m[1] or "help"
-    if m := re.fullmatch(r"/(mydoc .+|myapp)", clean, re.IGNORECASE):
+    if m := re.fullmatch(r"/(mydoc .+|myapp|materials(?: .+)?)", clean, re.IGNORECASE):
         return m[1]
     if not clean.startswith("/"):
         clean = clean.rstrip(".!")
+    if m := re.fullmatch(r"запомни проект (.+?) по теме (.+)", clean, re.IGNORECASE):
+        return f"project {m[1]} = {m[2]}"
+    if m := re.fullmatch(r"(вернись к проекту|запомни прогресс|запомни следующий шаг|забудь проект|"
+                         r"найди материалы проекта) (.+)", clean, re.IGNORECASE):
+        verb = {"вернись к проекту": "use", "запомни прогресс": "progress", "запомни следующий шаг": "next",
+                "забудь проект": "forget project", "найди материалы проекта": "materials"}[m[1].casefold()]
+        return verb + " " + m[2]
     if m := re.fullmatch(r"запомни документ (.+?) как (.+)", clean, re.IGNORECASE):
         return f"doc {m[1]} = {m[2]}"
     if m := re.fullmatch(r"забудь документ (.+)", clean, re.IGNORECASE):
@@ -139,6 +155,8 @@ async def observe(req: Request):
             return False
         if kind == "docs" and not profile.docs:
             return False
+        if kind == "project" and not profile.active:
+            return False
         return owner == config.MASTER_ID and not blocked() and profile.observe(kind, datetime.now(MOSCOW))
 
     try:
@@ -167,7 +185,22 @@ def _show(profile):
             part, kind = slot.split(":")
             lines.append(f"{KINDS[kind].capitalize()} {PERIODS[part]} — дней до следующей подсказки: {until - today}")
     lines.extend(f"/mydoc {name} — {query}" for name, query in profile.docs.items())
+    lines.extend(f"/mine use {name}" + (" (выбран)" if name == profile.active else "") for name in profile.projects)
     return "\n".join(lines)
+
+
+def checkpoint(profile):
+    if profile.paused:
+        return _PRIVATE
+    if not profile.active:
+        return "Выбери проект через /mine use или создай через /mine project диплом = солнечные панели."
+    item = profile.projects[profile.active]
+    lines = [f"Проект «{profile.active}». Тема поиска — {item['topic']}."]
+    if "progress" in item:
+        lines.append("Остановились на этом — " + item["progress"] + ".")
+    if "next" in item:
+        lines.append("Следующий шаг — " + item["next"] + ".")
+    return "\n".join([*lines, "Найти материалы на ПК — /materials."])
 
 
 def _change(profile, command):
@@ -183,10 +216,35 @@ def _change(profile, command):
         return "Остановила учёт частоты и удалила счётчики."
     if profile.paused and verb != "forget":
         return "Личная память на паузе. Для продолжения — /mine resume."
+    if verb == "project":
+        name, _, topic = value.partition("=")
+        name, topic = name.strip().casefold(), topic.strip()
+        if not safe(name, 30) or not safe(topic, 100):
+            return "Нужны короткое название и тема проекта без путей, номеров, команд и секретов."
+        if name not in profile.projects and len(profile.projects) >= 8:
+            return "Сохранено 8 проектов. Удали ненужный через /mine forget project."
+        profile.projects.setdefault(name, {})["topic"] = topic
+        profile.active = name
+        return "Выбрала проект и запомнила тему. Проверить — /mine where."
+    if verb == "use":
+        if value.casefold() not in profile.projects:
+            return "Нет такого проекта. Проверь /mine show."
+        profile.active = value.casefold()
+        return "Переключилась на проект. Посмотреть заметки — /mine where."
+    if lower == "leave":
+        profile.active = ""
+        return "Вышла из проекта, заметки сохранены."
+    if verb in ("progress", "next"):
+        if not profile.active:
+            return checkpoint(profile)
+        if not safe(value, 100):
+            return "Нужна короткая заметка без путей, номеров, команд и секретов."
+        profile.projects[profile.active][verb] = value
+        return "Обновила заметку проекта. Проверить — /mine where."
     if lower == "learn":
         profile.learning = True
         return ("Буду учитывать дни и время суток для сводки, нагрузки ПК, поиска и любимого "
-                "приложения. Команды и имена файлов в счётчики не входят. Остановить — /mine stop.")
+                "приложения, просмотра проекта. Текст в счётчики не входит. Остановить — /mine stop.")
     if verb == "doc":
         name, _, query = value.partition("=")
         name, query = name.strip().casefold(), query.strip()
@@ -214,6 +272,12 @@ def _change(profile, command):
             setattr(profile, value.casefold(), "")
         elif slot == "doc" and name in profile.docs:
             del profile.docs[name]
+        elif slot == "project" and name in profile.projects:
+            del profile.projects[name]
+            if name == profile.active:
+                profile.active = ""
+        elif value.casefold() in ("progress", "next") and profile.active:
+            profile.projects[profile.active].pop(value.casefold(), None)
         elif slot == "habit" and name in profile.habits:
             del profile.habits[name]
         else:
@@ -242,6 +306,15 @@ async def _shortcut(profile, command, key, trusted):
             return "Сначала укажи приложение через /mine app."
         req = Request("phone.app", profile.app, profile.phone)
         feature = "phone.app"
+    elif command.partition(" ")[0].casefold() == "materials":
+        if not profile.active:
+            return checkpoint(profile)
+        extra = command.partition(" ")[2]
+        if extra and not safe(extra, 80):
+            return "Для уточнения нужны слова без команд, номеров и путей."
+        query = (profile.projects[profile.active]["topic"] + " " + extra).strip()
+        req = Request("search", query, profile.pc)
+        feature = "documents.search"
     else:
         query = profile.docs.get(command.partition(" ")[2].casefold())
         if not safe(query, 100):
@@ -270,13 +343,17 @@ async def _handle(command, *, key, trusted, private_chat):
     try:
         if lower == "clear":
             await asyncio.to_thread(transact, owner, clear=True)
-            return "Удалила личные настройки, названия документов, привычки и счётчики."
-        if lower in ("show", "myapp") or lower.startswith("mydoc "):
+            return "Удалила личные настройки, проекты, названия документов, привычки и счётчики."
+        if lower in ("show", "myapp", "where", "materials") or lower.startswith(("mydoc ", "materials ")):
             profile = await read()
             if profile is None or not trusted() or config.MASTER_ID != owner:
                 return _OFFLINE
             if lower == "show":
                 return _show(profile) if private_chat else _SHORT
+            if lower == "where":
+                if not private_chat:
+                    return "Заметки проекта доступны в личном чате по команде /mine where."
+                return checkpoint(profile)
             return await _shortcut(profile, command, key, trusted)
         if not _connected(command):
             return "Не вижу такого устройства с защищённым подключением владельца."
@@ -313,6 +390,8 @@ async def telegram(message, text, bot):
                               trusted=trusted, private_chat=True)
         with private_telegram_reply():
             await message.answer(reply, parse_mode=None)
+        if command.casefold() == "where" and trusted():
+            await observe(Request("where"))
     return True
 
 

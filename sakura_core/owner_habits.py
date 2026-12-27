@@ -21,12 +21,14 @@ from sakura_core.preparation import key
 
 log = logging.getLogger("sakura.owner_habits")
 PROMPTS = {
+    "project": "Показать, на чём остановились в текущем проекте?",
     "health": "Проверить нагрузку на ПК?",
     "daily": "Собрать сводку дня с расписанием и открытыми задачами?",
     "docs": "Показать твои названия для поиска документов?",
     "app": "Открыть любимое приложение на телефоне?",
 }
 LEARNED = {
+    "project": "ты возвращался к заметкам проекта. Показать, на чём остановились?",
     "health": "ты несколько раз просил проверить нагрузку на ПК. Проверить сейчас?",
     "daily": "ты несколько раз просил сводку дня. Собрать её сейчас?",
     "docs": "ты несколько раз искал документы. Показать сохранённые названия для поиска?",
@@ -58,6 +60,8 @@ def _peer(kind, profile):
 
 def _choice(profile, now):
     for kind in profile.choices(now):
+        if kind == "project" and not profile.active:
+            continue
         if (kind == "app" and not safe(profile.app, 60)) or (kind == "docs" and not profile.docs):
             continue
         session = ""
@@ -161,6 +165,8 @@ async def respond(call, bot):
                      else "Настройки изменились. Пауза не сохранена.")
         except owner_memory._DB_ERRORS:
             reply = "Не удалось сохранить паузу."
+    elif choice.kind == "project":
+        reply = owner_memory.checkpoint(profile)
     elif choice.kind == "docs":
         reply = "Названия для поиска\n" + "\n".join(f"/mydoc {name}" for name in profile.docs)
     else:
