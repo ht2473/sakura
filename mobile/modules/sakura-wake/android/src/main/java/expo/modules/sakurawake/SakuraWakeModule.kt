@@ -134,6 +134,10 @@ class SakuraWakeModule : Module() {
       }
     }
 
+    Function("configurePhoneFolder") {
+      PhoneFolderActivity.open(appContext.currentActivity)
+    }
+
     Function("configurePhoneActions") {
       val activity = appContext.currentActivity ?: return@Function false
       PhoneQuick.configure(activity)

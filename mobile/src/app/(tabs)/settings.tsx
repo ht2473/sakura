@@ -37,6 +37,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   configurePhoneActions,
+  configurePhoneFolder,
   isBackgroundServiceRunning,
   isIgnoringBatteryOptimizations,
   requestIgnoreBatteryOptimizations,
@@ -557,6 +558,21 @@ export default function SettingsScreen() {
                     }
                   }}>
                   <Text style={styles.secondaryActionText}>Выбрать действия без подтверждения</Text>
+                </Pressable>
+                <Text style={styles.toggleLabel}>Документы</Text>
+                <Text style={styles.toggleSub}>
+                  Поиск в выбранной папке и подпапках запускается только по вашему нажатию.
+                  Можно обойтись разовым выбором файлов.
+                </Text>
+                <Pressable
+                  style={({ pressed }) => [styles.secondaryActionBtn, pressed && styles.pressed]}
+                  onPress={() => {
+                    hapticTap();
+                    if (!configurePhoneFolder()) {
+                      Alert.alert('Выбор папки недоступен', 'Разблокируйте телефон и проверьте версию приложения.');
+                    }
+                  }}>
+                  <Text style={styles.secondaryActionText}>Папка для поиска документов</Text>
                 </Pressable>
                 {renderToggle(
                   'Звонки из Сакуры',

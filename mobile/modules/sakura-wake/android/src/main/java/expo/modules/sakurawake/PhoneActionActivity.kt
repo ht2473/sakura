@@ -28,6 +28,8 @@ class PhoneActionActivity : Activity() {
   private var checkingCall = false
   private var callSpeech: CallSpeech? = null
   private var searchDocumentText = false
+  @Volatile private var checkingDocuments = false
+  private var folderReader: PhoneFolder.Reader? = null
   private val expire = Runnable { close("Срок запроса истёк") }
   private val sessionCheck = object : Runnable {
     override fun run() {
@@ -44,18 +46,7 @@ class PhoneActionActivity : Activity() {
       PhoneRequest.TTL_MS - (SystemClock.elapsedRealtime() - request.created))
     val arg = request.arg
     when (request.action) {
-      "phone.file" -> {
-        if (arg == "*") confirm("Выбор документов", "Выберите до 20 документов для просмотра или отправки.") {
-          pickDocuments()
-        }
-        else dialog = prompt("Поиск по запросу «$arg»")
-          .setMessage("Выберите до 20 документов. Поиск по содержимому выполняется на телефоне. Поддерживаются текстовые файлы, DOCX, XLSX, PPTX, ODT и ODS.")
-          .setPositiveButton("Имена") { _, _ -> pickDocuments() }
-          .setNeutralButton("Имена и текст") { _, _ ->
-            searchDocumentText = true
-            pickDocuments()
-          }.showPrivate()
-      }
+      "phone.file" -> fileOptions()
       "phone.app" -> chooseApp(arg)
       "phone.settings" -> confirm("Открыть настройки · ${PhoneRequest.settings.getValue(arg)}?") {
         launch(PhoneTools.settings(this, arg))
@@ -111,6 +102,15 @@ class PhoneActionActivity : Activity() {
 
   override fun onPause() {
     callSpeech?.cancel()
+    if (checkingDocuments) {
+      checkingDocuments = false
+      finish()
+    }
+    folderReader?.let {
+      it.cancel()
+      folderReader = null
+      finish()
+    }
     // Never initiate a call from a now-background Activity after a slow Contacts lookup.
     if (checkingCall && !isFinishing) finish()
     window.decorView.removeCallbacks(sessionCheck)
@@ -200,6 +200,10 @@ class PhoneActionActivity : Activity() {
   override fun onActivityResult(code: Int, result: Int, data: Intent?) {
     super.onActivityResult(code, result, data)
     if (!active()) return
+    if (code == FOLDER && request.action == "phone.file") {
+      if (result == RESULT_OK) return fileOptions()
+      return manualOptions()
+    }
     if (code == DOCUMENTS && request.action == "phone.file") {
       if (result != RESULT_OK || data == null) return finish()
       return chooseDocument(data)
@@ -220,6 +224,111 @@ class PhoneActionActivity : Activity() {
     if (number != null) confirmNumber(number) else close("У контакта нет подходящего номера")
   }
 
+  private fun fileOptions() {
+    val folder = PhoneFolder.selection(this) ?: return manualOptions()
+    if (!PhoneFolder.available(this, folder)) return folderUnavailable()
+    val browse = request.arg == "*"
+    val title = if (browse) "Недавние документы" else "Поиск · «${request.arg}»"
+    val builder = prompt(title + "\n" + folder.root)
+    val items = if (browse) arrayOf("Недавние в папке", "Выбрать вручную")
+      else arrayOf("В папке по имени и дате", "В папке по имени, дате и тексту", "Выбрать вручную")
+    dialog = builder.setItems(items) { _, i ->
+      when {
+        i == items.lastIndex -> manualOptions()
+        else -> readFolder(folder, "Ищу документы…", { it.search(i == 1) }) { showFolder(folder, it) }
+      }
+    }.showPrivate()
+  }
+
+  private fun manualOptions() {
+    if (!active()) return
+    if (request.arg == "*") return confirm("Выбор документов",
+      "Выберите до 20 документов для просмотра или отправки.") { pickDocuments() }
+    dialog = prompt("Поиск по запросу «${request.arg}»")
+      .setMessage("Выберите до 20 документов. Поиск по содержимому выполняется на телефоне. " +
+        "Для поиска без ручного выбора подключите папку в настройках Сакуры.")
+      .setPositiveButton("Имена") { _, _ -> pickDocuments() }
+      .setNeutralButton("Имена и текст") { _, _ ->
+        searchDocumentText = true
+        pickDocuments()
+      }.showPrivate()
+  }
+
+  private fun folderUnavailable() {
+    dialog = prompt("Не удалось проверить папку или документ")
+      .setMessage("Возможно, файл изменился или доступ потерян. Проверьте папку в настройках Сакуры.")
+      .setPositiveButton("Вручную") { _, _ -> manualOptions() }
+      .setNeutralButton("Настроить") { _, _ ->
+        if (active()) startActivityForResult(Intent(this, PhoneFolderActivity::class.java), FOLDER)
+      }.showPrivate()
+  }
+
+  private fun <T : Any> readFolder(folder: PhoneFolder.Selection, title: String,
+                                  work: (PhoneFolder.Reader) -> T?, ready: (T) -> Unit) {
+    if (!active() || folderReader != null) return
+    val reader = PhoneFolder.Reader(applicationContext, folder, request)
+    folderReader = reader
+    dialog = prompt(title).showPrivate()
+    val timeout = Runnable {
+      if (folderReader === reader) {
+        folderReader = null
+        reader.cancel()
+        dialog?.dismiss()
+        if (active()) folderUnavailable()
+      }
+    }
+    window.decorView.postDelayed(timeout, 16_000)
+    Thread({
+      val value = runCatching { work(reader) }.getOrNull()
+      runOnUiThread {
+        window.decorView.removeCallbacks(timeout)
+        if (folderReader !== reader || !active()) return@runOnUiThread
+        folderReader = null
+        dialog?.dismiss()
+        if (value == null || !reader.current() || !PhoneFolder.available(this, folder)) folderUnavailable()
+        else ready(value)
+      }
+    }, "SakuraFolder").start()
+  }
+
+  private fun showFolder(folder: PhoneFolder.Selection, result: FolderSearch.Result,
+                         recent: Boolean = request.arg == "*") {
+    val rows = result.hits.map {
+      val size = it.entry.bytes?.let { n -> android.text.format.Formatter.formatFileSize(this, n) } ?: "—"
+      val date = it.entry.modified?.let { ms -> PhoneRequest.dayFormat().format(java.util.Date(ms)) } ?: "—"
+      val where = if (it.match == PhoneDocumentText.Match.CONTENT) " · текст" else ""
+      "${it.entry.id.removePrefix(folder.root + "/")}\n$date · $size$where"
+    }
+    val title = buildString {
+      append(when {
+        rows.isEmpty() -> "Совпадений нет"
+        recent -> "Недавние документы"
+        else -> "Выберите документ"
+      })
+      if (result.limited) append("\nПоиск ограничен")
+      if (result.unchecked > 0) append("\nБез проверки текста · ${result.unchecked}")
+    }
+    val builder = prompt(title).setNeutralButton("Вручную") { _, _ -> manualOptions() }
+    if (!recent) builder.setPositiveButton("Недавние") { _, _ ->
+      readFolder(folder, "Ищу недавние документы…", { it.search(false, recent = true) }) {
+        showFolder(folder, it, recent = true)
+      }
+    }
+    if (rows.isNotEmpty()) builder.setItems(rows.toTypedArray()) { _, i ->
+      if (!active()) return@setItems
+      val file = result.hits[i].entry
+      fun open(share: Boolean) {
+        readFolder(folder, "Проверяю документ…", { it.recheck(file) }) {
+          launch(PhoneTools.openDocument(it, share))
+        }
+      }
+      dialog = prompt("Действие с документом").setMessage(folder.root + "/" + rows[i])
+        .setPositiveButton("Открыть") { _, _ -> open(false) }
+        .setNeutralButton("Поделиться") { _, _ -> open(true) }.showPrivate()
+    }
+    dialog = builder.showPrivate()
+  }
+
   private fun pickDocuments() {
     if (!active()) return
     try {
@@ -235,13 +344,16 @@ class PhoneActionActivity : Activity() {
     val uris = if (clip == null) listOfNotNull(data.data)
     else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
     dialog = prompt("Проверяю документы…").showPrivate()
+    checkingDocuments = true
     Thread({
+      fun reading() = checkingDocuments && !isFinishing && !isDestroyed &&
+        SakuraNativeTransport.isPhoneRequestActive(request)
       val docs = uris.distinct().mapNotNull { uri ->
-        if (isFinishing || isDestroyed) return@Thread
-        if (!SakuraNativeTransport.isPhoneRequestActive(request)) return@Thread
-        runCatching { PhoneTools.document(this, uri, request.arg, searchDocumentText) }.getOrNull()
+        if (!reading()) return@Thread
+        runCatching { PhoneTools.document(this, uri, request.arg, searchDocumentText, ::reading) }.getOrNull()
       }.sortedBy { it.match }
       runOnUiThread {
+        checkingDocuments = false
         if (!active()) return@runOnUiThread
         dialog?.dismiss()
         if (docs.isEmpty()) return@runOnUiThread close("Нет доступных документов")
@@ -454,5 +566,6 @@ class PhoneActionActivity : Activity() {
     private const val PICK = 42
     private const val PHOTOS = 43
     private const val DOCUMENTS = 44
+    private const val FOLDER = 45
   }
 }

@@ -36,7 +36,7 @@ class PhoneRequestTest {
   }
 
   @Test fun settingsAndPlaybackAreAllowlisted() {
-    listOf("wifi", "bluetooth", "notifications", "sound", "battery").forEach {
+    listOf("wifi", "bluetooth", "notifications", "sound", "battery", "storage", "apps", "display", "location").forEach {
       assertNotNull(parse(msg(it, "phone.settings")))
       assertNull(parse(msg(it, "phone.media")))
     }

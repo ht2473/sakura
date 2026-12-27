@@ -250,6 +250,7 @@ object SakuraNativeTransport {
       }
       if (connChanged) {
         PhoneQuick.revoke(appCtx)
+        PhoneFolder.disconnect(appCtx)
         Log.i(TAG, "Synced native transport config CHANGED (url=${next.url.take(36)}, noise=${next.hasNoiseKeys}, device=${next.deviceId})")
       } else {
         Log.d(TAG, "Synced native transport config unchanged (connected=$isConnected, registered=$isRegistered)")
@@ -728,7 +729,10 @@ object SakuraNativeTransport {
                 synchronized(stateLock) {
                   if (gen != connGen.get()) return
                   if (config.serverPubB64 != newPub) {
-                    appContext?.let { PhoneQuick.revoke(it) }
+                    appContext?.let {
+                      PhoneQuick.revoke(it)
+                      PhoneFolder.disconnect(it)
+                    }
                     resetPhoneRequestsLocked()
                   }
                   config = config.copy(serverPubB64 = newPub)
@@ -877,7 +881,10 @@ object SakuraNativeTransport {
           lastMasterFlag = if (msg.has("master")) msg.optBoolean("master") else null
           val assignedId = msg.optString("device_id", "").trim()
           if (assignedId.isNotBlank() && assignedId != config.deviceId) {
-            appContext?.let { PhoneQuick.revoke(it) }
+            appContext?.let {
+              PhoneQuick.revoke(it)
+              PhoneFolder.disconnect(it)
+            }
             config = config.copy(deviceId = assignedId)
             appContext?.let { saveConfigLocked(it, config) }
             assignedChanged = assignedId

@@ -35,6 +35,13 @@
 
   <application>
     <activity
+      android:name=".PhoneFolderActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:theme="@android:style/Theme.Material.Dialog.NoActionBar"
+      android:configChanges="orientation|screenSize|keyboardHidden" />
+
+    <activity
       android:name=".PhoneActionActivity"
       android:exported="false"
       android:excludeFromRecents="true"

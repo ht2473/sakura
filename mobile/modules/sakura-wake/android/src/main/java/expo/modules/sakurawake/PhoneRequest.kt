@@ -21,7 +21,7 @@ internal data class PhoneRequest(
       "phone.message" to "Открыть черновик SMS",
       "phone.photo" to "Сверить дату съёмки",
       "phone.app" to "Открыть приложение",
-      "phone.file" to "Выбрать документ",
+      "phone.file" to "Найти или выбрать документ",
       "phone.volume" to "Настроить громкость",
       "phone.media" to "Управление воспроизведением",
       "phone.settings" to "Открыть настройки телефона",
@@ -30,7 +30,8 @@ internal data class PhoneRequest(
     )
     val features = titles.keys
     val settings = mapOf("wifi" to "Wi-Fi", "bluetooth" to "Bluetooth",
-      "notifications" to "Уведомления", "sound" to "Звук", "battery" to "Батарея")
+      "notifications" to "Уведомления", "sound" to "Звук", "battery" to "Батарея",
+      "storage" to "Хранилище", "apps" to "Приложения", "display" to "Экран", "location" to "Местоположение")
     val media = mapOf("play" to "Воспроизвести", "pause" to "Пауза",
       "next" to "Следующий трек", "previous" to "Предыдущий трек")
     private val job = Regex("job_[A-Za-z0-9._:-]{1,120}")
@@ -104,7 +105,7 @@ internal data class PhoneRequest(
     }
 
     private val separator = Regex("[^\\p{L}0-9]+")
-    private fun words(value: String) =
+    internal fun words(value: String) =
       value.lowercase().replace('ё', 'е').split(separator).filter(String::isNotEmpty)
 
     /** Declensions only affect the suggestions. The owner always picks the actual number. */

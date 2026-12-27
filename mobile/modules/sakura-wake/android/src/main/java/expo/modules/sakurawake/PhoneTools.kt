@@ -21,6 +21,10 @@ internal object PhoneTools {
     "bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
     "sound" -> Intent(Settings.ACTION_SOUND_SETTINGS)
     "battery" -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
+    "storage" -> Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+    "apps" -> Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)
+    "display" -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+    "location" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
     "notifications" -> when {
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS)
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -84,7 +88,7 @@ internal object PhoneTools {
   data class Document(val uri: Uri, val mime: String, val name: String, val size: Long?,
                       val match: PhoneDocumentText.Match)
 
-  private val supported = setOf("text/plain", "text/csv", "text/markdown", "application/pdf",
+  val supported = setOf("text/plain", "text/csv", "text/markdown", "application/pdf",
     "application/msword", "application/vnd.ms-powerpoint", "application/vnd.ms-excel",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -95,7 +99,7 @@ internal object PhoneTools {
     .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, supported.toTypedArray())
     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
 
-  fun document(context: Context, uri: Uri, query: String, searchText: Boolean): Document? {
+  fun document(context: Context, uri: Uri, query: String, searchText: Boolean, running: () -> Boolean): Document? {
     if (uri.scheme != "content" || !DocumentsContract.isDocumentUri(context, uri)) return null
     val resolver = context.contentResolver
     val mime = resolver.getType(uri)?.takeIf { it in supported } ?: return null
@@ -109,11 +113,11 @@ internal object PhoneTools {
       val size = if (it.isNull(1)) null else it.getLong(1).takeIf { bytes -> bytes >= 0 }
       val match = when {
         query == "*" || PhoneRequest.matchesLabel(query, name) -> PhoneDocumentText.Match.NAME
-        !searchText -> PhoneDocumentText.Match.NONE
+        !searchText || !running() -> PhoneDocumentText.Match.NONE
         !PhoneDocumentText.supports(mime) || (size != null && size > PhoneDocumentText.MAX_BYTES) ->
           PhoneDocumentText.Match.UNCHECKED
         else -> runCatching {
-          resolver.openInputStream(uri)?.use { input -> PhoneDocumentText.scan(input, mime, query) }
+          resolver.openInputStream(uri)?.use { input -> PhoneDocumentText.scan(input, mime, query, running = running) }
         }.getOrNull() ?: PhoneDocumentText.Match.UNCHECKED
       }
       Document(uri, mime, name, size, match)
