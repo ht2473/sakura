@@ -10,9 +10,19 @@ from PIL import Image, ImageGrab
 
 from desktop.core import guided_task as gt
 from desktop.core.agent import Agent
+from desktop.core.control import registry
+from desktop.core.platform import guided_uia as gui
 from desktop.core.platform import uia
 from desktop.core.server_link import ServerLink
 from desktop.core.vision_capture import VisionCapture
+
+
+def element(role, name, **updates):
+    attrs = dict(CurrentName=name, CurrentControlType=role, CurrentIsOffscreen=False, CurrentIsEnabled=True,
+                 CurrentIsPassword=False, CurrentBoundingRectangle=NS(left=1, top=1, right=80, bottom=22),
+                 pattern=Mock(CurrentIsReadOnly=False, CurrentIsSelected=False, CurrentToggleState=0))
+    attrs.update(updates)
+    return NS(**attrs)
 
 
 @pytest.fixture
@@ -29,6 +39,14 @@ def pc(monkeypatch):
     scene.grab = Mock(side_effect=lambda *, window: Image.new("RGB", (450, 320), scene.color))
     monkeypatch.setattr(ImageGrab, "grab", scene.grab)
     monkeypatch.setattr(uia, "focused_is_password", lambda: scene.password)
+    monkeypatch.setattr(gui, "has_password", lambda hwnd: False)
+    scene.elements = [element(50004, "Поиск"), element(50000, "Справка")]
+    monkeypatch.setattr(gui, "_elements", lambda hwnd: iter(scene.elements))
+    monkeypatch.setattr(uia, "_gen", Mock())
+    monkeypatch.setattr(uia, "_pattern", lambda el, pid, iface: el.pattern)
+    monkeypatch.setattr(uia, "client", Mock(side_effect=AssertionError("real desktop")))
+    monkeypatch.setattr(gt.Ctx, "default", lambda: gt.Ctx(platform=NS(foreground_window=lambda: scene.win)))
+    monkeypatch.setattr(registry, "_limiter", gt.safety.RateLimiter())
     monkeypatch.setitem(gt.safety.PAUSED, "on", False)
     monkeypatch.setattr(gt.control, "execute", Mock(side_effect=AssertionError("unexpected OS command")))
 
@@ -140,17 +158,17 @@ def test_already_done_is_not_an_action(pc):
     gt.control.execute.assert_not_called()
 
 
-def test_exact_visible_enabled_unique(monkeypatch):
-    element = NS(CurrentName="More", CurrentIsOffscreen=False, CurrentIsEnabled=True, CurrentIsPassword=False)
-    elements = [element]
-    monkeypatch.setattr(uia, "_descendants", lambda: iter(elements))
-    assert gt._exact("mo") is None
-    assert gt._exact("more") is element
-    elements.append(element)
-    assert gt._exact("more") is None
-    elements.pop()
-    element.CurrentIsPassword = True
-    assert gt._exact("more") is None
+def test_exact_visible_enabled_unique(pc):
+    button = element(50000, "More")
+    pc.elements = [button]
+    assert gui._unique(5, gui.Target("", "mo")) is None
+    assert gui._unique(5, gui.Target("", "more")) == (gui.Target("button", "More"), button)
+    pc.elements.append(button)
+    with pytest.raises(gt.Stopped, match="несколько"):
+        gui._unique(5, gui.Target("", "more"))
+    pc.elements.pop()
+    button.CurrentIsPassword = True
+    assert gui._unique(5, gui.Target("", "more")) is None
 
 
 @pytest.mark.parametrize("direction,amounts", [("down", (2, 3)), ("right", (3, 2)), ("up", (2, 0)), ("left", (0, 2))])
@@ -167,3 +185,228 @@ def test_scroll_uses_windows_amounts_and_guard(monkeypatch, direction, amounts):
     el.CurrentIsOffscreen = True
     assert not uia.scroll(direction, guard=guard)
     pattern.Scroll.assert_called_once()
+
+
+@pytest.mark.parametrize("role,code", [("tab", 50019), ("item", 50007)])
+def test_select_unique_role_after_rebuild(pc, monkeypatch, role, code):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    original = element(code, "Вид")
+    current = element(code, "Вид")
+    selected = element(code, "Вид")
+    selected.pattern.CurrentIsSelected = True
+    other = element(50000, "Вид")
+    pc.elements = [original, other]
+    pc.actions = [dict(type="click", target=f"[{role}] Вид"), dict(type="done")]
+
+    def approve(kind, arg):
+        if kind == "computer.element":
+            assert "Вид" in arg
+            pc.elements = [current, other]
+        return True
+
+    def replace():
+        # После Select дерево на один запрос пусто. Повторять можно лишь чтение.
+        monkeypatch.setattr(gui, "_elements", Mock(side_effect=[[], [other, selected]]))
+
+    pc.agent.confirmations.ask.side_effect = approve
+    current.pattern.Select.side_effect = replace
+    assert run(pc)["status"] == "done"
+    original.pattern.Select.assert_not_called()
+    current.pattern.Select.assert_called_once()
+    other.pattern.Invoke.assert_not_called()
+    assert pc.sent[1]["history"][0]["result"] == "выбор проверен"
+    assert pc.agent.confirmations.ask.await_count == 2
+
+
+@pytest.mark.parametrize("role,code", [("button", 50000), ("menu", 50011), ("link", 50005)])
+def test_invoke_needs_frame_change(pc, monkeypatch, role, code):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    control = element(code, "Справка")
+    control.pattern.Invoke.side_effect = lambda: setattr(pc, "color", "blue")
+    pc.elements = [control]
+    pc.actions = [dict(type="click", target=f"[{role}] Справка"), dict(type="done")]
+    assert run(pc)["status"] == "done"
+    control.pattern.Invoke.assert_called_once()
+    assert pc.sent[1]["history"][0]["result"] == "done"
+
+
+@pytest.mark.parametrize("desired,initial", [("check", 0), ("uncheck", 1)])
+def test_check_state_even_with_unchanged_thumbnail(pc, monkeypatch, desired, initial):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    box = element(50002, "Перенос строк")
+    box.pattern.CurrentToggleState = initial
+    box.pattern.Toggle.side_effect = lambda: setattr(box.pattern, "CurrentToggleState", 1 - initial)
+    pc.elements = [box]
+    pc.actions = [dict(type="click", target=f"[{desired}] Перенос строк"), dict(type="done")]
+    assert run(pc)["status"] == "done"
+    box.pattern.Toggle.assert_called_once()
+    assert pc.sent[0]["screenshot"] == pc.sent[1]["screenshot"]
+    assert pc.sent[1]["history"][0]["result"] == ("флажок снят" if initial else "флажок включён")
+    label = pc.agent.confirmations.ask.await_args.args[1]
+    assert ("Снять" if initial else "Включить") in label
+
+
+@pytest.mark.parametrize("change", ["disabled", "password", "hidden", "duplicate", "changed", "focus", "pause"])
+def test_never_use_stale_control_after_approval(pc, monkeypatch, change):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    box = element(50002, "Перенос строк")
+    pc.elements = [box]
+    pc.actions = [dict(type="click", target="[check] Перенос строк")]
+
+    def approve(kind, arg):
+        if kind == "computer.element":
+            if change == "disabled":
+                box.CurrentIsEnabled = False
+            elif change == "password":
+                box.CurrentIsPassword = True
+            elif change == "hidden":
+                box.CurrentIsOffscreen = True
+            elif change == "duplicate":
+                pc.elements.append(box)
+            elif change == "changed":
+                box.CurrentName = "Отправить"
+            elif change == "focus":
+                pc.win["hwnd"] += 1
+            elif change == "pause":
+                monkeypatch.setitem(gt.safety.PAUSED, "on", True)
+        return True
+
+    pc.agent.confirmations.ask.side_effect = approve
+    assert run(pc)["status"] == "failed"
+    assert pc.agent.confirmations.ask.await_count == 2
+    box.pattern.Toggle.assert_not_called()
+
+
+@pytest.mark.parametrize("state", [1, 2])
+def test_no_blind_toggle(pc, monkeypatch, state):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    box = element(50002, "Нумерация")
+    box.pattern.CurrentToggleState = state
+    pc.elements = [box]
+    pc.actions = [dict(type="click", target="[check] Нумерация")]
+    assert "флаж" in run(pc)["detail"]
+    box.pattern.Toggle.assert_not_called()
+
+
+@pytest.mark.parametrize("target", ["Нумерация", "[item] Нумерация", "[check] Нум", "[wrong] Нумерация",
+                                    "[edit] Нумерация", "[button] Отправить", "[button] Опубликовать",
+                                    "[button] Run", "[link] Войти", "[button] ОК"])
+def test_no_blind_action(pc, target):
+    pc.elements = [element(50002, "Нумерация")]
+    pc.actions = [dict(type="click", target=target)]
+    assert run(pc)["status"] == "failed"
+    assert pc.agent.confirmations.ask.await_count == 1
+    gt.control.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("value", ["ghp-abcd", "1234 5678 9012 3456", "javascript:alert(1)", "cmd.exe"])
+def test_do_not_type_credentials_or_commands(pc, value):
+    pc.actions = [dict(type="type", target="[edit] Поиск", text=value)]
+    assert run(pc)["status"] == "failed"
+    gt.control.execute.assert_not_called()
+    assert value not in str(pc.agent.confirmations.ask.await_args_list)
+
+
+@pytest.mark.parametrize("failure", [False, "write", "verify"])
+def test_verify_input_without_recording_or_replaying_text(pc, monkeypatch, failure):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    field = element(50004, "", CurrentLabeledBy=element(50020, "Поиск"))
+    pc.elements = [field]
+    value = "летний маршрут"
+    pc.actions = [dict(type="type", target="[edit] Поиск", text=value), dict(type="done")]
+    if failure == "write":
+        field.pattern.SetValue.side_effect = OSError(value)
+    elif not failure:
+        field.pattern.SetValue.side_effect = lambda text: setattr(field.pattern, "CurrentValue", text)
+    result = run(pc)
+    assert result["status"] == ("failed" if failure else "done")
+    field.pattern.SetValue.assert_called_once_with(value)
+    assert value not in str(result) + str(pc.sent) + str(gt.safety.recent())
+    assert value in pc.agent.confirmations.ask.await_args.args[1]
+    if failure:
+        assert len(pc.sent) == 1
+
+
+def test_no_frame_with_unfocused_password(pc, monkeypatch):
+    monkeypatch.setattr(gui, "has_password", lambda hwnd: True)
+    assert "защищённое поле" in run(pc)["detail"]
+    pc.grab.assert_not_called()
+    assert not pc.sent
+
+
+def test_stale_tree_once_before_approval(pc, monkeypatch):
+    monkeypatch.setattr(gui, "_elements", Mock(side_effect=[OSError("stale"), pc.elements]))
+    assert gui.prepare(5, gui.Target("", "Справка"), Mock()) == gui.Target("button", "Справка")
+    assert gui._elements.call_count == 2
+    pc.elements[1].pattern.Invoke.assert_not_called()
+
+
+def test_no_partial_or_ambiguous_choice(pc):
+    pc.elements = [element(50000, "Вид"), element(50019, "Вид")]
+    pc.actions = [dict(type="click", target="Вид")]
+    assert "несколько" in run(pc)["detail"]
+    gt.control.execute.assert_not_called()
+
+
+def test_guided_scroll_does_not_guess_region(pc, monkeypatch):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    regions = [element(50033, "Страница"), element(50033, "Каталог")]
+    descendants = Mock(return_value=regions)
+    monkeypatch.setattr(uia, "_descendants", descendants)
+    pc.actions = [dict(type="scroll", target="down")]
+    assert "области для прокрутки" in run(pc)["detail"]
+    descendants.assert_called_once_with(pc.win["hwnd"])
+    for region in regions:
+        region.pattern.Scroll.assert_not_called()
+
+
+def test_ctrl_f_rechecks_foreground_after_loading_keyboard(pc, monkeypatch):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    keys = Mock()
+
+    class Keyboard:
+        @property
+        def hotkey(self):
+            pc.win["hwnd"] += 1
+            return keys
+
+    monkeypatch.setattr(gt.Ctx, "default",
+                        lambda: gt.Ctx(platform=NS(foreground_window=lambda: pc.win), keyboard=Keyboard()))
+    pc.actions = [dict(type="key", text="ctrl+f")]
+    assert run(pc)["status"] == "failed"
+    keys.assert_not_called()
+
+
+def test_no_replay_with_different_spelling(pc, monkeypatch):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    button = pc.elements[1]
+    button.pattern.Invoke.side_effect = lambda: setattr(pc, "color", "blue")
+    pc.actions = [dict(type="click", target="Справка"), dict(type="click", target="[button] справка")]
+    assert "повтор" in run(pc)["detail"]
+    button.pattern.Invoke.assert_called_once()
+
+
+def test_limit_must_not_hide_duplicate(monkeypatch):
+    client = Mock()
+    root = client.ElementFromHandle.return_value
+    root.FindAll.return_value.Length = uia._SCAN_LIMIT + 1
+    monkeypatch.setattr(uia, "client", lambda: client)
+    with pytest.raises(gt.Stopped, match="слишком много"):
+        list(gui._elements(55))
+    client.ElementFromHandle.assert_called_once_with(55)
+    root.FindAll.return_value.GetElement.assert_not_called()
+
+
+@pytest.mark.parametrize("event", ["focus", "pause"])
+def test_guard_rechecks_after_slow_com_call(pc, monkeypatch, event):
+    def change():
+        if event == "focus":
+            pc.win["hwnd"] += 1
+        else:
+            monkeypatch.setitem(gt.safety.PAUSED, "on", True)
+        return False
+
+    monkeypatch.setattr(uia, "focused_is_password", change)
+    assert run(pc)["status"] == "failed"
+    pc.agent.confirmations.ask.assert_not_called()
+    pc.grab.assert_not_called()

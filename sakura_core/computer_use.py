@@ -40,8 +40,11 @@ PROMPT = """Ты управляешь компьютером Мастера по
 
 Выбери ОДНО следующее действие и ответь ТОЛЬКО JSON:
 {{"type": "click|type|scroll|key|done|fail", "target": "...", "text": "...", "reason": "..."}}
-- click: target — видимая подпись кнопки/поля/ссылки, как на экране;
-- type: target — точная видимая подпись поля, text — полная замена текста;
+- click: в target укажи роль и точную видимую подпись, например [button] Далее, [link] Справка,
+  [tab] Вид, [item] Отчёты или [menu] Файл. Для флажка задай нужное состояние явно,
+  [check] Перенос строк для включения, [uncheck] Перенос строк для выключения.
+- type: target — [edit] и точная видимая подпись поля, text — полная замена текста.
+  Кроме флажков допустима одна подпись. Если выбор неоднозначен, верни fail.
 - scroll: target — down|up|left|right;
 - key: text — только ctrl+f для поиска;
 - done: результат виден на последнем кадре; fail: цель недостижима, неоднозначна или опасна.
@@ -71,7 +74,7 @@ def _history_text(history: list) -> str:
 
 def parse_action(raw: str) -> dict:
     """Ответ модели → действие; мусор и неизвестный тип → fail."""
-    m = re.search(r"\{.*\}", raw or "", re.S)
+    m = re.search(r"\{.*\}", raw or "", re.DOTALL)
     if not m:
         return _fail("модель не дала действие")
     try:
@@ -90,8 +93,8 @@ def parse_action(raw: str) -> dict:
 async def _send(ws, obj: dict) -> None:
     try:
         await ws.send(json.dumps(obj, ensure_ascii=False))
-    except Exception as e:
-        log.debug(f"[computer_step] ответ не отправлен: {type(e).__name__}: {e}")
+    except Exception as e:  # noqa: BLE001 — сбои разных реализаций сокета, команду не повторяем
+        log.debug(f"[computer_step] ответ не отправлен: {type(e).__name__}")
 
 
 async def handle(websocket, data: dict) -> None:
@@ -145,6 +148,7 @@ async def handle(websocket, data: dict) -> None:
         return
 
     from google.genai import types as T
+
     from sakura_core.llm import generate
     try:
         raw = await generate(
@@ -153,7 +157,7 @@ async def handle(websocket, data: dict) -> None:
             chain=config.VISION_MODEL_CHAIN, max_tokens=200, temperature=0.0,
             safety=False, thinking=False, response_mime_type="application/json")
         action = parse_action(raw)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — ошибки провайдера прерывают сценарий без нового действия
         log.error(f"[computer_step] {device_id}: модель: {type(e).__name__}")
         action = _fail("модель недоступна")
     finally:

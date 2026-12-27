@@ -9,20 +9,30 @@ from desktop.core import control
 from desktop.core import results as R
 from desktop.core.control import safety
 from desktop.core.control.registry import Ctx
+from desktop.core.platform import guided_uia
+from desktop.core.platform.guided_uia import Stopped, Target
 from desktop.core.vision_capture import changed, fingerprint, is_black
 from desktop.core.vision_privacy import is_private
 
 MAX_STEPS = 12
 MAX_SECONDS = 120
 BLOCKED = {"cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "regedit.exe",
-           "mmc.exe", "taskmgr.exe", "conhost.exe", "wt.exe", "wezterm-gui.exe"}
+           "mmc.exe", "taskmgr.exe", "conhost.exe", "wt.exe", "wezterm-gui.exe",
+           "powershell_ise.exe", "mintty.exe", "putty.exe", "code.exe", "devenv.exe",
+           "pycharm64.exe", "wsl.exe", "bash.exe", "python.exe", "pythonw.exe"}
 SENSITIVE = re.compile(
     r"\b(?:удал|оплат|купить|отправ|подтверд|парол|плат[её]ж|разреш|запуст|установ|"
-    r"delete|remove|send|pay|buy|purchase|password|confirm|allow|install|run\b|submit|pin\b)", re.I)
-
-
-class Stopped(Exception):
-    pass
+    r"пересла|поделит|опубликов|выполн|загрузить|скачать|войти|соглас|безопасност|доступ|"
+    r"консол|терминал|скрипт|макрос|разработчик|адресная строка|закрыть|свернуть|"
+    r"delete|remove|send|pay|buy|purchase|password|confirm|allow|install|run\b|submit|pin\b|"
+    r"publish|upload|download|share|forward|execute|developer|terminal|console|shell|macro|address bar|"
+    r"sign in|log ?in|security|permission|authorize|accept|close|minimize|ok\b|yes\b|ок\b|да\b)", re.I)
+PRIVATE = re.compile(
+    r"\b(?:парол|секрет|токен|пин[ -]?код|код (?:проверки|из смс)|password|passcode|secret|"
+    r"token|pin\b|otp\b|cvv|cvc|api[ _-]?key|private key|sk-|ghp-)|(?:\d[ -]?){12}", re.I)
+CODE = re.compile(r"(?:javascript|vbscript|file|data):|(?:^|\s)(?:cmd|powershell|pwsh|bash)(?:\.exe)?\b", re.I)
+SYSTEM_DIALOG = re.compile(r"^(?:выполнить|run|windows security|безопасность windows|"
+                           r"диспетчер учётных данных|credential manager)$", re.I)
 
 
 def plan(action):
@@ -31,7 +41,8 @@ def plan(action):
     kind, target, text = (action.get(k, "") for k in ("type", "target", "text"))
     if not all(isinstance(v, str) and v.isprintable() for v in (kind, target, text)):
         raise Stopped("некорректные поля шага")
-    if len(target) > 200 or "|" in target or len(text) > 500 or SENSITIVE.search(target):
+    if (len(target) > 200 or "|" in target or len(text) > 500 or SENSITIVE.search(target)
+            or PRIVATE.search(target) or PRIVATE.search(text) or CODE.search(text)):
         raise Stopped("недопустимые параметры шага")
     if kind == "scroll" and target in ("up", "down", "left", "right"):
         return "ui.scroll", target
@@ -44,21 +55,6 @@ def plan(action):
     raise Stopped("шаг запрещён или требует ручного действия")
 
 
-def _exact(name):
-    from desktop.core.platform import uia
-
-    found = None
-    for i, el in enumerate(uia._descendants(), 1):
-        if i >= uia._SCAN_LIMIT:
-            return None
-        if el.CurrentIsOffscreen or (el.CurrentName or "").strip().casefold() != name.strip().casefold():
-            continue
-        if found is not None or el.CurrentIsPassword or not el.CurrentIsEnabled:
-            return None
-        found = el
-    return found
-
-
 class WindowTask:
     def __init__(self, agent, peer):
         self.agent, self.peer = agent, peer
@@ -68,6 +64,9 @@ class WindowTask:
         self.cancelled = False
         self.window = None
         self.last_frame = None
+        self.target = None
+        self.verified = None
+        self.step_error = None
 
     def check(self):
         if self.cancelled or safety.PAUSED["on"] or time.monotonic() >= self.deadline:
@@ -89,17 +88,36 @@ class WindowTask:
         identity = (win.get("hwnd"), process.lower(), title)
         if not identity[0] or not process or (self.window and identity != self.window):
             raise Stopped("изменилось активное окно")
-        if (process.lower() in BLOCKED or is_private(title, process, self.vision.private_list())
-                or safety.blocked_window(title, process) or uia.focused_is_password()):
+        if (process.lower() in BLOCKED or PRIVATE.search(title) or SYSTEM_DIALOG.fullmatch(title.strip())
+                or is_private(title, process, self.vision.private_list()) or safety.blocked_window(title, process)):
             raise Stopped("защищённое окно или поле")
+        try:
+            protected = uia.focused_is_password()
+        except Exception:  # noqa: BLE001 — без UI Automation приватность проверить нельзя
+            raise Stopped("не удалось проверить поле ввода через UI Automation") from None
+        if protected:
+            raise Stopped("защищённое окно или поле")
+        # Пока провайдер UI Automation отвечал, фокус мог перейти в другое окно.
+        current = self.vision._foreground() or {}
+        self.check()
+        if (current.get("hwnd"), current.get("process", "").lower(), current.get("title", "")) != identity:
+            raise Stopped("изменилось активное окно")
         self.window = identity
 
     def frame(self):
         from PIL import ImageGrab
 
         self.guard()
-        img = ImageGrab.grab(window=self.window[0]).convert("RGB")
+        if guided_uia.has_password(self.window[0]):
+            raise Stopped("в окне есть защищённое поле")
         self.guard()
+        try:
+            img = ImageGrab.grab(window=self.window[0]).convert("RGB")
+        except Exception:  # noqa: BLE001 — не подменять снимок окна захватом рабочего стола
+            raise Stopped("не удалось получить отдельный снимок окна") from None
+        self.guard()
+        if guided_uia.has_password(self.window[0]):
+            raise Stopped("в окне есть защищённое поле")
         mark = fingerprint(img)
         if is_black(mark):
             raise Stopped("окно недоступно")
@@ -111,7 +129,8 @@ class WindowTask:
 
     def capture(self):
         img, mark = self.frame()
-        if not changed(self.last_frame, mark):
+        # Небольшой флажок может не изменить общий отпечаток кадра.
+        if not self.verified and not changed(self.last_frame, mark):
             return None
         self.last_frame = mark
         image = self.vision._jpeg(img, 1120, 65, max_b64=546132, note_size=False)
@@ -119,43 +138,49 @@ class WindowTask:
             raise Stopped("не удалось подготовить кадр")
         return image
 
-    def click(self, name):
-        from desktop.core.platform import uia
+    def prepare(self, command, arg):
+        self.verify()
+        target = Target.parse(arg.partition("|")[0], typing=command == "ui.type")
+        return guided_uia.prepare(self.window[0], target, self.guard)
 
-        el = _exact(name)
-        if el is None:
-            return None
-        pattern = uia._pattern(el, uia._INVOKE, uia._gen().IUIAutomationInvokePattern)
-        if not pattern:
-            return False
-        self.guard()
-        pattern.Invoke()
+    def _perform(self, text=None):
+        try:
+            self.verified = guided_uia.perform(self.window[0], self.target, self.guard, text)
+        except Stopped as exc:
+            # Реестр сводит внешние исключения к коду ошибки. Сохраняем только безопасное пояснение.
+            self.step_error = str(exc)
+            raise
+
+    def click(self, name):
+        self._perform()
         return True
 
     def type_into(self, name, text):
-        from desktop.core.platform import uia
-
-        el = _exact(name)
-        if el is None:
-            return "not_found"
-        value = uia._pattern(el, uia._VALUE, uia._gen().IUIAutomationValuePattern)
-        if not value or value.CurrentIsReadOnly:
-            return "readonly"
-        self.guard()
-        value.SetValue(text)
-        return "done" if value.CurrentValue == text else "failed"
+        self._perform(text)
+        return "done"
 
     def scroll(self, direction, pages):
         from desktop.core.platform import uia
 
-        return uia.scroll(direction, pages, guard=self.guard)
+        return uia.scroll(direction, pages, guard=self.guard, hwnd=self.window[0])
+
+    def hotkey(self, *keys):
+        if keys != ("ctrl", "f"):
+            raise Stopped("недопустимое сочетание клавиш")
+        # Импорт клавиатурного модуля может занять время. Сначала получаем обработчик.
+        hotkey = self.keyboard.hotkey
+        self.guard()
+        hotkey(*keys)
 
     def execute(self, command, arg):
         self.verify()
         ctx = Ctx.default()
-        if command.startswith("ui."):
-            ctx.ui = self
-        return control.execute(command, arg, ctx=ctx)
+        self.keyboard = ctx.keyboard
+        ctx.ui = ctx.keyboard = self
+        result = control.execute(command, arg, ctx=ctx)
+        if self.step_error:
+            raise Stopped(self.step_error)
+        return result
 
     async def approve(self, kind, arg):
         asker = getattr(self.agent, "confirmations", None)
@@ -204,23 +229,36 @@ class WindowTask:
             if len(history) == MAX_STEPS - 1:
                 raise Stopped("лимит шагов, цель не подтверждена")
             command, arg = plan(action)
-            if (command, arg) == previous and command != "ui.scroll":
-                raise Stopped("повтор предыдущего действия")
+            self.verified = None
+            key = command, arg
             if command in ("ui.click", "ui.type"):
-                await self.approve(action["type"], arg)
+                self.target = await asyncio.to_thread(self.prepare, command, arg)
+                key = self.target, arg.partition("|")[2]
+            if key == previous and command != "ui.scroll":
+                raise Stopped("повтор предыдущего действия")
+            if command == "ui.click":
+                await self.approve("element", self.target.label)
+            elif command == "ui.type":
+                await self.approve("type", self.target.name + "|" + action["text"])
             self.check()
             result = await asyncio.to_thread(self.execute, command, arg)
             if result.get("status") != "done":
+                if command == "ui.scroll":
+                    raise Stopped("нет однозначной доступной области для прокрутки")
                 raise Stopped("элемент недоступен или действие не выполнено")
-            previous = command, arg
-            history.append({"type": action["type"], "target": action.get("target", ""), "result": "done"})
+            previous = key
+            history.append({"type": action["type"], "target": action.get("target", ""),
+                            "result": self.verified or "done"})
             await asyncio.sleep(.3)
         raise Stopped("лимит шагов")
 
 
 async def run_goal(agent, peer, goal, confirmed):
-    if confirmed is not True or not goal.strip() or len(goal) > 300 or not goal.isprintable():
+    if (confirmed is not True or not isinstance(goal, str) or not goal.strip()
+            or len(goal) > 300 or not goal.isprintable()):
         return R.unsupported("нужны цель и подтверждение владельца")
+    if PRIVATE.search(goal) or CODE.search(goal):
+        return R.unsupported("не могу взять задачу с конфиденциальными данными или командой запуска")
     if getattr(agent, "_window_task", None):
         return R.failed("уже выполняю задачу на ПК")
     task = agent._window_task = WindowTask(agent, peer)
