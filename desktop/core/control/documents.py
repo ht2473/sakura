@@ -13,11 +13,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from desktop.core import results as R
+from desktop.core.control import document_semantic as semantic_search
 from desktop.core.control import files_safe
 from desktop.core.control.document_labels import Labels
 from desktop.core.control.document_query import ALLOWED, IMAGES, Query
 from desktop.core.control.document_text import PRIVATE_NAME, PRIVATE_TEXT, describe
 
+semantic_configured = semantic_search.semantic_configured
 CHUNK_SIZE = 512 * 1024
 MAX_SIZE = 8 * 1024**2
 MAX_BYTES = 96 * 1024**2
@@ -183,8 +185,8 @@ def _candidates(roots, query, active, deadline):
     return possible, partial
 
 
-def _search(roots, query, active, cache):
-    deadline = time.monotonic() + MAX_SECONDS
+def _search(roots, query, active, cache, *, ranking=None):
+    deadline = time.monotonic() + (semantic_search.MAX_SECONDS if ranking else MAX_SECONDS)
     remaining = MAX_BYTES
     possible, partial = _candidates(roots, query, active, deadline)
     labels = Labels(roots)
@@ -192,6 +194,9 @@ def _search(roots, query, active, cache):
     for _, _, path, ext, size in sorted(possible, reverse=True):
         if time.monotonic() >= deadline or not active():
             return best, True
+        if ranking and ranking.text is None and ext not in IMAGES:
+            partial = True
+            continue
         if size > remaining:
             partial = True
             continue
@@ -206,8 +211,18 @@ def _search(roots, query, active, cache):
                 continue
             root = next(r for r in roots if r in path.parents)
             folder = " ".join(path.parent.relative_to(root).parts)
+            label = labels.for_file(root, path)
             score, match, strong = query.rank(
-                path.name, value.body, value.metadata, value.ocr, value.taken, folder, labels.for_file(root, path))
+                path.name, value.body, value.metadata, value.ocr, value.taken, folder, label)
+            if ranking:
+                if not score and not query.permits(path.name, value.body, value.metadata, value.ocr, folder, label):
+                    continue
+                if not active() or time.monotonic() >= deadline:
+                    return best, True
+                score, match, strong = ranking.rank(path, digest, raw, value, folder, label, score)
+                partial |= ranking.incomplete
+        except semantic_search.Unavailable:
+            raise
         except Exception:  # Битый архив, недоступный документ или отказ при проверке пути.
             partial = True
             continue
@@ -225,6 +240,7 @@ class Offers:
     def __init__(self):
         self.offers = {}
         self.cache = _Cache()
+        self.models = semantic_search.Models()
 
     def search(self, arg, roots, active):
         try:
@@ -232,6 +248,31 @@ class Offers:
         except (ValueError, OverflowError):
             return R.failed("уточни тему, тип документа или дату изменения")
         best, partial = _search(roots, query, active, self.cache)
+        return self._publish(query, best, partial)
+
+    def semantic(self, arg, roots, active):
+        try:
+            query = Query(arg)
+            if not (query.ordered or query.phrases or query.literal):
+                raise ValueError
+        except (ValueError, OverflowError):
+            return R.failed("опиши, о чём документ или что на снимке", reason="invalid_query")
+        if not active():
+            return R.failed("поиск остановлен", reason="busy")
+        try:
+            ranking = self.models.prepare(query)
+            best, partial = _search(roots, query, active, self.cache, ranking=ranking)
+        except semantic_search.Unavailable:
+            return R.failed("локальная модель поиска недоступна", reason="model_unavailable")
+        if not active():
+            return R.failed("поиск остановлен", reason="busy")
+        result = self._publish(query, best, partial, manual=True)
+        result.update(visual=ranking.visual is not None, text=ranking.text is not None)
+        if not best:
+            result["reason"] = "no_results"
+        return result
+
+    def _publish(self, query, best, partial, *, manual=False):
         files = []
         now = time.monotonic()
         self.offers = {k: v for k, v in self.offers.items() if v[0] > now}
@@ -246,9 +287,9 @@ class Offers:
                 record["taken"] = item.taken
             if item.ocr:
                 record["ocr"] = True
-            if query.literal and item.path.name.lower() == query.literal:
+            if not manual and query.literal and item.path.name.lower() == query.literal:
                 record["exact"] = True
-            elif item.strong:
+            elif not manual and item.strong:
                 record["strong"] = True
             files.append(record)
         if not files:

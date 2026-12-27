@@ -62,10 +62,29 @@ def test_advertised_features(pc, monkeypatch):
     monkeypatch.setattr("desktop.core.presence.get_extended_system_info", lambda: {})
     monkeypatch.setattr("desktop.core.presence.get_activity_level", lambda: 0)
     expected = {"pc.health", "process.check", "documents.search", "documents.fetch"}
+    monkeypatch.setattr(D, "semantic_configured", lambda: False)
     assert set(a._payload("register")["features"]) >= expected
+    assert "documents.semantic" not in a._payload("register")["features"]
+    monkeypatch.setattr(D, "semantic_configured", lambda: True)
+    assert "documents.semantic" in a._payload("register")["features"]
     monkeypatch.delenv("SAKURA_DOCUMENT_ROOTS")
     features = a._payload("register")["features"]
     assert "process.check" in features and not any(k.startswith("documents.") for k in features)
+
+
+def test_semantic_wire_and_authorization(pc, monkeypatch):
+    monkeypatch.delenv("SAKURA_DOCUMENT_SEMANTIC", raising=False)
+    msg = command(pc, "лечение зубов", "documents.semantic")
+    assert not msg["ok"] and msg["reason"] == "model_unavailable"
+    local = Mock(return_value=dict(ok=True, status="done", detail="нашла", files=[], partial=True,
+                                   visual=True, text=False))
+    monkeypatch.setattr(D.Offers, "semantic", local)
+    msg = command(pc, "фото пляж", "documents.semantic")
+    assert msg["ok"] and msg["visual"] and not msg["text"] and msg["partial"]
+    assert local.call_count == 1
+    pc.agent.transport.state["secure"] = False
+    assert not command(pc, "фото пляж", "documents.semantic")["ok"]
+    assert local.call_count == 1
 
 
 def test_select_confirm_once(pc):

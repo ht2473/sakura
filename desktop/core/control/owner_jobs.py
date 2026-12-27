@@ -85,6 +85,8 @@ async def run(agent, peer, action, cmd_id, arg, confirmed):
             return R.unsupported("на ПК не выбраны папки для поиска документов")
         if action == "documents.search":
             return session.documents.search(arg, roots, active)
+        if action == "documents.semantic":
+            return session.documents.semantic(arg, roots, active)
         if action == "documents.fetch":
             return session.documents.fetch(arg, roots)
         if action == "documents.fetch_part":

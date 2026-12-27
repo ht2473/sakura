@@ -298,6 +298,17 @@ class Query:
         title = _norm(name)
         return sum(any(w in title for w in group) for group in self.terms) + sum(p in title for p in self.phrases)
 
+    def permits(self, name, body, metadata, ocr, folder, label):
+        """При нечётком сравнении исключения и обязательные фразы остаются жёсткими."""
+        if not (self.phrases or self.excluded):
+            return True
+        fields = [" " + _norm(t) + " " for t in (name.rsplit(".", 1)[0], body, metadata, ocr, folder, label)]
+        return self._permits_fields(fields)
+
+    def _permits_fields(self, fields):
+        return (not any(_contains(field, (_stem(skip),)) for skip in self.excluded for field in fields)
+                and all(any(" " + phrase + " " in field for field in fields) for phrase in self.phrases))
+
     def rank(self, name, body, metadata="", ocr="", taken=None, folder="", label=""):
         if self.literal:
             if name.lower() == self.literal:
@@ -306,9 +317,8 @@ class Query:
         title = name.rsplit(".", 1)[0]
         if self.terms or self.phrases or self.excluded:
             fields = [" " + _norm(t) + " " for t in (title, body, metadata, ocr, folder, label)]
-            for skip in self.excluded:
-                if any(_contains(field, (_stem(skip),)) for field in fields):
-                    return 0, "", False
+            if not self._permits_fields(fields):
+                return 0, "", False
         if not self.terms and not self.phrases:
             if self.dates and taken is not None:
                 return 1, "дата съёмки", False
@@ -317,8 +327,6 @@ class Query:
             return 1, "тип" if self.formats else "дата", False
 
         phrases = [" " + phrase + " " for phrase in self.phrases]
-        if any(not any(phrase in field for field in fields) for phrase in phrases):
-            return 0, "", False
         matches = [{idx for idx, group in enumerate(self.terms) if _contains(field, group)} for field in fields]
         scores = [len(indices) + sum(f in field for f in phrases)
                   for indices, field in zip(matches, fields, strict=True)]
