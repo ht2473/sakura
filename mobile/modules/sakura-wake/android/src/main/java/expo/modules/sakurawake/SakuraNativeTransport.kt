@@ -89,6 +89,8 @@ object SakuraNativeTransport {
     .build()
 
   private val connGen = AtomicInteger(0)
+  // Invalidate even a request already opened in an Activity when permissions or identity change.
+  private var phoneSessionId = 0
   private val reqSeq = AtomicInteger(0)
   private val stateLock = Any()
 
@@ -222,6 +224,7 @@ object SakuraNativeTransport {
         micRoutingMode = (map["micRoutingMode"] as? String)?.trim()?.ifBlank { "auto" } ?: prev.micRoutingMode
       )
       config = next
+      if (prev.notificationsEnabled && !next.notificationsEnabled) resetPhoneRequestsLocked()
       saveConfigLocked(appCtx, next)
       if (!started) {
         started = true
@@ -497,6 +500,7 @@ object SakuraNativeTransport {
   private fun invalidateDevicesLocked() {
     val wasOnline = isRegistered || devicesCache.isNotEmpty()
     isRegistered = false
+    resetPhoneRequestsLocked()
     devicesCache.clear()
     wakeTimeout?.cancel(false)
     wakeTimeout = null
@@ -754,12 +758,15 @@ object SakuraNativeTransport {
 
   private fun sendRegisterJson(gen: Int, cfg: TransportConfig) {
     registerSentAtMs = SystemClock.elapsedRealtime()
+    val features = JSONArray().put("voice.playback").put("notifications")
+    if (cfg.hasNoiseKeys) PhoneRequest.features.forEach { features.put(it) }
     val payload = JSONObject()
       .put("type", "register")
       .put("device_id", cfg.deviceId)
+      .put("device_kind", "phone")
       .put("proto", 2)
       .put("system_info", buildPhoneSystemInfo())
-      .put("features", JSONArray().put("voice.playback").put("notifications"))
+      .put("features", features)
     if (!cfg.hasNoiseKeys && cfg.token.isNotBlank()) {
       payload.put("token", cfg.token)
     }
@@ -796,9 +803,31 @@ object SakuraNativeTransport {
     return sendJsonLockedSafe(gen, obj)
   }
 
+  private fun resetPhoneRequestsLocked() {
+    phoneSessionId++
+    PhoneActions.clear()
+  }
+
+  private fun phoneSession() = isRegistered && activeChannel != null && lastMasterFlag == true
+
+  internal fun isPhoneRequestActive(request: PhoneRequest): Boolean = synchronized(stateLock) {
+    phoneSession() && config.notificationsEnabled &&
+      request.current(phoneSessionId, SystemClock.elapsedRealtime())
+  }
+
   private fun handleIncomingJson(gen: Int, msg: JSONObject) {
     if (gen != connGen.get()) return
     val type = msg.optString("type")
+    if (type == "command" && msg.optString("action") in PhoneRequest.features) {
+      val ctx = appContext ?: return
+      val (cfg, epoch) = synchronized(stateLock) {
+        if (gen != connGen.get() || !phoneSession()) return
+        config to phoneSessionId
+      }
+      val result = PhoneActions.receive(ctx, msg, epoch, cfg.deviceId, cfg.notificationsEnabled)
+      sendJsonLockedSafe(gen, result)
+      return
+    }
     if (type == "remote_command_ok" || type == "error") {
       val request = synchronized(stateLock) {
         if (gen != connGen.get()) return
@@ -826,6 +855,7 @@ object SakuraNativeTransport {
         var assignedChanged: String? = null
         synchronized(stateLock) {
           if (gen != connGen.get()) return
+          resetPhoneRequestsLocked()
           isRegistered = true
           lastLatencyMs = elapsed.toInt()
           lastMasterFlag = if (msg.has("master")) msg.optBoolean("master") else null
@@ -1326,7 +1356,7 @@ object SakuraNativeTransport {
 
   private fun buildPhoneSystemInfo(): JSONObject {
     val ctx = appContext
-    val obj = JSONObject().put("os", "android ${Build.VERSION.SDK_INT}")
+    val obj = JSONObject().put("os", "android ${Build.VERSION.SDK_INT}").put("kind", "phone")
     if (ctx != null && config.telemetryEnabled) {
       getPhoneBattery(ctx)?.let { obj.put("battery", it) }
       try {
