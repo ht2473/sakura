@@ -19,10 +19,19 @@ internal data class PhoneContact(
     }
   }
 
+  fun promptKey() = "$rowId:${voiceKey()}"
+
+  /** A shortcut is only allowed to display a confirmation, never to place the call. */
+  fun matchesPrompt(req: PhoneRequest, allowed: Set<String>, now: Long): Boolean =
+    req.action == "phone.dial" && now - req.created in 0L until 5000L &&
+      PhoneRequest.number(req.arg) == null && directTarget(this, true, true) != null &&
+      promptKey() in allowed && PhoneRequest.contactFilter(req.arg)(name)
+
   fun directTarget(current: PhoneContact?, enabled: Boolean, permission: Boolean): String? {
     if (!enabled || !permission || !mobile || current != this || rowId <= 0 || contactId <= 0) return null
     if (name.isBlank() || name.length > 100 ||
-        name.any { it.isISOControl() || it.category == CharCategory.FORMAT }) return null
+        name.any { it.isISOControl() || it.category == CharCategory.FORMAT ||
+          it.category == CharCategory.LINE_SEPARATOR || it.category == CharCategory.PARAGRAPH_SEPARATOR }) return null
     return PhoneRequest.mobileNumber(number)
   }
 }

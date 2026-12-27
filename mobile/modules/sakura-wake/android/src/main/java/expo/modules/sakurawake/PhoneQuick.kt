@@ -19,6 +19,8 @@ internal object PhoneQuick {
   @Volatile var foreground: (() -> Activity?)? = null
   @Volatile var wakeListening: (() -> Boolean)? = null
   @Volatile private var generation = 0L
+  @Volatile var contactEpoch = 0L
+    private set
 
   data class Result(val effect: String, val percent: Int? = null)
   val failed = Result("failed")
@@ -28,20 +30,44 @@ internal object PhoneQuick {
 
   @Synchronized fun revoke(ctx: Context) {
     generation++
-    prefs(ctx).edit().remove("allowed").remove("voice").apply()
+    contactEpoch++
+    prefs(ctx).edit().remove("allowed").remove("voice").remove("prompts").apply()
   }
 
-  fun trusts(ctx: Context, contact: PhoneContact) =
-    contact.voiceKey() in prefs(ctx).getStringSet("voice", null).orEmpty()
+  fun voices(ctx: Context) = prefs(ctx).getStringSet("voice", null).orEmpty()
 
-  @Synchronized fun trust(ctx: Context, contact: PhoneContact, enabled: Boolean) {
-    val current = prefs(ctx).getStringSet("voice", null).orEmpty()
-    val next = if (enabled) current + contact.voiceKey() else current - contact.voiceKey()
+  fun trusts(ctx: Context, contact: PhoneContact) = voices(ctx).let {
+    contact.promptKey() in it || contact.voiceKey() in it
+  }
+
+  @Synchronized fun trust(ctx: Context, contact: PhoneContact, enabled: Boolean, epoch: Long) {
+    if (epoch != contactEpoch) return
+    // Older builds stored the fingerprint alone. Upgrade it on the next explicit change.
+    val current = voices(ctx) - contact.voiceKey()
+    val next = if (enabled) current + contact.promptKey() else current - contact.promptKey()
     prefs(ctx).edit().putStringSet("voice", next).apply()
   }
 
   @Synchronized fun forgetContacts(ctx: Context) {
-    prefs(ctx).edit().remove("voice").apply()
+    contactEpoch++
+    prefs(ctx).edit().remove("voice").remove("prompts").apply()
+  }
+
+  @Synchronized fun removeContacts(ctx: Context, shortcuts: Set<String>, speech: Set<String>) {
+    if (shortcuts.isEmpty() && speech.isEmpty()) return
+    contactEpoch++
+    prefs(ctx).edit().putStringSet("voice", voices(ctx) - speech)
+      .putStringSet("prompts", prompts(ctx) - shortcuts).apply()
+  }
+
+  fun prompts(ctx: Context) = prefs(ctx).getStringSet("prompts", null).orEmpty()
+
+  @Synchronized fun togglePrompt(ctx: Context, key: String, enabled: Boolean, epoch: Long): Boolean {
+    if (epoch != contactEpoch) return false
+    val current = prompts(ctx)
+    if (enabled && current.size >= 24 && key !in current) return false
+    val next = if (enabled) current + key else current - key
+    return prefs(ctx).edit().putStringSet("prompts", next).commit()
   }
 
   @Synchronized private fun save(ctx: Context, epoch: Long, keys: Set<String>): Boolean {
@@ -51,7 +77,7 @@ internal object PhoneQuick {
     return true
   }
 
-  private fun unlocked(ctx: Context) =
+  fun unlocked(ctx: Context) =
     ctx.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false &&
       ctx.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false &&
       ctx.getSystemService(PowerManager::class.java)?.isInteractive == true
@@ -99,7 +125,7 @@ internal object PhoneQuick {
   }
 
   // Persist the opaque id before attempting a side effect. Never retry a failed or uncertain send.
-  @Synchronized private fun claim(ctx: Context, id: String): Boolean {
+  @Synchronized fun claim(ctx: Context, id: String): Boolean {
     val store = prefs(ctx)
     val ids = QuickPolicy.recent(store.getString("recent", "").orEmpty(), id) ?: return false
     return store.edit().putString("recent", ids).commit()

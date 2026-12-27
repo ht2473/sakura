@@ -21,6 +21,9 @@ internal data class PhoneRequest(
       "phone.message" to "Открыть черновик SMS",
       "phone.photo" to "Сверить дату съёмки",
       "phone.app" to "Открыть приложение",
+      "phone.search" to "Найти в приложении",
+      "phone.share" to "Передать текст приложению",
+      "phone.note" to "Подготовить заметку",
       "phone.file" to "Найти или выбрать документ",
       "phone.volume" to "Настроить громкость",
       "phone.media" to "Управление воспроизведением",
@@ -28,7 +31,7 @@ internal data class PhoneRequest(
       "phone.timer" to "Настроить таймер",
       "phone.calendar" to "Открыть календарь"
     )
-    val features = titles.keys
+    val features = titles.keys + "phone.check"
     val settings = mapOf("wifi" to "Wi-Fi", "bluetooth" to "Bluetooth",
       "notifications" to "Уведомления", "sound" to "Звук", "battery" to "Батарея",
       "storage" to "Хранилище", "apps" to "Приложения", "display" to "Экран", "location" to "Местоположение")
@@ -64,6 +67,9 @@ internal data class PhoneRequest(
         "ютуб", "ютюб" -> "youtube"
         "дискорд" -> "discord"
         "хром" -> "chrome"
+        "карты гугл", "гугл карты", "гугл картах" -> "google maps"
+        "ютубе" -> "youtube"
+        "телеграме", "телеграмме" -> "telegram"
         "вк", "вконтакте" -> "vk"
         else -> null
       }
@@ -79,11 +85,16 @@ internal data class PhoneRequest(
       val action = msg.opt("action") as? String ?: return null
       val id = msg.opt("id") as? String ?: return null
       val raw = msg.opt("arg") as? String ?: return null
-      if (!job.matches(id) || raw.length !in 1..540) return null
+      if (!job.matches(id)) return null
+      if (action == "phone.check") return if (raw.isEmpty()) PhoneRequest(id, action, "", session, now) else null
+      if (raw.length !in 1..581) return null
       val arg = raw.trim()
-      if (arg.isEmpty() || (action != "phone.message" && arg.length > 200) ||
-          arg.any { (it.isISOControl() && !(action == "phone.message" && it == '\n')) ||
-            it.category == CharCategory.FORMAT }) return null
+      val appText = action == "phone.search" || action == "phone.share"
+      val multi = appText || action == "phone.message"
+      if (arg.isEmpty() || (!multi && action != "phone.note" && arg.length > 200) ||
+          raw.any { (it.isISOControl() && !(multi && it == '\n')) ||
+            it.category == CharCategory.FORMAT || it.category == CharCategory.LINE_SEPARATOR ||
+            it.category == CharCategory.PARAGRAPH_SEPARATOR } || (multi && raw.count { it == '\n' } != 1)) return null
       when (action) {
         "phone.dial" -> if (!name.matches(arg) && number(arg) == null) return null
         "phone.alarm" -> if (!clock.matches(arg)) return null
@@ -94,6 +105,14 @@ internal data class PhoneRequest(
         "phone.photo", "phone.calendar" -> if (!date.matches(arg) ||
           runCatching { dayFormat().parse(arg) }.getOrNull() == null) return null
         "phone.app" -> if (arg.length > 80 || words(arg).isEmpty()) return null
+        "phone.search", "phone.share" -> {
+          val label = arg.substringBefore('\n').trim()
+          val body = arg.substringAfter('\n', "").trim()
+          val limit = if (action == "phone.search") 180 else 500
+          if (label.length !in 1..80 || (label != "*" && words(label).isEmpty()) ||
+              body.length !in 1..limit) return null
+        }
+        "phone.note" -> if (arg.length > 500) return null
         "phone.file" -> if (arg.length > 180 || (arg != "*" && words(arg).isEmpty())) return null
         "phone.volume" -> if (!arg.matches(Regex("[0-9]{1,3}")) || arg.toInt() !in 0..100) return null
         "phone.timer" -> if (!arg.matches(Regex("[0-9]{1,5}")) || arg.toInt() !in 1..86400) return null

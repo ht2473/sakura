@@ -15,6 +15,19 @@ internal object FolderSearch {
   private val volume = Regex("primary|[A-Fa-f0-9]{4,8}(?:-[A-Fa-f0-9]{4,12})+")
   private val hidden = setOf(CharCategory.FORMAT, CharCategory.LINE_SEPARATOR, CharCategory.PARAGRAPH_SEPARATOR)
   private val extensions = setOf("txt", "md", "csv", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods")
+  private val months = listOf("январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август",
+    "сентябрь", "октябрь", "ноябрь", "декабрь")
+  private val glue = setOf("файл", "документ", "по", "теме", "тему", "на", "про", "о", "за", "в", "формате", "формат")
+
+  private fun formats(word: String) = when (word) {
+    in extensions -> setOf(word)
+    "пдф" -> setOf("pdf")
+    "word", "ворд" -> setOf("doc", "docx")
+    "excel", "эксель" -> setOf("xls", "xlsx")
+    "таблица", "таблицу" -> setOf("xls", "xlsx", "csv", "ods")
+    "презентация", "презентацию", "powerpoint" -> setOf("ppt", "pptx")
+    else -> emptySet()
+  }
 
   private fun safe(name: String) = name.length in 1..219 && name == name.trim() &&
     !name.startsWith('.') && name.none { it in "/\\:" || it.isISOControl() ||
@@ -38,12 +51,13 @@ internal object FolderSearch {
       chosen.id.removePrefix(root + "/").split('/').all(::safe)
 
   private class Query(value: String, now: Long) {
-    private val words = value.lowercase().replace('ё', 'е').trim().split(Regex("\\s+")).toMutableList()
+    private val words = PhoneRequest.words(value).toMutableList()
+    private val week = words.windowed(2).indexOf(listOf("за", "неделю"))
     private val date = when {
       words.remove("вчера") -> 1
       words.remove("сегодня") -> 0
-      words.takeLast(2) == listOf("за", "неделю") -> {
-        repeat(2) { words.removeAt(words.lastIndex) }
+      week >= 0 -> {
+        repeat(2) { words.removeAt(week) }
         6
       }
       else -> null
@@ -57,16 +71,23 @@ internal object FolderSearch {
     }
     private val end = start.timeInMillis.takeIf { date == 1 } ?: (now + 1)
     private val since = start.apply { add(Calendar.DATE, -(date ?: 0)) }.timeInMillis
-    private val type = words.firstOrNull { it.trimStart('.') in extensions }
-      ?.also { words.remove(it) }?.trimStart('.')
-    private val tokens = PhoneRequest.words(words.joinToString(" ")).distinct()
-    fun missing(name: String): String {
-      val label = PhoneRequest.words(name)
+    private val types = (words.firstOrNull { it in extensions } ?: words.firstOrNull { formats(it).isNotEmpty() })
+      ?.also { words.remove(it) }?.let(::formats).orEmpty()
+    private val tokens = words.distinct().filterNot { it in glue || formats(it).any(types::contains) }
+      .ifEmpty { if (types.isEmpty() && date == null) words else emptyList() }
+    private val includeMonth = tokens.any { it in months }
+    fun missing(file: Entry): String {
+      val label = PhoneRequest.words(file.name).toMutableList()
+      if (includeMonth && file.modified != null) {
+        val date = Calendar.getInstance().apply { timeInMillis = file.modified }
+        label.add(months[date.get(Calendar.MONTH)])
+        label.add(date.get(Calendar.YEAR).toString())
+      }
       return tokens.filterNot { token -> label.any { it.startsWith(token) } }.joinToString(" ")
     }
     fun accepts(file: Entry): Boolean =
       (date == null || (file.modified ?: 0) in since until end) &&
-        (type == null || file.name.endsWith("." + type, true))
+        (types.isEmpty() || file.name.substringAfterLast('.', "").lowercase() in types)
   }
 
   fun search(root: String, query: String, withText: Boolean, running: () -> Boolean,
@@ -105,7 +126,7 @@ internal object FolderSearch {
     val pending = mutableListOf<Pair<Entry, String>>()
     for (file in files.sortedByDescending { it.modified }) {
       if (!running()) break
-      val missing = q.missing(file.name)
+      val missing = q.missing(file)
       if (missing.isEmpty()) hits.add(Hit(file, Match.NAME))
       else if (withText) pending.add(file to missing)
     }

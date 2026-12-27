@@ -830,6 +830,11 @@ object SakuraNativeTransport {
 
   internal fun phoneUiActive() = jsForegroundActive
 
+  internal fun phoneCheckAllowed(request: PhoneRequest): Boolean = synchronized(stateLock) {
+    request.action == "phone.check" && phoneSession() &&
+      request.current(phoneSessionId, SystemClock.elapsedRealtime())
+  }
+
   internal fun isPhoneRequestActive(request: PhoneRequest): Boolean = synchronized(stateLock) {
     phoneSession() && config.notificationsEnabled &&
       request.current(phoneSessionId, SystemClock.elapsedRealtime())

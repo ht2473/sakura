@@ -9,6 +9,23 @@ class PhoneRequestTest {
     JSONObject().put("type", "command").put("action", action).put("id", id).put("arg", arg)
   private fun parse(json: JSONObject) = PhoneRequest.parse(json, 3, 100)
 
+  @Test fun diagnosticsRequireAnEmptyTypedJobAndExposeOnlyCapabilities() {
+    val check = parse(msg("", "phone.check").put("allow_quick", true))!!
+    assertFalse(check.quick)
+    assertTrue("phone.check" in PhoneRequest.features)
+    assertFalse("phone.check" in PhoneRequest.titles)
+    assertNull(parse(msg("", "phone.check", "bad")))
+    for (text in listOf(" ", "\n", "READ_CONTACTS", "*")) assertNull(parse(msg(text, "phone.check")))
+    assertNull(parse(msg("", "phone.app")))
+    val diagnostics = PhoneActions.diagnostics(false, true, false)
+    assertEquals(setOf("folder", "notifications", "calls", "handoff"), diagnostics.keySet())
+    assertTrue(diagnostics.keySet().all { diagnostics.get(it) is Boolean })
+    assertFalse(diagnostics.getBoolean("folder"))
+    assertTrue(diagnostics.getBoolean("notifications"))
+    assertFalse(diagnostics.getBoolean("calls"))
+    assertTrue(diagnostics.getBoolean("handoff"))
+  }
+
   @Test fun onlyTypedAndSupportedJobCommands() {
     assertNotNull(parse(msg("Максим")))
     assertNull(parse(msg("Оля", id = "other")))

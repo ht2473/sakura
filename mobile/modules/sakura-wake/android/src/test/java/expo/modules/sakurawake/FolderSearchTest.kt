@@ -56,6 +56,19 @@ class FolderSearchTest {
     assertEquals(today, find("*", entries).hits.first().entry)
   }
 
+  @Test fun acceptsSpokenTopicsFormatsAndRefinedMonth() {
+    val table = file("ремонт.xlsx").copy(mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    val pdf = file("ремонт.pdf").copy(mime = "application/pdf", modified = now - 20 * day)
+    val slides = file("ремонт.pptx").copy(mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+    val entries = listOf(table, pdf, slides)
+    assertEquals(table, find("таблица на тему ремонт", entries).hits.single().entry)
+    assertEquals(table, find("таблица про ремонт в формате XLSX", entries).hits.single().entry)
+    assertEquals(table, find("за неделю эксель про ремонт", entries).hits.single().entry)
+    assertEquals(pdf, find("документ по теме ремонт в формате ПДФ за май", entries).hits.single().entry)
+    assertEquals(slides, find("презентацию про ремонт", entries).hits.single().entry)
+    assertTrue(find("ремонт PDF за июнь", entries).hits.isEmpty())
+  }
+
   @Test fun nameHitsPrecedeContentAndOnlyEligibleFilesAreOpened() {
     val opened = mutableListOf<String>()
     val files = listOf(file("Отчёт.txt").copy(modified = now - day), file("другой.txt"),

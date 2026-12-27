@@ -38,6 +38,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   configurePhoneActions,
   configurePhoneFolder,
+  configureTrustedCalls,
   isBackgroundServiceRunning,
   isIgnoringBatteryOptimizations,
   requestIgnoreBatteryOptimizations,
@@ -170,7 +171,7 @@ export default function SettingsScreen() {
     }
     Alert.alert(
       'Звонки из Сакуры',
-      'Только для мобильных номеров +7 9… из контактов. Перед каждым вызовом Сакура покажет имя и номер и попросит нажать «Позвонить». Остальные номера откроются в приложении «Телефон». Возможна плата по тарифу.',
+      'Только для мобильных номеров +7 9… из контактов. Перед каждым вызовом Сакура покажет имя и номер и попросит подтверждение кнопкой или голосом. Остальные номера откроются в приложении «Телефон». Возможна плата по тарифу.',
       [
         { text: 'Отмена', style: 'cancel' },
         { text: 'Продолжить', onPress: async () => {
@@ -579,6 +580,24 @@ export default function SettingsScreen() {
                   'Для контактов с номером +7 9… после подтверждения. Системное разрешение можно отозвать в настройках Android.',
                   settings.directCallsEnabled,
                   toggleDirectCalls
+                )}
+                {settings.directCallsEnabled && (
+                  <>
+                    <Text style={styles.toggleSub}>
+                      Для доверенных контактов Сакура сразу покажет кнопку «Позвонить», пока приложение на экране.
+                      Добавляйте контакты на экране подтверждения вызова.
+                    </Text>
+                    <Pressable
+                      style={({ pressed }) => [styles.secondaryActionBtn, pressed && styles.pressed]}
+                      onPress={() => {
+                        hapticTap();
+                        if (!configureTrustedCalls()) {
+                          Alert.alert('Контакты недоступны', 'Разблокируйте телефон и проверьте версию приложения.');
+                        }
+                      }}>
+                      <Text style={styles.secondaryActionText}>Доверенные контакты</Text>
+                    </Pressable>
+                  </>
                 )}
                 <View style={styles.toggleRow}>
                   <View style={styles.toggleMeta}>

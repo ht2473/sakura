@@ -25,6 +25,7 @@ import android.widget.TextView
 internal class CallSpeech(
   private val activity: Activity,
   private val contact: PhoneContact,
+  private val epoch: Long,
   private val focused: () -> Boolean,
   private val approved: () -> Unit
 ) : RecognitionListener {
@@ -52,7 +53,7 @@ internal class CallSpeech(
       isChecked = trusted
       setOnCheckedChangeListener { _, enabled ->
         if (!focused()) return@setOnCheckedChangeListener
-        PhoneQuick.trust(activity, contact, enabled)
+        PhoneQuick.trust(activity, contact, enabled, epoch)
         if (!enabled && started) cancel()
         listen.isEnabled = enabled && !started && !closed
       }
@@ -67,7 +68,7 @@ internal class CallSpeech(
     }
   }
 
-  private fun valid() = !closed && focused() && PhoneQuick.trusts(activity, contact) &&
+  private fun valid() = !closed && epoch == PhoneQuick.contactEpoch && focused() && PhoneQuick.trusts(activity, contact) &&
     activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
     !SakuraTtsPlayer.isSpeaking() && PhoneQuick.wakeListening?.invoke() != true &&
     activity.getSystemService(AudioManager::class.java)?.let { it.mode == AudioManager.MODE_NORMAL && !it.isMusicActive } == true

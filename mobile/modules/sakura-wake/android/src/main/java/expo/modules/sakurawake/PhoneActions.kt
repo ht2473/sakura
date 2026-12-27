@@ -29,6 +29,18 @@ internal object PhoneActions {
       result.put("ok", ok).put("effect", effect)
         .put("status", if (ok) "done" else "failed").put("detail", detail)
     if (req == null) return answer(false, "Проверьте параметры команды для телефона.")
+    if (req.action == "phone.check") {
+      if (!SakuraNativeTransport.phoneCheckAllowed(req) || !inbox.offer(req) || inbox.take(req.id) != req)
+        return answer(false, "Проверка телефона недоступна.")
+      val folder = runCatching {
+        PhoneFolder.selection(context)?.let { PhoneFolder.available(context, it) } == true
+      }.getOrDefault(false)
+      val notifications = enabled && runCatching { notificationsAllowed(context, create = false) }.getOrDefault(false)
+      val calls = runCatching { PhoneTrusted.configured(context) }.getOrDefault(false)
+      if (!SakuraNativeTransport.phoneCheckAllowed(req)) return answer(false, "Изменилось подключение телефона.")
+      result.put("diagnostics", diagnostics(folder, notifications, calls))
+      return answer(true, "Настройки телефона проверены.", "checked")
+    }
     if (!enabled) return answer(false, "Включите уведомления в Сакуре на телефоне.")
     if (!runCatching { notificationsAllowed(context) }.getOrDefault(false))
       return answer(false, "Проверьте уведомления Сакуры в настройках Android.")
@@ -48,7 +60,8 @@ internal object PhoneActions {
       inbox.take(req.id)
       return answer(false, "Изменилось подключение телефона.")
     }
-    if (!runCatching { notifyOwner(context, req) }.getOrDefault(false)) {
+    val prompted = runCatching { PhoneTrusted.prompt(context, req) }.getOrDefault(false)
+    if (!prompted && !runCatching { notifyOwner(context, req) }.getOrDefault(false)) {
       inbox.take(req.id)
       return answer(false, "Не удалось показать запрос. Проверьте уведомления Сакуры в Android.")
     }
@@ -63,11 +76,15 @@ internal object PhoneActions {
     })
   }
 
-  private fun notificationsAllowed(context: Context): Boolean {
+  internal fun diagnostics(folder: Boolean, notifications: Boolean, calls: Boolean) = JSONObject()
+    .put("folder", folder).put("notifications", notifications).put("calls", calls)
+    .put("handoff", PhoneRequest.features.containsAll(listOf("phone.note", "phone.share", "phone.search")))
+
+  private fun notificationsAllowed(context: Context, create: Boolean = true): Boolean {
     if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      manager.createNotificationChannel(NotificationChannel(
+      if (create) manager.createNotificationChannel(NotificationChannel(
         CHANNEL, "Действия на телефоне", NotificationManager.IMPORTANCE_HIGH
       ).apply { lockscreenVisibility = Notification.VISIBILITY_SECRET })
       if (manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
