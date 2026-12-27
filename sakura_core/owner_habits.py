@@ -1,0 +1,174 @@
+"""Подсказки по времени суток. Действия запускает только владелец в личном чате."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import secrets
+import time
+from dataclasses import dataclass
+from datetime import datetime
+
+import config
+from modules import proactive as policy
+from sakura_core import errands, job_devices, owner_memory, proactive
+from sakura_core.chat_hooks import private_telegram_reply
+from sakura_core.job_delivery import receipt
+from sakura_core.job_requests import MOSCOW, Request
+from sakura_core.owner_profile import PERIODS, period, safe, transact
+from sakura_core.preparation import key
+
+log = logging.getLogger("sakura.owner_habits")
+PROMPTS = {
+    "health": "Проверить нагрузку на ПК?",
+    "daily": "Собрать сводку дня с расписанием и открытыми задачами?",
+    "docs": "Показать твои названия для поиска документов?",
+    "app": "Открыть любимое приложение на телефоне?",
+}
+LEARNED = {
+    "health": "ты несколько раз просил проверить нагрузку на ПК. Проверить сейчас?",
+    "daily": "ты несколько раз просил сводку дня. Собрать её сейчас?",
+    "docs": "ты несколько раз искал документы. Показать сохранённые названия для поиска?",
+    "app": "ты несколько раз просил открыть любимое приложение. Открыть его на телефоне?",
+}
+
+
+@dataclass(frozen=True)
+class Choice:
+    owner: int
+    revision: str
+    slot: str
+    day: int
+    kind: str
+    session: str
+    explicit: bool
+
+
+_pending = {}
+_retry_after = 0.0
+
+
+def _peer(kind, profile):
+    feature = "pc.health" if kind == "health" else "phone.app"
+    target = profile.pc if kind == "health" else profile.phone
+    candidates = job_devices.candidates(feature, target)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _choice(profile, now):
+    for kind in profile.choices(now):
+        if (kind == "app" and not safe(profile.app, 60)) or (kind == "docs" and not profile.docs):
+            continue
+        session = ""
+        if kind in ("health", "app"):
+            peer = _peer(kind, profile)
+            if not peer:
+                continue
+            session = peer.session
+        part = period(now)
+        return Choice(config.MASTER_ID, profile.revision, part, now.date().toordinal(),
+                      kind, session, profile.habits.get(part) == kind)
+    return None
+
+
+def _buttons(token):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Да", callback_data=f"mine:{token}:go"),
+        InlineKeyboardButton(text="Отложить на неделю", callback_data=f"mine:{token}:later"),
+    ]])
+
+
+def _silent(state, owner, now):
+    settings = state.get("preparation", {})
+    return (state.get("muted_by_owner") or state.get("gentle_until", 0) > now.timestamp()
+            or (settings.get("owner") == owner and settings.get("mode") == "off"))
+
+
+async def suggest(bot):
+    """Вызов после обычных поводов. Ошибку доставки не повторяем на следующем тике."""
+    try:
+        return await _offer(bot)
+    except Exception as exc:  # noqa: BLE001 — сбой необязательной реплики не прерывает основной цикл
+        log.warning("Предложение по привычке не доставлено (%s)", type(exc).__name__)
+
+
+@proactive.one_at_a_time
+async def _offer(bot):
+    global _retry_after
+    if time.monotonic() < _retry_after:
+        return
+    profile = await owner_memory.read()
+    now = datetime.now(MOSCOW)
+    if not profile or not (choice := _choice(profile, now)):
+        return
+    stamp = key("routine", choice.owner, choice.day)
+    state = await asyncio.to_thread(policy.load_state)
+    if (stamp in state.get("receipts", {}) or _silent(state, choice.owner, now)
+            or not await proactive.optional_allowed("habit")):
+        return
+    if choice.explicit:
+        text = f"Мастер, как ты и просил, напоминаю {PERIODS[choice.slot]}. {PROMPTS[choice.kind]}"
+    else:
+        text = f"Мастер, я заметила, что {PERIODS[choice.slot]} {LEARNED[choice.kind]}"
+    token = secrets.token_hex(12)
+    refreshed = await owner_memory.read()
+    if not refreshed or choice != _choice(refreshed, datetime.now(MOSCOW)):
+        return
+    _retry_after = time.monotonic() + 1800
+    message = await bot.send_message(choice.owner, text,
+                                     parse_mode=None, reply_markup=_buttons(token))
+    if not receipt(message) or choice.owner != config.MASTER_ID:
+        return
+    _pending.clear()
+    _pending[token] = (choice, message.message_id, time.monotonic() + 900)
+    await asyncio.to_thread(policy.mark_sent, "habit", receipt=stamp)
+    return True
+
+
+async def respond(call, bot):
+    if not errands.private(call.message, call.from_user):
+        await call.answer()
+        return
+    match = re.fullmatch(r"mine:([0-9a-f]{24}):(go|later)", call.data)
+    entry = _pending.get(match[1]) if match else None
+    if not entry or entry[1] != call.message.message_id or time.monotonic() >= entry[2]:
+        await call.answer("Предложение устарело.")
+        return
+    token, action = match.groups()
+    choice, _, expires = _pending.pop(token)
+    await call.answer()
+    state = await asyncio.to_thread(policy.load_state)
+    profile = await owner_memory.read()
+    if (not profile or time.monotonic() >= expires or config.MASTER_ID != choice.owner
+            or _silent(state, choice.owner, datetime.now(MOSCOW))
+            or choice != _choice(profile, datetime.now(MOSCOW))):
+        if choice.owner == config.MASTER_ID:
+            await bot.send_message(choice.owner, "Обстоятельства изменились. Ничего не запускала.")
+        return
+    if action == "later":
+        def postpone(current):
+            if current.revision != choice.revision or owner_memory.blocked():
+                return False
+            current.quiet[f"{choice.slot}:{choice.kind}"] = choice.day + 7
+            return True
+
+        try:
+            stored = await asyncio.to_thread(transact, choice.owner, postpone)
+            until = stored.quiet.get(f"{choice.slot}:{choice.kind}")
+            reply = ("Отложила это предложение на неделю." if until == choice.day + 7
+                     else "Настройки изменились. Пауза не сохранена.")
+        except owner_memory._DB_ERRORS:
+            reply = "Не удалось сохранить паузу."
+    elif choice.kind == "docs":
+        reply = "Названия для поиска\n" + "\n".join(f"/mydoc {name}" for name in profile.docs)
+    else:
+        req = Request("daily")
+        if choice.kind in ("health", "app"):
+            peer = _peer(choice.kind, profile)
+            req = (Request("pc.health", target=peer.device) if choice.kind == "health"
+                   else Request("phone.app", profile.app, peer.device))
+        reply, _ = await errands.handle(req, key="habit:" + token)
+    with private_telegram_reply():
+        await bot.send_message(choice.owner, reply, parse_mode=None)

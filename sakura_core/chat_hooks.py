@@ -23,6 +23,7 @@ import asyncio
 import contextvars
 import logging
 import re
+from contextlib import contextmanager
 
 import config
 from modules import chat_log
@@ -228,6 +229,16 @@ TG_DEVICE = "telegram"
 _tg_ctx: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "chat_tg_ctx", default=None)
 
+
+@contextmanager
+def private_telegram_reply():
+    """Личные настройки и список названий не дублируются в историю устройств."""
+    token = _tg_ctx.set({"skip": True})
+    try:
+        yield
+    finally:
+        _tg_ctx.reset(token)
+
 _IN_MEDIA = (("voice", "голосовое"), ("video_note", "кружок"), ("photo", "фото"),
              ("video", "видео"), ("animation", "GIF"), ("sticker", "стикер"),
              ("audio", "аудио"), ("document", "файл"), ("location", "геолокация"),
@@ -320,7 +331,8 @@ async def on_tg_sent(method) -> None:
         # Фоновая доставка идёт вне контекста входящей команды. Не копируем
         # темы, имена документов и устройств в историю и на другие клиенты.
         markup = getattr(method, "reply_markup", None)
-        if any((getattr(button, "callback_data", None) or "").startswith(("hint:", "errand:file:"))
+        if any((getattr(button, "callback_data", None) or "").startswith(
+                ("hint:", "errand:file:", "mine:", "autonomy:", "refine:"))
                for row in getattr(markup, "inline_keyboard", ()) for button in row):
             return
         text, media = getattr(method, "text", "") or "", None
