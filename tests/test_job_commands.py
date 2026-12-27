@@ -207,3 +207,100 @@ def test_remind_after_reconnect_only(env, monkeypatch):
 
     tmp_path = errands.queue().path
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("text", "action", "arg"), [
+    ("Сакура, открой Telegram на телефоне", "app", "Telegram"),
+    ("поставь громкость на телефоне на 40%", "volume", "40"),
+    ("поставь музыку на паузу на телефоне", "media", "pause"),
+    ("следующий трек на телефоне", "media", "next"),
+    ("открой настройки Wi-Fi на телефоне", "settings", "wifi"),
+    ("выбери файл на телефоне Договор", "file", "Договор"),
+    ("запусти таймер на телефоне на 10 минут", "timer", "600"),
+    ("покажи календарь на телефоне на завтра", "calendar", "2027-01-01"),
+    ("подготовь смс на номер +79991234567 с текстом Жду. Ты где?", "message", "+79991234567\nЖду. Ты где?"),
+    ("/phone_file", "file", "*"),
+])
+def test_phone_language(text, action, arg):
+    from datetime import datetime
+
+    from sakura_core.job_requests import MOSCOW, for_history
+    assert parse(text, now=datetime(2026, 12, 31, 23, 55, tzinfo=MOSCOW)) == Request("phone." + action, arg)
+    assert for_history(text) == "Запрос к телефону"
+
+
+@pytest.mark.parametrize(("command", "arg"), [
+    ("file", "счёт"), ("timer", "3600"), ("app", "Maps"), ("calendar", "2028-02-29"),
+    ("settings", "bluetooth"), ("volume", "0"), ("media", "previous"),
+])
+def test_phone_capability(env, command, arg):
+    async def run():
+        action = "phone." + command
+        req = parse(f"/phone_{command} @phone {arg}")
+        assert req == Request(action, arg, "phone")
+        connect("work", [action])
+        ws = connect("phone", [action])
+
+        async def send(payload):
+            data = json.loads(payload)
+            assert data["action"] == action and data["arg"] == arg and data["confirmed"] is False
+            assert devices.accept(ws, dict(data, status="done", ok=True, device_id="phone"))
+
+        ws.send = send
+        reply, _ = await errands.handle(req, key="test")
+        assert "принял запрос" in reply
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", [
+    "/phone_app @phone", "/phone_file @bad?", "/phone_timer 86401", "/phone_timer 0",
+    "/phone_volume 101", "/phone_media login", "/phone_settings pin", "/phone_calendar 2026-02-29",
+    "открой Telegram на телефоне?", "он сказал позвони маме", "найди фото кошки в Google",
+    "найди фото из интернета", "/find_doc @pc", "/find_doc @ноутбук оплата", "/watch_doc @bad? заказ",
+])
+def test_reject_ambiguous_request(text):
+    assert parse(text) in (None, Request("jobs_help"))
+
+
+def test_targets_and_privacy():
+    from sakura_core.job_requests import for_history
+    assert parse("расположи рядом Хром и Блокнот на ПК") == Request("pc.pair", "chrome.exe notepad.exe")
+    assert parse("/pc_undo @office") == Request("pc.pair", "undo", "office")
+    assert parse("/pc_pair @pc a.exe b.exe") == Request("pc.pair", "a.exe b.exe", "pc")
+    assert parse("/pc_pair a.exe b.exe") == Request("pc.pair", "a.exe b.exe")
+    assert parse("/watch_doc договор аренды") == Request("watch_doc", "договор аренды")
+    assert parse("сообщи, когда на ПК появится файл смета") == Request("watch_doc", "файл смета")
+    assert parse("найди снимок за май и скинь его мне в телегу") == Request("search", "снимок за май")
+    assert parse("найди мне тот файл, я не помню как он называется, там была таблица по экономике "
+                 "и скинь его мне в телегу") == Request("search", "файл там была таблица по экономике")
+    assert parse("найди мою последнюю презентацию про космос") == Request("search", "последнюю презентацию про космос")
+    assert for_history("найди скриншот с текстом заказ") == "Поиск файла на ПК"
+    assert for_history("/watch_doc договор аренды") == "Поиск файла на ПК"
+    assert for_history("/find_doc @ноутбук оплата") == "Поиск файла на ПК"
+
+
+def test_offer_per_computer(env, monkeypatch):
+    from sakura_core import job_delivery
+    monkeypatch.setattr(job_delivery, "_choices", {})
+    for name in ("work", "pc"):
+        connect(name, ["documents.search", "documents.fetch"])
+
+    async def answer(peer, action, arg):
+        return {"ok": True, "status": "done", "files": [
+            {"name": "договор.txt", "size": 12, "token": "a" * 32, "mtime": 100, "match": "название"}]}
+
+    async def run():
+        monkeypatch.setattr(devices, "request", answer)
+        bot = NS(send_message=AsyncMock(return_value=NS(chat=env.chat, message_id=1)))
+        result = await errands._search({"device": "", "until": 9999999999, "query": "договор"}, bot)
+        assert result.status == "done"
+        call = bot.send_message.await_args
+        assert "work" in call.args[1] and "pc" in call.args[1]
+        rows = call.kwargs["reply_markup"].inline_keyboard
+        assert len(rows) == 2  # не объединяем файлы разных ПК
+        for row, name in zip(rows, ("work", "pc"), strict=False):
+            key = row[0].callback_data.split(":")[2]
+            assert job_delivery._choices[key].peer.device == name
+
+    asyncio.run(run())

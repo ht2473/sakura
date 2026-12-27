@@ -24,26 +24,46 @@ HELP = """Поручения · время московское
 /watch_schedule — следить за расписанием на неделю
 /watch_deadlines — изменения в просроченных задачах и сроках на 24 часа
 /pc_health — нагрузка на ПК
+/pc_pair chrome.exe notepad.exe — два открытых окна рядом
+/pc_undo — вернуть расположение этих окон
 /on_pc @pc открыть отчёт — напомнить при следующем подключении
 /watch_process example.exe — сообщить, когда программа закроется
 /find_doc таблица по экономике — поиск в разрешённых папках
+/watch_doc счёт за ремонт — искать до первого совпадения, не дольше двух часов
+/find_doc скриншот с текстом «заказ готов» — поиск с распознаванием на ПК
+/hints — предложения по расписанию и задачам
 /dial Максим — подготовить звонок
 /navigate Красная площадь — открыть маршрут
 /alarm 07:30 — подготовить будильник
 /sms +79990000000 До завтра — черновик на телефоне
 /photo 2026-12-24 — сверить дату выбранных снимков
-Если устройств несколько, укажи нужное после команды, например /find_doc @pc отчёт."""
+/phone_app Telegram — открыть приложение
+/phone_volume 40 — громкость медиа в процентах
+/phone_media pause — play, pause, next или previous
+/phone_timer 600 — таймер в секундах
+/phone_calendar завтра — открыть календарь на дату
+/phone_settings wifi — wifi, bluetooth, sound, notifications или battery
+/phone_file отчёт — выбрать файл на телефоне
+Можно указать устройство после команды, например /find_doc @pc отчёт или /dial @phone Максим."""
 LABELS = {"queued": "в очереди", "waiting": "ожидание", "running": "выполняется",
           "paused": "на паузе", "cancelled": "отменено", "done": "выполнено",
           "failed": "ошибка", "unknown": "нет подтверждения"}
 TITLES = {"daily": "Сводка дня", "schedule": "Изменения расписания", "deadlines": "Сроки задач",
           "on_pc": "Напоминание при подключении ПК",
-          "process": "Завершение программы", "search": "Поиск документов"}
+          "process": "Завершение программы", "search": "Поиск документов",
+          "watch_doc": "Ожидание файла"}
 PHONES = {"phone.dial": "Выбери контакт и подтверди вызов на телефоне.",
           "phone.alarm": "Проверь время и подтверди будильник на телефоне.",
           "phone.navigate": "Открой уведомление на телефоне для перехода к карте.",
           "phone.message": "Проверь и отправь черновик на телефоне.",
-          "phone.photo": "Выбери снимки на телефоне для сверки даты."}
+          "phone.photo": "Выбери снимки на телефоне для сверки даты.",
+          "phone.app": "Выбери приложение на телефоне.",
+          "phone.volume": "Подтверди громкость на телефоне.",
+          "phone.media": "Подтверди управление воспроизведением на телефоне.",
+          "phone.settings": "Открой уведомление для перехода к настройкам.",
+          "phone.file": "Выбери документ на телефоне и проверь получателя перед отправкой.",
+          "phone.timer": "Подтверди таймер на телефоне.",
+          "phone.calendar": "Открой уведомление для перехода в календарь."}
 
 
 def queue():
@@ -112,6 +132,9 @@ def plan(req):
     if req.action == "search":
         return [*steps, Step("documents.search", {"query": req.arg, "device": req.target,
                                                   "until": now + (7 if steps else 1) * 86400})]
+    if req.action == "watch_doc":
+        return [Step("documents.search", {"query": req.arg, "device": req.target,
+                                          "until": now + 7200, "watch": True})]
     if req.action == "process":
         return [*steps, Step("process.notify", {"name": req.arg})]
     raise ValueError("Неизвестный вид поручения")
@@ -122,6 +145,16 @@ async def handle(req: Request, *, key=None):
     owner = config.MASTER_ID
     if req.action == "jobs_help":
         return HELP, []
+    if req.action == "pc.pair":
+        if blocked():
+            return "Управление окнами приостановлено настройками приватности.", []
+        peers = devices.candidates(req.action, req.target)
+        if len(peers) != 1:
+            return "Нужен один ПК с поддержкой расположения окон. Укажи его через @ после команды.", []
+        result = await devices.request(peers[0], req.action, req.arg)
+        if result and isinstance(result.get("detail"), str) and result["detail"].strip():
+            return result["detail"][:240], []
+        return "Не получила подтверждение от ПК. Проверь окна перед повтором.", []
     if req.action == "pc.health":
         peers = devices.candidates("pc.health", req.target)
         if len(peers) != 1:
@@ -179,7 +212,7 @@ def match(text):
     req = parse(text)
     # У старых клиентов остаётся поиск по имени. Явное поручение может дождаться ПК.
     if (req and req.action == "search" and not req.after and not devices.candidates("documents.search")
-            and not re.search(r"/find_doc|на (?:пк|компьютере)|по содержимому", text, re.IGNORECASE)):
+            and not re.search(r"/find_doc|на (?:пк|компьютере)|по содержимому|скриншот с текстом", text, re.IGNORECASE)):
         return None
     return req
 
@@ -222,7 +255,7 @@ async def callback(call, bot):
     await call.answer()
     command = call.data.removeprefix("errand:")
     rows = []
-    if m := re.fullmatch(r"file:([0-9a-f]{24}):(raw|pdf|compare|merge)", command):
+    if m := re.fullmatch(r"file:([0-9a-f]{24}):(raw|pdf|compare|merge|ocr)", command):
         if blocked():
             reply = "Передача файлов приостановлена."
         else:
@@ -272,28 +305,43 @@ async def _report(job, args, bot):
 
 async def _search(args, bot):
     peers = devices.candidates("documents.search", args["device"])
+    watch = args.get("watch")
     if time.time() >= args["until"]:
-        return Outcome.fail("Истекли сутки ожидания ПК")
+        return Outcome.fail("За два часа не нашла файл" if watch else "Истекли сутки ожидания ПК")
     if not peers:
         return Outcome.wait("Жду ПК с разрешёнными папками и подключением Noise")
-    if len(peers) > 1:
-        return Outcome.fail("Укажи нужный ПК, например /find_doc @pc экономика")
-    peer = peers[0]
-    reply = await devices.request(peer, "documents.search", args["query"])
-    if not reply:
-        return Outcome.unknown("ПК не подтвердил поиск")
-    items = reply.get("files")
-    if not devices.success(reply):
-        if items == []:
-            return Outcome.fail("Совпадений нет в проверенной части папок" if reply.get("partial")
-                                else "Подходящих документов нет")
-        return Outcome.fail("ПК отклонил поиск. Проверь папки и описание")
-    if (not isinstance(items, list) or not 1 <= len(items) <= 3
-            or not all(devices.valid_offer(item) for item in items)):
-        return Outcome.fail("Не удалось проверить список файлов")
+    if len(peers) > 4:
+        return Outcome.fail("Подключено больше четырёх ПК. Укажи нужный, например /find_doc @pc экономика")
+    replies = await asyncio.gather(*(devices.request(p, "documents.search", args["query"]) for p in peers))
     if blocked():
         return Outcome.fail("Передача остановлена из-за приватного режима")
-    text, buttons = delivery.options(peer, items, reply.get("partial"))
+    groups = []
+    partial = False
+    error = None
+    for peer, reply in zip(peers, replies):
+        if not reply or not devices.current(peer):
+            error = Outcome.unknown("ПК не подтвердил поиск")
+            continue
+        items = reply.get("files")
+        partial |= bool(reply.get("partial"))
+        if not devices.success(reply):
+            if items != []:
+                error = Outcome.fail("ПК отклонил поиск. Проверь папки и описание")
+            continue
+        if (not isinstance(items, list) or not 1 <= len(items) <= 3
+                or not all(devices.valid_offer(item) for item in items)
+                or any(("documents.fetch_part" if item["size"] > devices.CHUNK_SIZE else "documents.fetch")
+                       not in peer.features for item in items)):
+            error = Outcome.fail("Не удалось проверить список файлов")
+            continue
+        groups.append((peer, items))
+    if not groups:
+        if watch and (error is None or error.status == "unknown"):
+            return Outcome.wait("Совпадений пока нет, проверю ещё раз" if not error else "Жду ответа от ПК",
+                                delay=min(180, max(1, int(args["until"] - time.time()))))
+        return error or Outcome.fail("Совпадений нет в проверенной части папок" if partial
+                                     else "Подходящих документов нет")
+    text, buttons = delivery.options(groups, partial or error is not None)
     result = await _send(bot, text, buttons=buttons)
     if result.status == "done":
         return Outcome.done(result.data, "Варианты отправлены в Telegram. Для получения нажми кнопку под списком")

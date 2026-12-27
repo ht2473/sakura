@@ -22,16 +22,82 @@ class Request:
     after: str = ""
 
 
-PHONE_COMMAND = re.compile(r"^(?:сакура[ ,:]+)?/(?:sms|dial|navigate|alarm|photo)\b", re.IGNORECASE)
+PHONE_COMMAND = re.compile(r"^(?:сакура[ ,:]+)?(?:/(?:sms|dial|navigate|alarm|photo|phone_\w+)\b"
+                           r"|(?:подготовь|напиши) (?:смс|sms)\b)", re.IGNORECASE)
+MEDIA = {"включи музыку": "play", "продолжи воспроизведение": "play", "поставь музыку на паузу": "pause",
+         "следующий трек": "next", "предыдущий трек": "previous"}
+SETTINGS = {"вайфай": "wifi", "wi-fi": "wifi", "wifi": "wifi", "блютуз": "bluetooth",
+            "bluetooth": "bluetooth", "батареи": "battery", "звука": "sound", "уведомлений": "notifications"}
+PROGRAMS = {"ворд": "winword", "word": "winword", "эксель": "excel", "блокнот": "notepad",
+            "хром": "chrome", "телеграм": "telegram", "телеграмм": "telegram",
+            "яндекс браузер": "browser", "powerpoint": "powerpnt"}
+
+
+def _phone(action, arg, target="", now=None):
+    value = arg.casefold()
+    if action == "app" and len(arg) <= 80 and re.search(r"[^\W_]", arg):
+        return Request("phone.app", arg, target)
+    if action == "file" and len(arg) <= 180 and (not arg or arg == "*" or re.search(r"[^\W_]", arg)):
+        return Request("phone.file", arg or "*", target)
+    if action == "volume" and re.fullmatch(r"[0-9]{1,3}%?", value) and int(value.rstrip("%")) <= 100:
+        return Request("phone.volume", str(int(value.rstrip("%"))), target)
+    if action == "timer" and re.fullmatch("[0-9]{1,5}", value) and 1 <= int(value) <= 86400:
+        return Request("phone.timer", str(int(value)), target)
+    if action == "media" and value in MEDIA.values():
+        return Request("phone.media", value, target)
+    if action == "settings" and value in SETTINGS.values():
+        return Request("phone.settings", value, target)
+    if action == "calendar":
+        days = {"сегодня": 0, "завтра": 1, "послезавтра": 2}
+        if value in days:
+            day = (now or datetime.now(MOSCOW)).date() + timedelta(days=days[value])
+            return Request("phone.calendar", day.isoformat(), target)
+        if re.fullmatch(r"(?:19|20)[0-9]{2}-[0-9]{2}-[0-9]{2}", value):
+            try:
+                return Request("phone.calendar", date.fromisoformat(value).isoformat(), target)
+            except ValueError:
+                pass
+    return Request("jobs_help")
+
+
+def _phone_request(s, now):
+    if m := re.fullmatch(r"/phone_([a-z]+)(?: @" + DEVICE + r")?(?: (.+))?", s, re.IGNORECASE):
+        if m[3] and m[3].startswith("@"):
+            return Request("jobs_help")
+        return _phone(m[1].casefold(), m[3] or "", m[2] or "", now)
+    if "на телефоне" not in s.casefold() or "?" in s:
+        return None
+    if m := re.fullmatch(r"(?:выбери|найди|покажи) (?:мне )?файл на телефоне(?: (.+))?", s, re.IGNORECASE):
+        return _phone("file", m[1] or "")
+    if m := re.fullmatch(r"(?:открой|покажи) календарь на телефоне(?: на (.+))?", s, re.IGNORECASE):
+        return _phone("calendar", m[1] or "сегодня", now=now)
+    if m := re.fullmatch(r"открой настройки (.+) на телефоне", s, re.IGNORECASE):
+        return _phone("settings", SETTINGS.get(m[1].casefold(), ""))
+    if m := re.fullmatch(r"(?:открой|запусти) (?:приложение )?(.+) на телефоне", s, re.IGNORECASE):
+        return _phone("app", m[1])
+    if m := re.fullmatch(r"(?:поставь|установи) громкость на телефоне (?:на )?([0-9]{1,3})"
+                         r"(?:%| процент(?:а|ов)?)?", s, re.IGNORECASE):
+        return _phone("volume", m[1])
+    if m := re.fullmatch(r"(?:поставь|установи|запусти) таймер на телефоне на ([0-9]{1,5}) "
+                         r"(секунд[уы]?|минут[уы]?|час(?:а|ов)?)", s, re.IGNORECASE):
+        factor = {"с": 1, "м": 60, "ч": 3600}[m[2][0].casefold()]
+        return _phone("timer", str(int(m[1]) * factor))
+    if s.casefold().endswith(" на телефоне") and (verb := s.casefold().removesuffix(" на телефоне")) in MEDIA:
+        return _phone("media", MEDIA[verb])
+    return None
 
 
 def for_history(text):
-    """Запись и рассылка истории обходятся без контактов, адресов и текста SMS."""
+    """Запись и рассылка истории обходятся без телефонных команд и описаний искомых файлов."""
     if PHONE_COMMAND.match(text.strip()):
         return "Запрос к телефону"
+    if re.match(r"^(?:сакура[ ,:]+)?/(?:find_doc|watch_doc)\b", text.strip(), re.IGNORECASE):
+        return "Поиск файла на ПК"
     req = parse(text)
     if req and req.action.startswith("phone."):
         return "Запрос к телефону"
+    if req and req.action in ("search", "watch_doc"):
+        return "Поиск файла на ПК"
     return text
 
 
@@ -43,9 +109,13 @@ def parse(text: str, now=None):
     s = re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)
     if m := re.fullmatch(r"/sms (?:@" + DEVICE + r" )?(\+?[0-9]{3,15}) (.{1,500})", s, re.IGNORECASE):
         return Request("phone.message", m[2] + "\n" + m[3], m[1] or "")
+    if m := re.fullmatch(r"(?:подготовь|напиши) (?:смс|sms) на номер (\+?[0-9]{3,15}) с текстом (.{1,500})", s, re.IGNORECASE):
+        return Request("phone.message", m[1] + "\n" + m[2])
     s = s.rstrip(".!")
     s = " ".join(s.split())
     lower = s.casefold()
+    if phone := _phone_request(s, now):
+        return phone
     if lower in ("/jobs", "мои поручения", "покажи поручения", "что с поручениями"):
         return Request("list")
     if m := re.fullmatch(r"/jobs ([1-9]\d?)", lower):
@@ -77,6 +147,23 @@ def parse(text: str, now=None):
         return Request("pc.health")
     if m := re.fullmatch(r"/pc_health(?: @" + DEVICE + ")?", s, re.IGNORECASE):
         return Request("pc.health", target=m[1] or "")
+    if m := re.fullmatch(r"/pc_pair(?: @" + DEVICE + r")? " + PROCESS + " " + PROCESS, s, re.IGNORECASE):
+        return Request("pc.pair", f"{m[2]} {m[3]}", m[1] or "")
+    if m := re.fullmatch(r"/pc_undo(?: @" + DEVICE + ")?", s, re.IGNORECASE):
+        return Request("pc.pair", "undo", m[1] or "")
+    if lower in ("верни расположение окон на пк", "верни окна на место на пк"):
+        return Request("pc.pair", "undo")
+    if m := re.fullmatch(r"(?:поставь|расположи) рядом (.{1,60}) и (.{1,60}) на (?:пк|компьютере)", lower):
+        names = [PROGRAMS.get(title, title).removesuffix(".exe") + ".exe" for title in m.groups()]
+        if all(re.fullmatch(PROCESS, name) for name in names):
+            return Request("pc.pair", " ".join(names))
+        return Request("jobs_help")
+    if m := re.fullmatch(r"/watch_doc(?: @" + DEVICE + r")? (.{1,220})", s, re.IGNORECASE):
+        if m[2].startswith("@"):
+            return Request("jobs_help")
+        return Request("watch_doc", m[2], m[1] or "")
+    if m := re.fullmatch(r"сообщи,? когда (?:на пк )?появится ((?:файл|документ|презентация|таблица|pdf) .{1,180})", s, re.IGNORECASE):
+        return Request("watch_doc", m[1])
     if lower == "/brief pdf":
         return Request("daily", "pdf")
     if lower in ("/brief", "пришли сводку дня", "подготовь сводку дня"):
@@ -93,6 +180,8 @@ def parse(text: str, now=None):
     target = ""
     if m := re.fullmatch(r"(/(?:find_doc|watch_process|dial|navigate|alarm|photo)) @" + DEVICE + r" (.+)", s, re.IGNORECASE):
         s, target = m[1] + " " + m[3], m[2]
+    if s.casefold().startswith("/find_doc @"):
+        return Request("jobs_help")
     if m := re.fullmatch(r"(?:/photo |проверь фото за )(\d{4}-\d{2}-\d{2})", s, re.IGNORECASE):
         try:
             return Request("phone.photo", date.fromisoformat(m[1]).isoformat(), target)
@@ -100,12 +189,24 @@ def parse(text: str, now=None):
             return Request("jobs_help")
     if m := re.fullmatch(r"(?:/watch_process |сообщи,? когда закроется )" + PROCESS, s, re.IGNORECASE):
         return Request("process", m[1], target)
+    if lower.startswith(("найди ", "поищи ")) and re.search(
+        r"\b(?:(?:в|из) (?:интернет[ае]|сети|гугл[ае]|яндекс[ае]|google|yandex)|на телефоне)\b", lower
+    ):
+        return None
     if m := re.fullmatch(r"(?:/find_doc |(?:найди|поищи) (?:мне )?(?:на (?:пк|компьютере) )?"
-                         r"((?:документ|файл|презентацию|таблицу|текстовый файл) ))(.{1,220})", s, re.IGNORECASE):
+                         r"(?:(?:тот|ту|мою|мой|то|моё|мое) )?"
+                         r"((?:(?:последн(?:ий|юю|ее)|свеж(?:ий|ую|ее)) )?"
+                         r"(?:документ|файл|презентацию|таблицу|текстовый файл|pdf|пдф|фото|фотографию|"
+                         r"снимок|скриншот|договор|смету|отчёт|отчет|квитанцию|чек|счёт|счет)[, ]+))"
+                         r"(.{1,220})", s, re.IGNORECASE):
         query = (m[1] or "") + m[2]
         if m[1]:
-            query = re.sub(r"[, ]+(?:и )?(?:отправь|пришли|скинь)(?: её| его)?(?: мне)?"
+            query = re.sub(r"[, ]+(?:и )?(?:отправь|пришли|скинь)(?: её| ее| его)?(?: мне)?"
                            r" в (?:телегу|телеграм|telegram)$", "", query, flags=re.IGNORECASE)
+            query = re.sub(r" на (?:пк|компьютере)$", "", query, flags=re.IGNORECASE)
+            query = re.sub(r"[, ]+(?:я )?не помню,? (?:как (?:он[ао]? )?называ(?:ется|л(?:ся|ась|ось))"
+                           r"|(?:его |её |ее )?название|где (?:он[ао]? )?лежит)[, ]*", " ", query,
+                           flags=re.IGNORECASE).strip()
         return Request("search", query, target)
     if m := re.fullmatch(r"(?:/alarm |(?:поставь|установи) будильник на )" + TIME, s, re.IGNORECASE):
         return Request("phone.alarm", f"{int(m[1]):02}:{m[2]}", target)
@@ -113,6 +214,8 @@ def parse(text: str, now=None):
         return Request("phone.dial", m[1], target)
     if m := re.fullmatch(r"(?:/navigate |проложи маршрут до )([^?]{1,160})", s, re.IGNORECASE):
         return Request("phone.navigate", m[1], target)
-    if PHONE_COMMAND.match(s) or lower.split(" ", 1)[0] in {"/job", "/brief", "/find_doc", "/watch_process"}:
+    if PHONE_COMMAND.match(s) or lower.split(" ", 1)[0] in {
+        "/job", "/brief", "/find_doc", "/watch_process", "/watch_doc", "/pc_pair", "/pc_undo",
+    }:
         return Request("jobs_help")
     return None

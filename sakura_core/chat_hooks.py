@@ -8,7 +8,8 @@
   * Telegram — входящие Мастера (медиа — заглушкой) и исходящие в его
     чат: ответ на сообщение — channel=telegram (reply_to), без входящего
     — channel=proactive. Внутри голосового хода исходящие в Telegram не
-    пишутся — ход пишет себя сам;
+    пишутся — ход пишет себя сам. Личные подсказки и выбор найденных
+    файлов остаются в Telegram;
   * подтверждения («Готово.», «Выполняю.») — только при CHAT_LOG_ACKS=1;
   * «не записывай» / «запись» — пауза и возобновление записи.
 
@@ -316,6 +317,12 @@ async def on_tg_sent(method) -> None:
         return
     name = type(method).__name__
     if name == "SendMessage":
+        # Фоновая доставка идёт вне контекста входящей команды. Не копируем
+        # темы, имена документов и устройств в историю и на другие клиенты.
+        markup = getattr(method, "reply_markup", None)
+        if any((getattr(button, "callback_data", None) or "").startswith(("hint:", "errand:file:"))
+               for row in getattr(markup, "inline_keyboard", ()) for button in row):
+            return
         text, media = getattr(method, "text", "") or "", None
     elif name in _OUT_MEDIA:
         media = _OUT_MEDIA[name]

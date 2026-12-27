@@ -40,26 +40,49 @@ def keyboard(rows):
     ])
 
 
-def options(peer, items, partial):
+def convertible(item):
+    from memory.worklog import MAX_FILE
+    return item["size"] <= MAX_FILE and item["name"].rsplit(".", 1)[1].lower() not in devices.IMAGES | {"pdf"}
+
+
+def has_text(item):
+    return item.get("ocr") is True and item["name"].rsplit(".", 1)[1].lower() in devices.IMAGES
+
+
+def options(groups, partial):
     expire()
     lines = ["Выбери документ. Ссылки действуют до 10 минут в текущем подключении ПК."]
     rows = []
-    keys = []
-    for i, item in enumerate(items, 1):
+    pairs = {}
+    choices = [(peer, item) for peer, items in groups for item in items]
+    for i, (peer, item) in enumerate(choices, 1):
         key = secrets.token_hex(12)
         while len(_choices) >= 30:
             _choices.pop(next(iter(_choices)))
         _choices[key] = Selection(config.MASTER_ID, peer, item, time.monotonic() + 600)
-        keys.append(key)
-        date = datetime.fromtimestamp(item["mtime"], MOSCOW).strftime("%d.%m.%Y %H:%M")
+        date = datetime.fromtimestamp(item.get("taken", item["mtime"]), MOSCOW).strftime("%d.%m.%Y %H:%M")
+        date = ("снято " if "taken" in item else "изменён ") + date
         match = item.get("match")
-        evidence = f", {match}" if match in ("название", "содержимое", "тип и дата", "тип", "дата") else ""
+        evidence = f", {match}" if match in ("название", "содержимое", "тип и дата", "тип", "дата",
+                                             "метаданные", "текст на снимке", "дата съёмки",
+                                             "папка", "похожее название") else ""
+        if i == 1 or choices[i - 2][0] is not peer:
+            lines.append("ПК · " + peer.device[:64])
         lines.append(f'{i}. {item["name"]} · {date} МСК · {item["size"]} Б{evidence}')
-        rows.append([(f"Получить №{i}", f"file:{key}:raw"), (f"Текст в PDF №{i}", f"file:{key}:pdf")])
-    if len(keys) >= 2:
-        _choices[keys[0]].pair = keys[1]
-        rows.append([("Сравнить №1 и №2", f"file:{keys[0]}:compare"),
-                     ("В один PDF №1 и №2", f"file:{keys[0]}:merge")])
+        row = [(f"Получить №{i}", f"file:{key}:raw")]
+        if convertible(item):
+            row.append((f"Текст в PDF №{i}", f"file:{key}:pdf"))
+        elif has_text(item):
+            row.append((f"Текст снимка №{i}", f"file:{key}:ocr"))
+        rows.append(row)
+        if convertible(item):
+            pairs.setdefault(peer.session, []).append((i, key))
+    for docs in pairs.values():
+        if len(docs) >= 2:
+            (n, ref), (i, key) = docs[:2]
+            _choices[ref].pair = key
+            rows.append([(f"Сравнить №{n} и №{i}", f"file:{ref}:compare"),
+                         (f"В один PDF №{n} и №{i}", f"file:{ref}:merge")])
     if partial:
         lines.append("Поиск неполный. Часть файлов недоступна или превышен лимит.")
     return "\n".join(lines), keyboard(rows)
@@ -107,7 +130,9 @@ async def deliver(bot, key, fmt):
     from sakura_core.errands import blocked
     expire()
     choice = _choices.pop(key, None)
-    if not choice or choice.owner != config.MASTER_ID or fmt not in ("raw", "pdf", "compare", "merge"):
+    if (not choice or choice.owner != config.MASTER_ID or fmt not in ("raw", "pdf", "compare", "merge", "ocr")
+            or (fmt == "ocr" and not has_text(choice.item))
+            or (fmt in ("pdf", "compare", "merge") and not convertible(choice.item))):
         return "Выбор устарел или уже использован. Повтори поиск."
     peer = choice.peer
     selected = [choice]
@@ -121,12 +146,19 @@ async def deliver(bot, key, fmt):
         if blocked() or selection.expires <= time.monotonic():
             return "Передача приостановлена или выбор устарел."
         item = selection.item
-        result = await devices.request(peer, "documents.fetch", item["token"], confirmed=True)
+        def allowed(current=selection):
+            return (not blocked() and devices.current(peer) and current.owner == config.MASTER_ID
+                    and time.monotonic() < current.expires)
+
         try:
-            files.append((item["name"], devices.unpack(item, result)))
-        except ValueError:
+            async with asyncio.timeout(90):
+                raw = await devices.download(peer, item, allowed=allowed, ocr=fmt == "ocr")
+            files.append((item["name"], raw))
+        except (ValueError, TimeoutError):
             return "Не удалось проверить документ. Повтори поиск на подключённом ПК."
     name, raw = files[0]
+    if fmt == "ocr":
+        name = name.rsplit(".", 1)[0] + ".txt"
     if len(files) == 2:
         try:
             name, raw = await asyncio.to_thread(combine, fmt, files)
@@ -138,7 +170,7 @@ async def deliver(bot, key, fmt):
         except Exception:  # noqa: BLE001 — формат входного документа неизвестен
             return "Не удалось подготовить текстовый PDF. Для получения оригинала повтори поиск."
         name = name.rsplit(".", 1)[0] + ".pdf"
-    if blocked() or not devices.current(peer):
+    if blocked() or not devices.current(peer) or choice.owner != config.MASTER_ID:
         return "Изменились настройки приватности или подключение ПК. Повтори поиск."
     try:
         sent = await bot.send_document(config.MASTER_ID, BufferedInputFile(raw, filename=name))
