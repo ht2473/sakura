@@ -25,6 +25,9 @@ _SKIP = set("""
     последний последнюю последние свежий самая самый свежую свежие версию для текст виден написано
     изображен времени примерно течение без так как тип типа экран экрана пришли покажи
     недавний недавнюю последняя потерял потеряла могу вспомнить начиналось лежит находился находится
+    тогда этот такую ту шла речь насчет поводу нужно требуется открывали присылали
+    словом упоминание упоминается связано связанный связанная связанные
+    вспомни никак более был самое
 """.split())
 _MONTHS = ("январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр")
 _MONTH = r"(?:январ[ьяе]|феврал[ьяе]|март[ае]?|апрел[ьяе]|ма[йяе]|ию[нл][ьяе]|август[ае]?|" \
@@ -37,15 +40,56 @@ _DATE = re.compile(
     r"(?: \d{4})?|(?:этот|прошлый|\d{4}) год[ау]?)\b")
 _IMAGE = re.compile(r"фото(?:графи[а-я]+|чк[а-я]+)?|снимо?к[а-я]*|картинк[а-я]*|"
                     r"изображени[а-я]+|скрин(?:шот)?[а-я]*")
-_SUFFIX = re.compile(r"(?<=[а-я]{4})(?:ами|ями|ыми|ими|ого|его|ых|их|ую|ая|ый|ое|ой|ом|ей|ем|ия|ию|ии|"
-                     r"ов|ах|ях|[аеиоуыья])$")
+_SUFFIX = re.compile(r"(?<=[а-я]{4})(?:иями|ами|ями|ыми|ими|ого|его|ому|ему|иях|ям|ам|"
+                     r"ые|ие|ий|ым|им|ых|их|ую|ая|ый|ое|ой|ом|ей|ем|ия|ию|ии|"
+                     r"ов|ев|ах|ях|[аеиоуыья])$")
 _SYNONYMS = (
-    ("машин", "автомобил", "авто"), ("расход", "трат", "затрат"), ("доход", "выручк"),
-    ("договор", "контракт"), ("диплом", "вкр"), ("график", "диаграмм"),
+    ("машин", "автомобил", "авто", "car"), ("расход", "трат", "затрат", "expenses"),
+    ("доход", "выручк", "revenue"), ("договор", "контракт", "contract"),
+    ("диплом", "вкр"), ("график", "диаграмм", "chart"), ("университет", "вуз", "универ"),
+    ("смет", "бюджет", "budget"), ("поставщик", "контрагент"),
+    ("квитанц", "чек", "receipt"), ("счет", "инвойс", "invoice"),
+    ("доставк", "перевозк", "логистик"), ("резюм", "resume", "cv"),
+    ("возврат", "возмещен", "refund"), ("практик", "стажировк"),
+    ("заказ", "order"), ("скидк", "дисконт", "discount"),
+    ("перелет", "авиабилет", "flight"), ("поездк", "путешеств", "trip"),
+    ("квартир", "жиль", "аренд"), ("занят", "урок", "лекц"),
+    ("платеж", "оплат", "платежк", "payment"), ("цен", "стоимост", "price"),
+    ("расчет", "калькуляц"), ("проект", "project"), ("отчет", "report"),
     ("скриншот", "screenshot"), ("пейзаж", "ландшафт"),
     ("синий", "синюю", "синяя", "синее", "синей"),
 )
 _WORDS = re.compile(r"[^а-яa-z0-9]+")
+_QUOTED = re.compile(
+    r'(?:(?<!\S)(?P<skip>-|(?:без|кроме) )(?P<omit>«[^»]+»|"[^"]+"|[а-яa-z0-9]+)(?=\s|$))|'
+    r'(?P<keep>«[^»]+»|"[^"]+")')
+_CONTROL = re.compile(r"\b(?:последн\w*|свеж\w*|недавн\w*|сегодня|вчера|завтра|или|кроме|без|найди|пришли|покажи)\b")
+_COMMON = _SKIP | set("новый новая новые важный важная просто копия версия старый старое старые".split())
+_ENDINGS = frozenset("""
+    а о е у ы и я ю ь ом ам ем ям ями ами ах ях ов ев ей ые ый ий ие ая яя ой
+    ею ое ому ему ого его ым им ых их ыми ими ую юю ия ии ию иям иях иями ость ный ная ные
+""".split())
+_NEGATION = re.compile(r"\b(?:не|нет|без|кроме|исключи|любой|либо|или)\b")
+_CONNECTORS = frozenset("и с а у в из о на по за про для об со файл документы документ мне".split())
+_STRICT_WORDS = re.compile(r"[^а-яёa-z0-9]+")
+
+
+def _literal(value):
+    """Сравниваем только имя целиком, до замены ё, знаков пунктуации и окончаний."""
+    raw = value.strip().lower()
+    name = re.sub(r"^(?:файл|документ) +", "", raw)
+    if name.startswith(("«", '"')):
+        if not name.endswith("»" if name[0] == "«" else '"'):
+            return ""
+        name = name[1:-1]
+    elif _CONTROL.search(name) or _DATE.search(name) or _NEGATION.search(name) or " -" in name:
+        return ""
+    stem, dot, ext = name.rpartition(".")
+    if (not dot or not stem or stem.startswith((".", "~", "-")) or ext not in ALLOWED
+            or not name.isprintable() or name.strip() != name or len(name) > 160
+            or re.search(r'[\/\\:*?"<>|«»]', name)):
+        return ""
+    return name
 
 
 def _period(value, today):
@@ -101,9 +145,50 @@ def _norm(text):
 
 def _terms(word):
     for group in _SYNONYMS:
-        if any(word.startswith(term) for term in group):
+        if word in group:
             return group
     return (word,)
+
+
+def _stem(word):
+    # Короткие основы, у которых общий алгоритм не отличает окончание от корня.
+    special = re.fullmatch(r"(бел|сер|ярк|ал|цен|дом|мам|пап|дат|лес|чек)(?:ого|ому|ое|ая|ую|ой|ый|"
+                           r"ым|ые|ом|ами|ам|ов|ей|ах|у|е|а|ы|и)", word)
+    return special[1] if special else _SUFFIX.sub("", word)
+
+
+def _contains(field, terms):
+    """Поиск от начала слова. Не приравнивать «автомат» к «авто» и «счётчик» к «счёт»."""
+    for term in terms:
+        marker = " " + term
+        if marker + " " in field:
+            return True
+        start = field.find(marker)
+        for _ in range(128):
+            if start < 0:
+                break
+            end = start + len(marker)
+            boundary = field.find(" ", end, end+6)
+            if end == boundary or (boundary > end and not term.isdecimal() and field[end:boundary] in _ENDINGS):
+                return True
+            start = field.find(marker, end)
+    return False
+
+
+def _near(field, groups):
+    """Бонус за близкие слова в любом порядке. Не строим индекс для всего документа."""
+    if not 2 <= len(groups) <= 8:
+        return False
+    positions = {}
+    roots = {term: i for i, group in enumerate(groups) for term in group}
+    for pos, word in enumerate(field[:24000].split()):
+        index = roots.get(_stem(word))
+        if index is None:
+            continue
+        positions[index] = pos
+        if len(positions) == len(groups) and pos - min(positions.values()) < len(groups) + 5:
+            return True
+    return False
 
 
 def _one_typo(a, b):
@@ -120,11 +205,35 @@ def _one_typo(a, b):
 
 class Query:
     def __init__(self, value, today=None):
-        value = " ".join(value.strip().lower().replace("ё", "е").split())
-        if not value or len(value) > 400:
+        if not isinstance(value, str) or not value.strip() or len(value) > 400:
             raise ValueError
-        self.phrases = [_norm(s) for s in re.findall(r'[«"]([^»"]+)[»"]', value)]
-        value = re.sub(r'[«"][^»"]+[»"]', " ", value)
+        self.literal = _literal(value)
+        self.recent = False
+        self.dates = None
+        self.formats = set()
+        self.words = set()
+        self.ordered = []
+        self.phrases = []
+        self.excluded = []
+        self.terms = []
+        self.table_inside = False
+        self.required = ()
+        if self.literal:
+            self.formats = {self.literal.rsplit(".", 1)[1]}
+            return
+        raw = " ".join(value.lower().split())
+        value = raw.replace("ё", "е")
+
+        def fragment(m):
+            if m["skip"]:
+                self.excluded.append(_norm(m["omit"]))
+            else:
+                self.phrases.append(_norm(m["keep"]))
+            return " "
+
+        value = _QUOTED.sub(fragment, value)
+        if re.search(r'[«»"]', value) or len(self.excluded) > 8 or "" in self.excluded:
+            raise ValueError
         dates = list(_DATE.finditer(value))
         today = today or date.today()
         self.dates = _period(dates[0][0], today) if dates else None
@@ -136,10 +245,7 @@ class Query:
             self.dates = self.dates[0], end
         elif len(dates) > 2:
             raise ValueError
-        self.formats = set()
-        self.words = set()
         self.recent = bool(re.search(r"\b(?:последн|свеж)", value))
-        self.ordered = []
         self.table_inside = bool(re.search(r"(?:\bтам\b|\bвнутри\b|\bв котор\w*|\bс )[^,]{0,40}\bтаблиц", value))
         value = re.sub(r"\bв (?:начале|конце) семестра\b", " ", value)
         for word in _norm(_DATE.sub(" ", value)).split():
@@ -149,7 +255,7 @@ class Query:
             if kind in _FORMATS:
                 self.formats.update(_FORMATS[kind])
             elif word not in _SKIP and (len(word) >= 3 or word.isdecimal()):
-                self.words.add(_SUFFIX.sub("", word))
+                self.words.add(_stem(word))
                 self.ordered.append(word)
         self.phrases = [s for s in self.phrases if s]
         if self.table_inside and not self.words:
@@ -158,6 +264,30 @@ class Query:
                                                                or self.dates or self.phrases or self.recent):
             raise ValueError
         self.terms = [_terms(w) for w in self.words]
+        # Оценка для уточнения в чате. Метки, близкие формы и отдельные совпадения
+        # в разных источниках не являются дословным совпадением.
+        significant = {_stem(w) for w in self.ordered + " ".join(self.phrases).split()
+                       if len(w) >= 4 and w.isalpha() and w not in _COMMON and w not in _FORMATS}
+        if (len(significant) >= 2 and not self.recent and not self.dates and not self.excluded
+                and not self.table_inside and not _NEGATION.search(raw) and not _CONTROL.search(raw)
+                and re.fullmatch(r'[а-яёa-z0-9 «»"_,-]+', raw)):
+            # В отличие от обычного поиска, для строгого совпадения сохраняем ё,
+            # короткие аббревиатуры и нетипичные уточнения, отброшенные как шум.
+            required = []
+            for m in _QUOTED.finditer(raw):
+                required.append(_STRICT_WORDS.sub(" ", m["keep"]).strip())
+            for word in _STRICT_WORDS.sub(" ", _QUOTED.sub(" ", raw)).split():
+                if word not in _CONNECTORS and word not in _FORMATS and not _IMAGE.fullmatch(word):
+                    required.append(word)
+            self.required = tuple(" " + word + " " for word in required)
+
+    def _strong(self, title, body, ocr):
+        if self.required:
+            for text in (title, body, ocr):
+                field = " " + _STRICT_WORDS.sub(" ", text.lower()) + " "
+                if all(word in field for word in self.required):
+                    return True
+        return False
 
     def accepts(self, ext, mtime):
         if self.formats and ext not in self.formats:
@@ -168,30 +298,52 @@ class Query:
         title = _norm(name)
         return sum(any(w in title for w in group) for group in self.terms) + sum(p in title for p in self.phrases)
 
-    def match(self, name, body, metadata="", ocr="", taken=None, folder=""):
+    def rank(self, name, body, metadata="", ocr="", taken=None, folder="", label=""):
+        if self.literal:
+            if name.lower() == self.literal:
+                return 10000, "название", False
+            return 0, "", False
+        title = name.rsplit(".", 1)[0]
+        if self.terms or self.phrases or self.excluded:
+            fields = [" " + _norm(t) + " " for t in (title, body, metadata, ocr, folder, label)]
+            for skip in self.excluded:
+                if any(_contains(field, (_stem(skip),)) for field in fields):
+                    return 0, "", False
         if not self.terms and not self.phrases:
             if self.dates and taken is not None:
-                return 1, "дата съёмки"
+                return 1, "дата съёмки", False
             if self.dates:
-                return 1, "тип и дата" if self.formats else "дата"
-            return 1, "тип" if self.formats else "дата"
-        fields = [_norm(text) for text in (name, body, metadata, ocr, folder)]
-        if any(not any(phrase in field for field in fields) for phrase in self.phrases):
-            return 0, ""
-        matches = [{idx for idx, group in enumerate(self.terms) if any(term in field for term in group)}
-                   for field in fields]
-        scores = [len(indices) + sum(f in field for f in self.phrases)
+                return 1, "тип и дата" if self.formats else "дата", False
+            return 1, "тип" if self.formats else "дата", False
+
+        phrases = [" " + phrase + " " for phrase in self.phrases]
+        if any(not any(phrase in field for field in fields) for phrase in phrases):
+            return 0, "", False
+        matches = [{idx for idx, group in enumerate(self.terms) if _contains(field, group)} for field in fields]
+        scores = [len(indices) + sum(f in field for f in phrases)
                   for indices, field in zip(matches, fields, strict=True)]
         hits = len(set().union(*matches))
         if not self.phrases and hits * 2 < len(self.terms):
-            if len(self.terms) == 1 and any(_one_typo(w, _SUFFIX.sub("", t))
+            if len(self.terms) == 1 and any(_one_typo(w, _stem(t))
                                             for w in self.words for t in fields[0].split()):
-                return 50, "похожее название"
-            return 0, ""
-        sources = ("название", "содержимое", "метаданные", "текст на снимке", "папка")
-        source = sources[scores.index(max(scores))]
-        sequence = " ".join(self.ordered)
-        bonus = 40 if len(self.ordered) > 1 and any(sequence in field for field in fields) else 0
+                return 50, "похожее название", False
+            return 0, "", False
+        sources = ("название", "содержимое", "метаданные", "текст на снимке", "папка", "описание")
+        strongest = scores.index(max(scores))
+        source = sources[strongest]
+        sequence = " " + " ".join(self.ordered) + " "
+        bonus = 0
+        if len(self.ordered) > 1 and any(sequence in field for field in fields):
+            bonus += 45
+        elif _near(fields[strongest], self.terms):
+            bonus += 24
+            if source == "содержимое":
+                source = "похожая фраза"
         if self.table_inside and "таблиц" in fields[1]:
             bonus += 30
-        return 100 * (hits + len(self.phrases)) + 5 * scores[0] + max(scores) + bonus, source
+        literal_words = [" " + w + " " for w in self.ordered]
+        strong = self._strong(title, body, ocr)
+        # При равном охвате предпочтительнее точные формы, затем название и подпись владельца.
+        bonus += 3 * sum(any(w in f for f in fields) for w in literal_words)
+        bonus += 5 * scores[0] + 3 * scores[5]
+        return 250 * (hits + len(phrases)) + max(scores) + bonus, source, strong

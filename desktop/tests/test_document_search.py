@@ -77,6 +77,24 @@ def test_descriptive_image_features(offers, roots):
     assert len(find(offers, roots, "горизонтальное фото ExampleCam")) == 2
 
 
+def test_spatial_photo_and_private_labels(offers, roots, monkeypatch):
+    with Image.new("RGB", (192, 128), "red") as image:
+        image.paste("blue", (0, 0, 192, 64))
+        image.save(roots[0] / "IMG12.png")
+        image.paste("red", (0, 0, 192, 64))
+        image.paste("blue", (0, 64, 192, 128))
+        image.save(roots[0] / "IMG14.png")
+    (roots[0] / "IMG16.png").write_bytes(picture(color="grey"))
+    monkeypatch.setenv("SAKURA_DOCUMENT_LABELS", '{"Учебные материалы/IMG14.png":"Маша у автомобиля"}')
+    matches = find(offers, roots, "фото сверху синий снизу красный")
+    assert matches[0]["name"] == "IMG12.png" and "strong" not in matches[0]
+    matches = find(offers, roots, "фото Маша рядом с машиной")
+    assert matches[0]["name"] == "IMG14.png" and matches[0]["match"] == "описание"
+    assert "Маша" not in str(matches) and "strong" not in matches[0]
+    item, = find(offers, roots, "чёрно-белая фотография")
+    assert item["name"] == "IMG16.png"
+
+
 def test_ocr_is_optional_and_only_by_explicit_request(offers, roots, monkeypatch):
     recognize = Mock(return_value="Дипломная работа")
     monkeypatch.setattr("desktop.core.ocr.recognize", recognize)

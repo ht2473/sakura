@@ -14,6 +14,7 @@ from pathlib import Path
 
 from desktop.core import results as R
 from desktop.core.control import files_safe
+from desktop.core.control.document_labels import Labels
 from desktop.core.control.document_query import ALLOWED, IMAGES, Query
 from desktop.core.control.document_text import PRIVATE_NAME, PRIVATE_TEXT, describe
 
@@ -92,6 +93,7 @@ class Candidate:
     taken: int | None = None
     ocr: str = ""
     offset: int = 0
+    strong: bool = False
 
     @property
     def date(self):
@@ -129,13 +131,16 @@ class _Cache:
 
 def _candidates(roots, query, active, deadline):
     entries = MAX_ENTRIES
-    possible, partial = [], False
+    possible = []
+    configured = [Path(p.strip()) for p in os.getenv("SAKURA_DOCUMENT_ROOTS", "").split(";") if p.strip()]
+    partial = any(not any(r == p or r in p.parents for r in roots) for p in configured)
     folders = [(root, 0) for root in roots]
     while folders:
         folder, depth = folders.pop()
         try:
             files_safe.check_path(str(folder), must_exist=False)
             if not _visible(folder):
+                partial = True
                 continue
             with os.scandir(folder) as listing:
                 for entry in listing:
@@ -149,10 +154,19 @@ def _candidates(roots, query, active, deadline):
                                 partial = True
                             elif _visible(path):
                                 folders.append((path, depth + 1))
+                            else:
+                                partial = True
+                            continue
+                        if entry.is_symlink():
+                            partial = True
+                            continue
+                        if query.literal and path.name.lower() != query.literal:
                             continue
                         ext = path.suffix[1:].lower()
-                        if (ext not in ALLOWED or len(path.name) > 160
-                                or (query.formats and ext not in query.formats) or not _visible(path)):
+                        if ext not in ALLOWED or (query.formats and ext not in query.formats):
+                            continue
+                        if len(path.name) > 160 or not _visible(path):
+                            partial = True
                             continue
                         info = path.lstat()
                         # Дату съёмки нельзя отсеивать по времени копирования файла.
@@ -173,6 +187,7 @@ def _search(roots, query, active, cache):
     deadline = time.monotonic() + MAX_SECONDS
     remaining = MAX_BYTES
     possible, partial = _candidates(roots, query, active, deadline)
+    labels = Labels(roots)
     best = []
     for _, _, path, ext, size in sorted(possible, reverse=True):
         if time.monotonic() >= deadline or not active():
@@ -191,15 +206,19 @@ def _search(roots, query, active, cache):
                 continue
             root = next(r for r in roots if r in path.parents)
             folder = " ".join(path.parent.relative_to(root).parts)
-            score, match = query.match(path.stem, value.body, value.metadata, value.ocr, value.taken, folder)
+            score, match, strong = query.rank(
+                path.name, value.body, value.metadata, value.ocr, value.taken, folder, labels.for_file(root, path))
         except Exception:  # Битый архив, недоступный документ или отказ при проверке пути.
             partial = True
             continue
         if score:
-            best.append(Candidate(path, _identity(info), digest, match, score, value.taken, value.ocr[:10000]))
+            best.append(Candidate(path, _identity(info), digest, match, score,
+                                  value.taken, value.ocr[:10000], strong=strong))
             best.sort(key=lambda c: (c.date, c.score) if query.recent else (c.score, c.date), reverse=True)
+            if len(best) > 3:
+                partial = True
             del best[3:]
-    return best, partial
+    return best, partial or not active() or time.monotonic() >= deadline
 
 
 class Offers:
@@ -227,6 +246,10 @@ class Offers:
                 record["taken"] = item.taken
             if item.ocr:
                 record["ocr"] = True
+            if query.literal and item.path.name.lower() == query.literal:
+                record["exact"] = True
+            elif item.strong:
+                record["strong"] = True
             files.append(record)
         if not files:
             detail = "в проверенных документах совпадений нет" if partial else "подходящих документов нет"

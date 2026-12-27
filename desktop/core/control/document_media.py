@@ -58,7 +58,7 @@ def _photo_date(exif, metadata):
 def _color(image):
     from PIL import ImageStat
 
-    rgb = ImageStat.Stat(image.convert("RGB").resize((24, 24))).median
+    rgb = ImageStat.Stat(image).median
     hue, saturation, light = colorsys.rgb_to_hsv(*(v / 255 for v in rgb))
     if light < 0.19:
         return "черный темный"
@@ -66,6 +66,20 @@ def _color(image):
         return "белый светлый" if light > 0.87 else "серый"
     names = ("красный", "оранжевый", "желтый", "зеленый", "бирюзовый", "голубой", "синий", "фиолетовый", "розовый")
     return names[round(hue * len(names)) % len(names)]
+
+
+def _palette(image):
+    """Медианы зон устойчивее одиночных точек. Ни один признак не доказывает наличие объекта."""
+    sample = image.convert("RGB").resize((32, 32))
+    top = _color(sample.crop((0, 0, 32, 12)))
+    lower = _color(sample.crop((0, 20, 32, 32)))
+    words = [_color(sample)]
+    if top != lower:
+        words.append(f"сверху {top} снизу {lower}")
+    pixels = sample.get_flattened_data() if hasattr(sample, "get_flattened_data") else sample.getdata()
+    if all(max(pixel) - min(pixel) < 14 for pixel in pixels):
+        words.append("черно белая монохромная")
+    return " ".join(words)
 
 
 def photo(raw, ext, *, use_ocr=False):
@@ -94,7 +108,7 @@ def photo(raw, ext, *, use_ocr=False):
                 metadata.append(tag)
         image.thumbnail((1920, 1920))
         oriented = ImageOps.exif_transpose(image)
-        metadata.append(_color(oriented))
+        metadata.append(_palette(oriented))
         if oriented.width == oriented.height:
             metadata.append("квадратный")
         elif oriented.width > oriented.height:
