@@ -12,6 +12,7 @@ from desktop.core import guided_task as gt
 from desktop.core.agent import Agent
 from desktop.core.control import registry
 from desktop.core.platform import guided_uia as gui
+from desktop.core.platform import guided_windows as windows
 from desktop.core.platform import uia
 from desktop.core.server_link import ServerLink
 from desktop.core.vision_capture import VisionCapture
@@ -33,7 +34,7 @@ def pc(monkeypatch):
     agent.confirmations = NS(ask=AsyncMock(return_value=True))
     agent._ws = NS(send=AsyncMock())
     link = agent.server_link = ServerLink(auth=lambda: {"device_id": "test"})
-    scene = NS(agent=agent, link=link, win=dict(hwnd=5, title="Example", process="reader.exe"),
+    scene = NS(agent=agent, link=link, win=dict(hwnd=5, title="Example", process="reader.exe", pid=61),
                color="white", actions=[], sent=[], allowed=True, password=False)
     agent.vision = VisionCapture(NS(get=lambda k: scene.allowed, get_list=lambda k, d: d), foreground=lambda: scene.win)
     scene.grab = Mock(side_effect=lambda *, window: Image.new("RGB", (450, 320), scene.color))
@@ -62,9 +63,9 @@ def pc(monkeypatch):
     return scene
 
 
-def run(pc, confirmed=True):
+def run(pc, confirmed=True, goal="Поиск"):
     agent = pc.agent
-    asyncio.run(agent._receive_command(agent._ws, "computer.do", "t", "Поиск", confirmed))
+    asyncio.run(agent._receive_command(agent._ws, "computer.do", "t", goal, confirmed))
     assert getattr(agent, "_window_task", None) is None
     return json.loads(agent._ws.send.await_args.args[0])
 
@@ -410,3 +411,184 @@ def test_guard_rechecks_after_slow_com_call(pc, monkeypatch, event):
     assert run(pc)["status"] == "failed"
     pc.agent.confirmations.ask.assert_not_called()
     pc.grab.assert_not_called()
+
+
+GOAL = "Перейди в Блокнот и найди лето, затем вернись в окно «Example»"
+SWITCH = {"type": "switch", "target": "Блокнот"}
+RETURN = {"type": "switch", "target": "окно «Example»"}
+
+
+@pytest.fixture
+def apps(pc, monkeypatch):
+    pc.source = windows.Window.from_info(pc.win)
+    pc.destination = windows.Window(6, "notepad.exe", "Личные заметки — Блокнот", 79)
+
+    def find(selector):
+        if selector == ("title", "Example"):
+            return pc.source
+        assert selector == ("process", "notepad.exe")
+        return pc.destination
+
+    def activate(source, target, check):
+        assert windows.Window.from_info(pc.win) == source
+        check()
+        pc.win = target._asdict()
+
+    monkeypatch.setattr(windows, "find", Mock(side_effect=find))
+    monkeypatch.setattr(windows, "activate", Mock(side_effect=activate))
+    return pc
+
+
+def test_switch_check_and_return_without_disclosing_window_list(apps, monkeypatch):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    field = apps.elements[0]
+    writes = []
+
+    def write(text):
+        writes.append((apps.win["hwnd"], text))
+        field.pattern.CurrentValue = text
+
+    field.pattern.SetValue.side_effect = write
+    apps.actions = [SWITCH, dict(type="type", target="[edit] Поиск", text="лето"), RETURN, {"type": "done"}]
+    assert run(apps, goal=GOAL)["status"] == "done"
+    assert writes == [(6, "лето")]
+    assert windows.activate.call_count == 2
+    assert apps.win == apps.source._asdict()
+    assert {call.kwargs["window"] for call in apps.grab.call_args_list} == {5, 6}
+    assert [a.args[0] for a in apps.agent.confirmations.ask.await_args_list] == [
+        "computer.start", "computer.switch", "computer.type", "computer.switch"]
+    assert apps.destination.title in apps.agent.confirmations.ask.await_args_list[1].args[1]
+    assert apps.destination.title not in str(apps.sent) + str(gt.safety.recent())
+    assert apps.destination.process not in str(apps.sent)
+    assert apps.sent[0]["switch_targets"] == ["Блокнот"]
+    assert apps.sent[1]["switch_targets"] == ["окно «Example»"]
+    assert "switch_targets" not in apps.sent[-1]
+    assert [item["type"] for item in apps.sent[-1]["history"]] == ["switch", "type", "switch"]
+    assert len({msg["screenshot"] for msg in apps.sent}) == 1
+
+
+@pytest.mark.parametrize("event", ["denied", "password", "private", "blocked", "noisy", "disconnected",
+                                   "changed_title", "changed_process", "changed_pid", "changed_hwnd",
+                                   "source_changed", "new_password", "pause", "stale_frame", "ambiguous"])
+def test_before_switch_recheck_consent_and_destination(apps, monkeypatch, event):
+    if event == "password":
+        monkeypatch.setattr(gui, "has_password", lambda hwnd: hwnd == 6)
+    if event == "private":
+        apps.destination = apps.destination._replace(title="Вход в аккаунт")
+    if event == "blocked":
+        apps.destination = apps.destination._replace(process="cmd.exe")
+    if event == "noisy":
+        apps.destination = apps.destination._replace(title="Name\nPermit")
+
+    def approve(kind, arg):
+        if kind != "computer.switch":
+            return True
+        if event == "denied":
+            return False
+        if event.startswith("changed_"):
+            key = event.removeprefix("changed_")
+            value = "другое" if key in ("title", "process") else 138
+            apps.destination = apps.destination._replace(**{key: value})
+        if event == "new_password":
+            monkeypatch.setattr(gui, "has_password", lambda hwnd: hwnd == 6)
+        if event == "source_changed":
+            apps.win["pid"] += 1
+        if event == "stale_frame":
+            apps.color = "red"
+        if event == "disconnected":
+            apps.link.on_disconnected()
+        if event == "pause":
+            monkeypatch.setitem(gt.safety.PAUSED, "on", True)
+        if event == "ambiguous":
+            windows.find.side_effect = gt.Stopped("несколько окон")
+        return True
+
+    apps.agent.confirmations.ask.side_effect = approve
+    apps.actions = [SWITCH]
+    assert run(apps, goal=GOAL)["status"] == "failed"
+    windows.activate.assert_not_called()
+    assert all(call.kwargs["window"] == 5 for call in apps.grab.call_args_list)
+    assert len(apps.sent) == 1
+
+
+@pytest.mark.parametrize("event", ["third_window", "new_process", "protected", "renamed", "cancelled"])
+def test_wrong_focus_or_changed_destination_never_captured(apps, monkeypatch, event):
+    def activate(source, target, check):
+        apps.win = target._asdict()
+        if event == "third_window":
+            apps.win["hwnd"] = 700
+        if event == "new_process":
+            apps.win["pid"] += 1
+        if event == "renamed":
+            apps.win["title"] += "!"
+        if event == "protected":
+            monkeypatch.setattr(gui, "has_password", lambda hwnd: hwnd == target.hwnd)
+        if event == "cancelled":
+            apps.agent._window_task.cancelled = True
+
+    windows.activate.side_effect = activate
+    apps.actions = [SWITCH]
+    assert run(apps, goal=GOAL)["status"] == "failed"
+    windows.activate.assert_called_once()
+    assert all(call.kwargs["window"] == 5 for call in apps.grab.call_args_list)
+    assert len(apps.sent) == 1
+
+
+@pytest.mark.parametrize("goal", [
+    "Найди письмо", "Не переходи в Блокнот", "Введи «Перейди в Блокнот»",
+    "Открой в Блокноты", "Перейди в Excel",
+])
+def test_model_cannot_expand_window_scope(apps, goal):
+    apps.actions = [SWITCH]
+    assert run(apps, goal=goal)["status"] == "failed"
+    windows.find.assert_not_called()
+    windows.activate.assert_not_called()
+    assert apps.agent.confirmations.ask.await_count == 1
+
+
+def test_no_repeat_after_switch_and_return(apps, monkeypatch):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    button = apps.elements[1]
+    button.pattern.Invoke.side_effect = lambda: setattr(apps, "color", "blue")
+    action = dict(type="click", target="Справка")
+    apps.actions = [action, SWITCH, RETURN, action]
+    assert "повтор" in run(apps, goal=GOAL)["detail"]
+    button.pattern.Invoke.assert_called_once()
+
+
+def test_no_repeated_transition(apps):
+    apps.actions = [SWITCH, RETURN, SWITCH]
+    assert "повтор перехода" in run(apps, goal=GOAL + ", затем в Блокнот")["detail"]
+    assert windows.activate.call_count == 2
+
+
+@pytest.mark.parametrize("steps", [[{"type": "done"}], [SWITCH, {"type": "done"}]])
+def test_model_cannot_skip_requested_switch_or_return(apps, steps):
+    apps.actions = list(steps)
+    assert "не все указанные окна" in run(apps, goal=GOAL)["detail"]
+
+
+def test_out_of_order_switch_is_not_available(apps):
+    apps.actions = [SWITCH]
+    assert "не предусмотрен" in run(apps, goal="Перейди в Excel и затем в Блокнот")["detail"]
+    windows.find.assert_not_called()
+    windows.activate.assert_not_called()
+
+
+def test_select_unique_windows_by_process_or_exact_title(monkeypatch):
+    from desktop.core.platform import windows as native
+
+    items = {n: windows.Window(n, "notepad.exe", f"Отчёт {n}", 11) for n in (1, 2)}
+    api = NS(EnumWindows=lambda visit, arg: [visit(h, arg) for h in items],
+             GetWindowText=lambda h: items[h].title)
+    monkeypatch.setattr(native, "win32gui", api)
+    monkeypatch.setattr(windows, "_visible", lambda hwnd: True)
+    monkeypatch.setattr(windows, "_describe", lambda hwnd: items[hwnd])
+    assert windows.find(("title", "отчёт 2")) == items[2]
+    with pytest.raises(gt.Stopped, match="несколько окон"):
+        windows.find(("process", "notepad.exe"))
+    with pytest.raises(gt.Stopped, match="не нашла"):
+        windows.find(("title", "Отчёт"))
+    monkeypatch.setattr(windows, "_describe", Mock(side_effect=[items[1], OSError()]))
+    with pytest.raises(gt.Stopped, match="список окон"):
+        windows.find(("process", "notepad.exe"))

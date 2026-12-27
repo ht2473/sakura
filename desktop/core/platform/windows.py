@@ -348,13 +348,14 @@ class WindowsPlatform(make_stub("windows")):
         if not h:
             return None
         exe = ""
+        pid = None
         try:
             import psutil
             _, pid = win32process.GetWindowThreadProcessId(h)
             exe = psutil.Process(pid).name()
         except Exception:
             pass
-        return {"hwnd": h, "title": win32gui.GetWindowText(h), "process": exe}
+        return {"hwnd": h, "title": win32gui.GetWindowText(h), "process": exe, "pid": pid}
 
     def window_show(self, hwnd: int, state: str) -> bool:
         cmd = {"minimize": 6, "maximize": 3, "restore": 9}.get(state)  # SW_MINIMIZE, SW_MAXIMIZE, SW_RESTORE

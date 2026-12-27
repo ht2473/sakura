@@ -52,7 +52,7 @@ def on(monkeypatch):
 
 @pytest.fixture
 def model(monkeypatch):
-    import sakura_core.llm as llm
+    from sakura_core import llm
     seen = {}
 
     async def _gen(contents, **kw):
@@ -164,10 +164,32 @@ def test_parse_action(raw, kind):
 
 
 def test_model_failure_is_fail_action(on, monkeypatch):
-    import sakura_core.llm as llm
+    from sakura_core import llm
 
     async def _boom(*a, **k):
         raise RuntimeError("503")
     monkeypatch.setattr(llm, "generate", _boom)
     r = _step()
     assert r["action"]["type"] == "fail"
+
+
+def test_switch_only_to_an_explicit_destination(on, model, caplog):
+    caplog.set_level(logging.INFO)
+    goal = "Перейди в Блокнот и затем в окно «План»"
+    model["answer"] = '{"type":"switch","target":"Блокнот"}'
+    allowed = ["Блокнот", "окно «План»"]
+    result = _step(goal=goal, switch_targets=allowed)
+    assert result["action"] == {"type": "switch", "target": "Блокнот", "text": "", "reason": ""}
+    assert json.dumps(allowed, ensure_ascii=False) in model["prompt"]
+    assert "Блокнот" not in caplog.text
+    assert _step(goal=goal)["action"]["type"] == "fail"
+    assert _step(goal=goal, switch_targets=allowed[1:])["action"]["type"] == "fail"
+    model["answer"] = '{"type":"switch","target":"Блокнот","text":"вставить"}'
+    assert _step(goal=goal, switch_targets=allowed)["action"]["type"] == "fail"
+
+
+@pytest.mark.parametrize("targets", ["Блокнот", [None], [" "], ["Блокнот"] * 5, ["Word"]])
+def test_invalid_destinations_never_reach_model(on, model, targets):
+    result = _step(goal="Перейди в Блокнот", switch_targets=targets)
+    assert result["type"] == "error" and result["code"] == "bad_request"
+    assert "prompt" not in model

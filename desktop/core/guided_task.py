@@ -1,4 +1,4 @@
-"""One foreground window, one live connection, one confirmed goal per task."""
+"""One live connection, one confirmed goal and individually approved foreground windows."""
 from __future__ import annotations
 
 import asyncio
@@ -9,13 +9,15 @@ from desktop.core import control
 from desktop.core import results as R
 from desktop.core.control import safety
 from desktop.core.control.registry import Ctx
-from desktop.core.platform import guided_uia
+from desktop.core.platform import guided_uia, guided_windows
 from desktop.core.platform.guided_uia import Stopped, Target
+from desktop.core.platform.guided_windows import Window
 from desktop.core.vision_capture import changed, fingerprint, is_black
 from desktop.core.vision_privacy import is_private
 
 MAX_STEPS = 12
 MAX_SECONDS = 120
+MAX_SWITCHES = 4
 BLOCKED = {"cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "regedit.exe",
            "mmc.exe", "taskmgr.exe", "conhost.exe", "wt.exe", "wezterm-gui.exe",
            "powershell_ise.exe", "mintty.exe", "putty.exe", "code.exe", "devenv.exe",
@@ -41,11 +43,13 @@ def plan(action):
     kind, target, text = (action.get(k, "") for k in ("type", "target", "text"))
     if not all(isinstance(v, str) and v.isprintable() for v in (kind, target, text)):
         raise Stopped("некорректные поля шага")
-    if (len(target) > 200 or "|" in target or len(text) > 500 or SENSITIVE.search(target)
+    if (len(target) > 200 or ("|" in target and kind != "switch") or len(text) > 500 or SENSITIVE.search(target)
             or PRIVATE.search(target) or PRIVATE.search(text) or CODE.search(text)):
         raise Stopped("недопустимые параметры шага")
     if kind == "scroll" and target in ("up", "down", "left", "right"):
         return "ui.scroll", target
+    if kind == "switch" and target.strip() and not text:
+        return "window.focus", target
     if kind == "key" and text.lower() == "ctrl+f":
         return "keys.hotkey", "ctrl+f"
     if kind == "click" and target.strip():
@@ -67,6 +71,8 @@ class WindowTask:
         self.target = None
         self.verified = None
         self.step_error = None
+        self.pending = []
+        self.transitions = set()
 
     def check(self):
         if self.cancelled or safety.PAUSED["on"] or time.monotonic() >= self.deadline:
@@ -79,18 +85,21 @@ class WindowTask:
         if not self.vision or self.vision.settings.get("computer_control_allowed") is not True:
             raise Stopped("управление отключено на ПК")
 
+    def check_window(self, window):
+        title, process = window.title, window.process
+        if (process.lower() in BLOCKED or PRIVATE.search(title) or SYSTEM_DIALOG.fullmatch(title.strip())
+                or not title.isprintable() or not process.isprintable()
+                or is_private(title, process, self.vision.private_list()) or safety.blocked_window(title, process)):
+            raise Stopped("защищённое окно или поле")
+
     def guard(self):
         from desktop.core.platform import uia
 
         self.check()
-        win = self.vision._foreground() or {}
-        title, process = win.get("title", ""), win.get("process", "")
-        identity = (win.get("hwnd"), process.lower(), title)
-        if not identity[0] or not process or (self.window and identity != self.window):
+        identity = Window.from_info(self.vision._foreground())
+        if self.window and identity != self.window:
             raise Stopped("изменилось активное окно")
-        if (process.lower() in BLOCKED or PRIVATE.search(title) or SYSTEM_DIALOG.fullmatch(title.strip())
-                or is_private(title, process, self.vision.private_list()) or safety.blocked_window(title, process)):
-            raise Stopped("защищённое окно или поле")
+        self.check_window(identity)
         try:
             protected = uia.focused_is_password()
         except Exception:  # noqa: BLE001 — без UI Automation приватность проверить нельзя
@@ -98,11 +107,62 @@ class WindowTask:
         if protected:
             raise Stopped("защищённое окно или поле")
         # Пока провайдер UI Automation отвечал, фокус мог перейти в другое окно.
-        current = self.vision._foreground() or {}
+        current = Window.from_info(self.vision._foreground())
         self.check()
-        if (current.get("hwnd"), current.get("process", "").lower(), current.get("title", "")) != identity:
+        if current != identity:
             raise Stopped("изменилось активное окно")
         self.window = identity
+
+    def destination(self, label):
+        self.check()
+        if not self.pending or label != self.pending[0][0]:
+            raise Stopped("этот переход не предусмотрен в поручении владельца")
+        candidate = guided_windows.find(self.pending[0][1])
+        self.check_window(candidate)
+        if not candidate.title.strip() or len(candidate.title) > 180 or len(candidate.process) > 80:
+            raise Stopped("не удалось однозначно показать заголовок окна для подтверждения")
+        if candidate.hwnd == self.window.hwnd:
+            raise Stopped("это окно уже активно")
+        if guided_uia.has_password(candidate.hwnd):
+            raise Stopped("в целевом окне есть защищённое поле")
+        self.check()
+        return candidate
+
+    def activate(self, label, candidate):
+        self.verify()
+        if self.destination(label) != candidate:
+            raise Stopped("целевое окно изменилось после подтверждения")
+        self.guard()
+        guided_windows.activate(self.window, candidate, self.check)
+
+    async def switch(self, label):
+        if len(self.transitions) >= MAX_SWITCHES:
+            raise Stopped("исчерпан лимит переходов между окнами")
+        await asyncio.to_thread(self.verify)
+        candidate = await asyncio.to_thread(self.destination, label)
+        pair = self.window, candidate
+        if pair in self.transitions:
+            raise Stopped("повтор перехода между окнами")
+        await asyncio.to_thread(self.guard)
+        await self.approve("switch", f"«{candidate.title}» ({candidate.process})")
+        await asyncio.to_thread(self.activate, label, candidate)
+        # Windows иногда запрещает перевод фокуса. Не эмулируем Alt+Tab и не повторяем команду.
+        for _ in range(40):
+            self.check()
+            active = Window.from_info(await asyncio.to_thread(self.vision._foreground))
+            if active == candidate:
+                if await asyncio.to_thread(self.destination, label) != candidate:
+                    raise Stopped("цель изменилась во время перехода")
+                self.window = candidate
+                await asyncio.to_thread(self.guard)
+                self.last_frame = None
+                self.target = None
+                self.transitions.add(pair)
+                return
+            if active != self.window:
+                raise Stopped("фокус перешёл в другое окно, задача остановлена")
+            await asyncio.sleep(.2)
+        raise Stopped("Windows не передала фокус выбранному окну")
 
     def frame(self):
         from PIL import ImageGrab
@@ -197,10 +257,11 @@ class WindowTask:
         raise Stopped("исходное окно не в фокусе")
 
     async def run(self, goal):
+        self.pending = guided_windows.route(goal)
         await asyncio.to_thread(self.guard)
-        await self.approve("start", f"{goal}» в окне «{self.window[2][:100]} ({self.window[1]})")
+        await self.approve("start", f"{goal}» в окне «{self.window.title[:100]} ({self.window.process})")
         history = []
-        previous = None
+        performed = set()
         for _ in range(MAX_STEPS):
             self.check()
             image = await asyncio.to_thread(self.capture)
@@ -210,8 +271,13 @@ class WindowTask:
                 if not image:
                     raise Stopped("нет видимого изменения после шага")
             self.check()
-            reply = await self.link.request({"type": "computer_step", "goal": goal, "history": list(history),
-                                             "screenshot": image}, timeout=18)
+            payload = {"type": "computer_step", "goal": goal, "history": list(history), "screenshot": image}
+            while self.pending and self.window.matches(self.pending[0][1]):
+                self.pending.pop(0)
+            if self.pending:
+                # На каждом шаге доступен только следующий переход из цели владельца.
+                payload["switch_targets"] = [self.pending[0][0]]
+            reply = await self.link.request(payload, timeout=18)
             self.check()
             if not isinstance(reply, dict):
                 raise Stopped("неверный ответ сервера")
@@ -221,6 +287,8 @@ class WindowTask:
             await asyncio.to_thread(self.guard)
             if action.get("type") == "done":
                 await asyncio.to_thread(self.verify)
+                if self.pending:
+                    raise Stopped("ещё не все указанные окна проверены, результат не подтверждён")
                 if not history:
                     return R.noop("по кадру цель уже достигнута, действий не было")
                 return R.done(f"по последнему кадру цель достигнута, шагов: {len(history)}")
@@ -230,12 +298,21 @@ class WindowTask:
                 raise Stopped("лимит шагов, цель не подтверждена")
             command, arg = plan(action)
             self.verified = None
+            if command == "window.focus":
+                status = "failed"
+                try:
+                    await self.switch(arg)
+                    status = "done"
+                finally:
+                    safety.journal("computer.switch", status)
+                history.append({"type": "switch", "target": arg, "result": "фокус проверен"})
+                continue
             key = command, arg
             if command in ("ui.click", "ui.type"):
                 self.target = await asyncio.to_thread(self.prepare, command, arg)
                 key = self.target, arg.partition("|")[2]
-            if key == previous and command != "ui.scroll":
-                raise Stopped("повтор предыдущего действия")
+            if (self.window, key) in performed and command != "ui.scroll":
+                raise Stopped("повтор действия в этом окне")
             if command == "ui.click":
                 await self.approve("element", self.target.label)
             elif command == "ui.type":
@@ -246,7 +323,7 @@ class WindowTask:
                 if command == "ui.scroll":
                     raise Stopped("нет однозначной доступной области для прокрутки")
                 raise Stopped("элемент недоступен или действие не выполнено")
-            previous = key
+            performed.add((self.window, key))
             history.append({"type": action["type"], "target": action.get("target", ""),
                             "result": self.verified or "done"})
             await asyncio.sleep(.3)
