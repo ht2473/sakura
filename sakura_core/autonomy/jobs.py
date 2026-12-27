@@ -69,6 +69,11 @@ class Outcome:
         return cls("waiting", note=note, delay=delay)
 
     @classmethod
+    def retry(cls, note):
+        """Известная временная ошибка чтения. Допуск и число попыток проверяет очередь."""
+        return cls("retry", note=note)
+
+    @classmethod
     def fail(cls, note=""):
         return cls("failed", note=note)
 
@@ -77,7 +82,7 @@ class Outcome:
         return cls("unknown", note=note)
 
     def validate(self):
-        if self.status not in {"done", "waiting", "failed", "unknown"}:
+        if self.status not in {"done", "waiting", "failed", "unknown", "retry"}:
             raise ValueError("Неизвестный результат")
         _check_data(self.data)
         if not isinstance(self.note, str) or len(self.note.encode()) > 4096:

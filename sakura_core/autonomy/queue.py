@@ -220,14 +220,16 @@ class Queue:
         now = self.clock()
         job = _read(row)
         retries = row["retries"]
-        if outcome is None:
+        if outcome is None or outcome.status == "retry":
+            cause = outcome.note if outcome else "Шаг прервался"
             if not job.steps[job.index].replayable:
                 outcome = Outcome.unknown("Нет подтверждения действия. Повтор остановлен")
             elif retries >= 2:
-                outcome = Outcome.fail("Не удалось выполнить шаг за три попытки")
+                outcome = Outcome.fail(f"{cause}. Исчерпаны три попытки")
             else:
                 retries += 1
-                outcome = Outcome.wait("Повтор после сбоя", delay=5 * retries)
+                outcome = Outcome.wait(f"{cause}. Попытка {retries + 1} из 3 через {5 * retries} с",
+                                       delay=5 * retries)
         status = outcome.status
         results, previous = job.results, job.previous
         start, scheduled = now, row["scheduled"]

@@ -19,6 +19,8 @@ class Found:
     groups: list
     partial: bool
     expires: float
+    diagnosis: str = ""
+    manual: bool = False
 
 
 @dataclass
@@ -27,6 +29,7 @@ class Context:
     device: str
     sessions: list
     expires: float
+    semantic: bool = False
 
 
 _last: dict[int, Context] = {}
@@ -48,7 +51,7 @@ def _expire():
 def _remember(args, peers):
     _expire()
     _last[config.MASTER_ID] = Context(args["query"], args["device"], [p.session for p in peers],
-                                      time.monotonic() + 600)
+                                      time.monotonic() + 600, bool(args.get("semantic")))
 
 
 def refine(text):
@@ -66,6 +69,7 @@ def refine(text):
     if not 1 <= len(query) <= 360 or not query.isprintable():
         raise ValueError("Сократи запрос или начни новый поиск через /find_doc.")
     return [Step("documents.search", {"query": query, "device": ctx.device, "sessions": ctx.sessions,
+                                      "semantic": ctx.semantic,
                                       "until": time.time() + ctx.expires - time.monotonic()})]
 
 
@@ -76,8 +80,43 @@ def _peers(args):
     return peers
 
 
-async def scan(args, *, replayable=False):
-    from sakura_core.errands import blocked
+_RECOVERY = {
+    "model_unavailable": "Модель недоступна",
+    "invalid_query": "Для модели нужно описание",
+    "busy": "Модель занята",
+    "no_results": "По смыслу совпадений нет",
+}
+
+
+async def _search_peer(peer, query, semantic, allowed):
+    """Смена способа чтения только на исходном подключении. Не повторять неизвестные ошибки."""
+    if not semantic:
+        return await devices.request(peer, "documents.search", query), ""
+    if "documents.semantic" not in peer.features:
+        reason = "На ПК поиск по смыслу выключен"
+    else:
+        reply = await devices.request(peer, "documents.semantic", query)
+        if not reply:
+            return None, ""
+        key = reply.get("reason")
+        if devices.success(reply) or not isinstance(key, str) or key not in _RECOVERY:
+            return reply, _coverage(reply)
+        reason = _RECOVERY[key]
+    if not await allowed(peer):
+        return None, ""
+    return await devices.request(peer, "documents.search", query), reason + ". Проверила обычным поиском."
+
+
+def _coverage(reply):
+    if reply.get("visual") is False:
+        return "На ПК поиск только по тексту, подписям и OCR."
+    if reply.get("text") is False:
+        return "На ПК подключён только поиск по изображению."
+    return ""
+
+
+async def scan(args, *, replayable=False, job=None):
+    from sakura_core import errands
     peers = _peers(args)
     watch = args.get("watch")
     if "sessions" in args and (len(peers) != len(args["sessions"]) or time.time() >= args["until"]):
@@ -88,12 +127,42 @@ async def scan(args, *, replayable=False):
         return Outcome.wait("Жду ПК с разрешёнными папками и подключением Noise")
     if len(peers) > 4:
         return Outcome.fail("Подключено больше четырёх ПК. Укажи нужный, например /find_doc @pc экономика")
-    if blocked():
+    if errands.blocked():
         return Outcome.wait("Поиск приостановлен настройками приватности", delay=60)
     owner = config.MASTER_ID
     expires = time.monotonic() + 540
-    replies = await asyncio.gather(*(devices.request(p, "documents.search", args["query"]) for p in peers))
-    if blocked() or owner != config.MASTER_ID:
+    semantic = bool(args.get("semantic"))
+
+    async def allowed(peer):
+        return ((job is None or await _active(job)) and not errands.blocked() and owner == config.MASTER_ID
+                and time.time() < args["until"] and devices.current(peer))
+
+    results = await asyncio.gather(*(_search_peer(p, args["query"], semantic, allowed) for p in peers))
+    notes = list(dict.fromkeys(note for _, note in results if note))
+    replies = [reply for reply, _ in results]
+    # Не подменять ожидание конкретного файла и поиск по полному имени похожим результатом.
+    manual = semantic
+    if (not semantic and not watch and not re.search(r'\.\w{1,8}[»"]?$', args["query"])
+            and all(r and not devices.success(r) and r.get("files") == [] for r in replies)):
+        retry = [i for i, p in enumerate(peers) if "documents.semantic" in p.features]
+        if retry and await allowed(peers[retry[0]]) and all(devices.current(p) for p in peers):
+            manual = True
+            notes.append("Обычный поиск ничего не нашёл. Проверила по смыслу.")
+            extra = await asyncio.gather(*(devices.request(peers[i], "documents.semantic", args["query"])
+                                           for i in retry))
+            for i, reply in zip(retry, extra, strict=True):
+                if reply and devices.success(reply):
+                    replies[i] = reply
+                elif reply and reply.get("reason") in ("model_unavailable", "busy", "invalid_query"):
+                    notes.append(_RECOVERY[reply["reason"]] + ".")
+                else:
+                    replies[i] = reply
+                if reply and (note := _coverage(reply)):
+                    notes.append(note)
+    diagnosis = " ".join(dict.fromkeys(notes))
+    if job is not None and not await _active(job):
+        return Outcome.wait("Поиск приостановлен до выдачи результатов", delay=5)
+    if errands.blocked() or owner != config.MASTER_ID:
         return Outcome.fail("Поиск остановлен из-за изменения настроек приватности")
     groups = []
     partial = False
@@ -122,12 +191,12 @@ async def scan(args, *, replayable=False):
         if error:
             if replayable and error.status == "unknown":
                 # Повторяет только шаг чтения, с лимитом и задержкой в Queue.
-                raise TimeoutError("Нет ответа на запрос поиска")
+                return Outcome.retry("ПК не подтвердил поиск")
             return error
         _remember(args, peers)
         reason = "Совпадений нет в проверенной части папок" if partial else "Подходящих документов нет"
-        return Outcome.fail(reason + ". Попробуй /refine вместо отчёт за май или новый /find_doc.")
-    return Found(peers, groups, partial or error is not None, expires)
+        return Outcome.fail((diagnosis + " " + reason + ". Уточни через /refine вместо отчёт за май.").strip())
+    return Found(peers, groups, partial or error is not None, expires, diagnosis, manual)
 
 
 async def present(args, found, bot, reason="", *, job=None):
@@ -139,15 +208,17 @@ async def present(args, found, bot, reason="", *, job=None):
     hint = "\nУточнить в течение 10 минут — /refine за май, /refine без черновика или /refine вместо смета."
     if reason:
         text = reason + "\n" + text
+    if found.diagnosis:
+        text = found.diagnosis + "\n" + text
     result = await _send(bot, text + hint, buttons=buttons)
     if result.status == "done":
-        return Outcome.done(result.data, "Варианты отправлены в Telegram. Для получения нажми кнопку под списком")
+        return Outcome.done(result.data, (found.diagnosis + " Варианты в Telegram. Нажми кнопку под списком").strip())
     return result
 
 
 async def locate(job, args):
     _expire()
-    found = await scan(args, replayable=True)
+    found = await scan(args, replayable=True, job=job)
     if isinstance(found, Outcome):
         return found
     if job.owner != str(config.MASTER_ID):
@@ -158,9 +229,11 @@ async def locate(job, args):
 
 
 def _scope(found, query):
-    if found.partial or len(found.groups) != 1 or len(found.groups[0][1]) != 1:
+    if found.manual or found.partial or len(found.groups) != 1 or len(found.groups[0][1]) != 1:
         return None
     item = found.groups[0][1][0]
+    if item.get("match") in ("по смыслу", "по изображению"):
+        return None
     name = item["name"].lower()
     value = query.strip().lower()
     if item.get("exact") is True and any(
@@ -191,15 +264,19 @@ async def finish(job, args, settings, bot):
     found = _prepared.pop((job.owner, job.id), None)
     if not found or any(not devices.current(p) for p in found.peers):
         # При потере списка, смене подключения или рестарте выбор всегда остаётся владельцу.
-        fresh = await scan(args)
+        fresh = await scan(args, job=job)
         if isinstance(fresh, Outcome):
             return fresh
         return await present(args, fresh, bot, "Обновила список после перерыва. Проверь, какой файл нужен.", job=job)
     scope = _scope(found, args["query"])
     grant = settings["rights"].get(scope)
     if not scope or not grant:
-        reason = ("Для автоотправки нужен один проверенный результат по полному поиску."
-                  if not scope else "Для этой выдачи требуется выбор владельца.")
+        if found.manual:
+            reason = "Результат поиска по смыслу нужно выбрать вручную."
+        elif not scope:
+            reason = "Для автоотправки нужен один проверенный результат по полному поиску."
+        else:
+            reason = "Для этой выдачи требуется выбор владельца."
         return await present(args, found, bot, reason, job=job)
     peer, (item,) = found.groups[0]
     pdf = settings["format"] == "pdf"
@@ -229,7 +306,7 @@ async def finish(job, args, settings, bot):
     except Exception:  # noqa: BLE001 — сбой чтения или конвертации, отправки ещё не было
         if not valid() or not await _active(job):
             return Outcome.wait("Передача остановлена до отправки файла.", delay=5)
-        fresh = await scan(args)
+        fresh = await scan(args, job=job)
         if isinstance(fresh, Outcome):
             return Outcome.fail("Не удалось повторно проверить файл. Повтори поиск.")
         return await present(args, fresh, bot, "Не удалось проверить или обработать файл. Обновила список.", job=job)

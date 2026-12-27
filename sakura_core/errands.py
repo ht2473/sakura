@@ -32,6 +32,7 @@ HELP = """Поручения · время московское
 /on_pc @pc открыть отчёт — напомнить при следующем подключении
 /watch_process example.exe — сообщить, когда программа закроется
 /find_doc таблица по экономике — поиск в разрешённых папках
+/semantic @pc закат у моря — поиск по смыслу на ПК с локальной моделью
 /refine за прошлую неделю — уточнить последний поиск
 /send_doc Смета.xlsx — найти и прислать оригинал
 /wait_send Смета.xlsx — дождаться файла и прислать в течение двух часов
@@ -49,7 +50,7 @@ HELP = """Поручения · время московское
 /phone_media pause — play, pause, next или previous
 /phone_timer 600 — таймер в секундах
 /phone_calendar завтра — открыть календарь на дату
-/phone_settings wifi — wifi, bluetooth, sound, notifications или battery
+/phone_settings wifi — wifi, bluetooth, sound, notifications, battery, storage, apps, display, location
 /phone_file отчёт — выбрать файл на телефоне
 Можно указать устройство после команды, например /find_doc @pc отчёт или /dial @phone Максим."""
 LABELS = {"queued": "в очереди", "waiting": "ожидание", "running": "выполняется",
@@ -58,6 +59,7 @@ LABELS = {"queued": "в очереди", "waiting": "ожидание", "running
 TITLES = {"daily": "Сводка дня", "schedule": "Изменения расписания", "deadlines": "Сроки задач",
           "on_pc": "Напоминание при подключении ПК",
           "process": "Завершение программы", "search": "Поиск документов",
+          "semantic": "Поиск по смыслу",
           "watch_doc": "Ожидание файла", "send_doc": "Поиск и получение файла", "refine": "Уточнение поиска",
           "prepare_doc": "Подготовка документа в PDF"}
 PHONES = {"phone.dial": "Выбери контакт и подтверди вызов на телефоне.",
@@ -158,6 +160,9 @@ def plan(req, grants=None):
         return [*steps, Step("pc.remind", {"text": req.arg})]
     if req.action in ("daily", "schedule", "deadlines"):
         return [*steps, Step("report", {"kind": req.action, "format": req.arg})]
+    if req.action == "semantic":
+        return [Step("documents.search", {"query": req.arg, "device": req.target,
+                                          "semantic": True, "until": now + 86400})]
     if req.action == "search":
         return [*steps, Step("documents.search", {"query": req.arg, "device": req.target,
                                                   "until": now + (7 if steps else 1) * 86400})]
@@ -354,7 +359,7 @@ async def _report(job, args, bot):
 
 
 async def _search(args, bot, job=None):
-    found = await job_search.scan(args)
+    found = await job_search.scan(args, job=job)
     if isinstance(found, Outcome):
         return found
     result = await job_search.present(args, found, bot, job=job)
@@ -374,11 +379,15 @@ async def _process(job, step, bot):
         return Outcome.fail("Наблюдение остановлено через сутки")
     if not initial and not peers:
         return Outcome.wait("Жду повторного подключения ПК")
+    if initial and target and not peers:
+        return Outcome.retry("Выбранный ПК пока не подключён")
     if len(peers) != 1:
         return Outcome.fail("Нужен один подключённый ПК. Пример команды /watch_process @pc example.exe")
     reply = await devices.request(peers[0], "process.check", args["name"])
     if not initial and reply is None:
         return Outcome.wait("Нет ответа от ПК", delay=60)
+    if initial and reply is None and target:
+        return Outcome.retry("Выбранный ПК не ответил на проверку программы")
     if not devices.success(reply) or type(reply.get("running")) is not bool:
         return Outcome.fail("ПК не подтвердил состояние программы")
     if initial:

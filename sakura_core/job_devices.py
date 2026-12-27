@@ -13,7 +13,7 @@ import modules.state as st
 from modules.ws_auth import is_master_device
 
 FETCH = {"documents.fetch", "documents.fetch_part"}
-ACTIONS = FETCH | {"documents.search", "phone.dial", "phone.navigate", "pc.health", "pc.pair",
+ACTIONS = FETCH | {"documents.search", "documents.semantic", "phone.dial", "phone.navigate", "pc.health", "pc.pair",
                    "phone.alarm", "phone.message", "phone.photo", "process.check", "phone.app",
                    "phone.volume", "phone.media", "phone.settings", "phone.timer", "phone.file", "phone.calendar"}
 CHUNK_SIZE = 512 * 1024
@@ -83,7 +83,7 @@ async def request(peer, action, arg, *, confirmed=False, nonce=None, allow_quick
     future = asyncio.get_running_loop().create_future()
     _pending[key] = peer, action, future
     try:
-        async with asyncio.timeout(30 if action == "documents.search" else 10):
+        async with asyncio.timeout({"documents.search": 30, "documents.semantic": 60}.get(action, 10)):
             payload = {"type": "command", "id": key, "action": action, "arg": arg, "confirmed": confirmed}
             if allow_quick is True and action in ("phone.volume", "phone.media", "phone.app"):
                 payload["allow_quick"] = True

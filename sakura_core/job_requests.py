@@ -29,7 +29,9 @@ PHONE_COMMAND = re.compile(r"^(?:сакура[ ,:]+)?(?:/(?:sms|dial|navigate|al
 MEDIA = {"включи музыку": "play", "продолжи воспроизведение": "play", "поставь музыку на паузу": "pause",
          "следующий трек": "next", "предыдущий трек": "previous"}
 SETTINGS = {"вайфай": "wifi", "wi-fi": "wifi", "wifi": "wifi", "блютуз": "bluetooth",
-            "bluetooth": "bluetooth", "батареи": "battery", "звука": "sound", "уведомлений": "notifications"}
+            "bluetooth": "bluetooth", "батареи": "battery", "звука": "sound", "уведомлений": "notifications",
+            "хранилища": "storage", "приложений": "apps", "экрана": "display", "геолокации": "location"}
+SEMANTIC = re.compile(r"^(?:/semantic\b|(?:найди|поищи) (?:мне )?(?:на пк )?по смыслу\b)", re.IGNORECASE)
 PROGRAMS = {"ворд": "winword", "word": "winword", "эксель": "excel", "блокнот": "notepad",
             "хром": "chrome", "телеграм": "telegram", "телеграмм": "telegram",
             "яндекс браузер": "browser", "powerpoint": "powerpnt"}
@@ -97,6 +99,8 @@ def for_history(text):
         return masked
     if PHONE_COMMAND.match(text.strip()):
         return "Запрос к телефону"
+    if SEMANTIC.match(re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)):
+        return "Поиск файла на ПК"
     if re.match(r"^(?:сакура[ ,:]+)?/(?:find_doc|watch_doc|send_doc|prepare_doc|refine|wait_send)\b",
                 text.strip(), re.IGNORECASE):
         return "Поиск файла на ПК"
@@ -111,9 +115,9 @@ def for_history(text):
 def parse(text: str, now=None):
     if not isinstance(text, str) or not text:
         return None
-    if len(text) > 640 or "\n" in text or "\r" in text:
-        return Request("jobs_help") if PHONE_COMMAND.match(text.strip()) else None
     s = re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)
+    if len(text) > 640 or "\n" in text or "\r" in text:
+        return Request("jobs_help") if PHONE_COMMAND.match(text.strip()) or SEMANTIC.match(s) else None
     if m := re.fullmatch(r"/sms (?:@" + DEVICE + r" )?(\+?[0-9]{3,15}) (.{1,500})", s, re.IGNORECASE):
         return Request("phone.message", m[2] + "\n" + m[3], m[1] or "")
     if m := re.fullmatch(r"(?:подготовь|напиши) (?:смс|sms) на номер (\+?[0-9]{3,15}) с текстом (.{1,500})", s, re.IGNORECASE):
@@ -123,6 +127,10 @@ def parse(text: str, now=None):
     lower = s.casefold()
     if phone := _phone_request(s, now):
         return phone
+    if prefix := SEMANTIC.match(s):
+        if m := re.fullmatch(r"(?: @" + DEVICE + r")? ([^@].{0,219})", s[prefix.end():]):
+            return Request("semantic", m[2], m[1] or "")
+        return Request("jobs_help")
     if lower in ("/jobs", "мои поручения", "покажи поручения", "что с поручениями"):
         return Request("list")
     if m := re.fullmatch(r"/jobs ([1-9]\d?)", lower):
