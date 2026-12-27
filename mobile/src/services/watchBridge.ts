@@ -374,6 +374,7 @@ function syncSettingsToNative() {
     voiceRepliesEnabled: s.voiceRepliesEnabled,
     ttsSpeed: s.ttsSpeed,
     notificationsEnabled: s.notificationsEnabled,
+    directCallsEnabled: s.directCallsEnabled,
     watchGestureEnabled: s.watch_gesture_enabled,
     micRoutingMode: s.mic_routing_mode,
     telemetryEnabled: s.telemetryEnabled,
@@ -514,6 +515,7 @@ export function startWatchBridge() {
       state.voiceRepliesEnabled !== previous.voiceRepliesEnabled ||
       state.ttsSpeed !== previous.ttsSpeed ||
       state.notificationsEnabled !== previous.notificationsEnabled ||
+      state.directCallsEnabled !== previous.directCallsEnabled ||
       state.telemetryEnabled !== previous.telemetryEnabled ||
       state.watch_gesture_enabled !== previous.watch_gesture_enabled ||
       state.mic_routing_mode !== previous.mic_routing_mode

@@ -13,7 +13,25 @@ internal data class PhoneRequest(
 
   companion object {
     const val TTL_MS = 120_000L
-    val features = setOf("phone.dial", "phone.navigate", "phone.alarm", "phone.message", "phone.photo")
+    val titles = mapOf(
+      "phone.dial" to "Выбрать номер для звонка",
+      "phone.navigate" to "Показать адрес на карте",
+      "phone.alarm" to "Настроить будильник",
+      "phone.message" to "Открыть черновик SMS",
+      "phone.photo" to "Сверить дату съёмки",
+      "phone.app" to "Открыть приложение",
+      "phone.file" to "Выбрать документ",
+      "phone.volume" to "Настроить громкость",
+      "phone.media" to "Управление воспроизведением",
+      "phone.settings" to "Открыть настройки телефона",
+      "phone.timer" to "Настроить таймер",
+      "phone.calendar" to "Открыть календарь"
+    )
+    val features = titles.keys
+    val settings = mapOf("wifi" to "Wi-Fi", "bluetooth" to "Bluetooth",
+      "notifications" to "Уведомления", "sound" to "Звук", "battery" to "Батарея")
+    val media = mapOf("play" to "Воспроизвести", "pause" to "Пауза",
+      "next" to "Следующий трек", "previous" to "Предыдущий трек")
     private val job = Regex("job_[A-Za-z0-9._:-]{1,120}")
     private val clock = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]")
     private val name = Regex("[\\p{L}][\\p{L}0-9 .’'\\-]{0,79}")
@@ -24,6 +42,32 @@ internal data class PhoneRequest(
 
     fun number(text: String): String? =
       text.filterNot { it in " ()-\u00a0" }.takeIf(digits::matches)
+
+    // Only numbers from a locally selected address book entry are eligible for a direct call.
+    fun mobileNumber(text: String): String? {
+      val value = number(text) ?: return null
+      return if (Regex("(?:\\+7|8)9[0-9]{9}").matches(value)) "+7" + value.takeLast(10) else null
+    }
+
+    fun matchesLabel(query: String, label: String): Boolean {
+      val parts = words(query)
+      val actual = words(label)
+      return parts.isNotEmpty() && parts.all { part -> actual.any { it.startsWith(part) } }
+    }
+
+    fun matchesApp(query: String, label: String): Boolean {
+      if (matchesLabel(query, label)) return true
+      val alias = when (words(query).joinToString(" ")) {
+        "телеграм", "телеграмм", "телегу" -> "telegram"
+        "ватсап", "вотсап" -> "whatsapp"
+        "ютуб", "ютюб" -> "youtube"
+        "дискорд" -> "discord"
+        "хром" -> "chrome"
+        "вк", "вконтакте" -> "vk"
+        else -> return false
+      }
+      return matchesLabel(alias, label)
+    }
 
     fun parse(msg: JSONObject, session: Int, now: Long): PhoneRequest? {
       if (msg.opt("type") != "command") return null
@@ -42,8 +86,14 @@ internal data class PhoneRequest(
         "phone.message" -> if (arg.count { it == '\n' } != 1 ||
           arg.substringAfter('\n').length !in 1..500 ||
           number(arg.substringBefore('\n')) == null) return null
-        "phone.photo" -> if (!date.matches(arg) ||
+        "phone.photo", "phone.calendar" -> if (!date.matches(arg) ||
           runCatching { dayFormat().parse(arg) }.getOrNull() == null) return null
+        "phone.app" -> if (arg.length > 80 || words(arg).isEmpty()) return null
+        "phone.file" -> if (arg.length > 180 || (arg != "*" && words(arg).isEmpty())) return null
+        "phone.volume" -> if (!arg.matches(Regex("[0-9]{1,3}")) || arg.toInt() !in 0..100) return null
+        "phone.timer" -> if (!arg.matches(Regex("[0-9]{1,5}")) || arg.toInt() !in 1..86400) return null
+        "phone.media" -> if (arg !in media) return null
+        "phone.settings" -> if (arg !in settings) return null
         else -> return null
       }
       return PhoneRequest(id, action, arg, session, now)
@@ -56,9 +106,12 @@ internal data class PhoneRequest(
     /** Declensions only affect the suggestions. The owner always picks the actual number. */
     fun contactFilter(query: String): (String) -> Boolean {
       val tokens = words(query).map { token ->
-        if (token.length >= 4 && token.last() in "уюе")
-          listOf("", "а", "я", "ь", "й").map { token.dropLast(1) + it }.toSet() + token
-        else setOf(token)
+        when {
+          token.length >= 4 && token.endsWith("ии") -> setOf(token, token.dropLast(1) + "я")
+          token.length >= 3 && token.last() in "уюе" ->
+            listOf("", "а", "я", "ь", "й").map { token.dropLast(1) + it }.toSet() + token
+          else -> setOf(token)
+        }
       }
       return { display ->
         val actual = words(display)

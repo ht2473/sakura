@@ -37,11 +37,11 @@ internal object PhoneActions {
     val id = req.id
     Handler(Looper.getMainLooper()).postDelayed({ inbox.take(id) }, PhoneRequest.TTL_MS)
     return answer(true, when (req.action) {
-      "phone.dial" -> "Запрос на телефоне. Откройте уведомление и подтвердите вызов в приложении «Телефон»."
+      "phone.dial" -> "Запрос на телефоне. Проверьте номер и подтвердите вызов на телефоне."
       "phone.alarm" -> "Запрос на телефоне. Откройте уведомление и проверьте будильник в «Часах»."
       "phone.message" -> "Запрос на телефоне. Откройте уведомление и проверьте черновик. SMS ещё не отправлено."
       "phone.photo" -> "Откройте уведомление на телефоне и выберите до 20 фото для проверки даты съёмки."
-      else -> "Запрос на телефоне. Откройте уведомление и проверьте адрес на карте."
+      else -> "Запрос на телефоне. Откройте уведомление и проверьте действие."
     })
   }
 
@@ -57,13 +57,7 @@ internal object PhoneActions {
     val intent = Intent(context, PhoneActionActivity::class.java).setAction(req.id)
     val open = PendingIntent.getActivity(context, 0, intent,
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
-    val title = when (req.action) {
-      "phone.dial" -> "Выбрать номер для звонка"
-      "phone.alarm" -> "Настроить будильник"
-      "phone.message" -> "Открыть черновик SMS"
-      "phone.photo" -> "Сверить дату съёмки"
-      else -> "Показать адрес на карте"
-    }
+    val title = PhoneRequest.titles.getValue(req.action)
     val notification = NotificationCompat.Builder(context, CHANNEL)
       .setSmallIcon(R.drawable.ic_sakura_notif)
       .setContentTitle(title).setContentText("Откройте для подтверждения в течение двух минут")

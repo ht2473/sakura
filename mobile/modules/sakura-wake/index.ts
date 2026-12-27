@@ -71,6 +71,7 @@ export interface NativeTransportConfigPayload {
   voiceRepliesEnabled?: boolean;
   ttsSpeed?: number;
   notificationsEnabled?: boolean;
+  directCallsEnabled?: boolean;
   watchGestureEnabled?: boolean;
   micRoutingMode?: string;
   telemetryEnabled?: boolean;

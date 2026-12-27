@@ -47,6 +47,7 @@ object SakuraNativeTransport {
   private const val KEY_VOICE_REPLIES = "voice_replies"
   private const val KEY_TTS_SPEED = "tts_speed"
   private const val KEY_NOTIFICATIONS = "notifications"
+  private const val KEY_DIRECT_CALLS = "direct_calls"
   private const val KEY_TELEMETRY = "telemetry_enabled"
   private const val KEY_WATCH_GESTURE = "watch_gesture"
   private const val KEY_MIC_ROUTING = "mic_routing"
@@ -64,6 +65,7 @@ object SakuraNativeTransport {
     val voiceRepliesEnabled: Boolean = true,
     val ttsSpeed: Float = 1.0f,
     val notificationsEnabled: Boolean = true,
+    val directCallsEnabled: Boolean = false,
     val watchGestureEnabled: Boolean = true,
     val telemetryEnabled: Boolean = true,
     val micRoutingMode: String = "auto"
@@ -219,6 +221,7 @@ object SakuraNativeTransport {
         voiceRepliesEnabled = (map["voiceRepliesEnabled"] as? Boolean) ?: prev.voiceRepliesEnabled,
         ttsSpeed = (map["ttsSpeed"] as? Number)?.toFloat() ?: prev.ttsSpeed,
         notificationsEnabled = (map["notificationsEnabled"] as? Boolean) ?: prev.notificationsEnabled,
+        directCallsEnabled = (map["directCallsEnabled"] as? Boolean) ?: prev.directCallsEnabled,
         telemetryEnabled = (map["telemetryEnabled"] as? Boolean) ?: prev.telemetryEnabled,
         watchGestureEnabled = (map["watchGestureEnabled"] as? Boolean) ?: prev.watchGestureEnabled,
         micRoutingMode = (map["micRoutingMode"] as? String)?.trim()?.ifBlank { "auto" } ?: prev.micRoutingMode
@@ -415,6 +418,7 @@ object SakuraNativeTransport {
       voiceRepliesEnabled = p.getBoolean(KEY_VOICE_REPLIES, true),
       ttsSpeed = p.getFloat(KEY_TTS_SPEED, 1.0f),
       notificationsEnabled = p.getBoolean(KEY_NOTIFICATIONS, true),
+      directCallsEnabled = p.getBoolean(KEY_DIRECT_CALLS, false),
       telemetryEnabled = p.getBoolean(KEY_TELEMETRY, true),
       watchGestureEnabled = p.getBoolean(KEY_WATCH_GESTURE, true),
       micRoutingMode = p.getString(KEY_MIC_ROUTING, "auto").orEmpty().ifBlank { "auto" }
@@ -431,6 +435,7 @@ object SakuraNativeTransport {
       .putBoolean(KEY_VOICE_REPLIES, c.voiceRepliesEnabled)
       .putFloat(KEY_TTS_SPEED, c.ttsSpeed)
       .putBoolean(KEY_NOTIFICATIONS, c.notificationsEnabled)
+      .putBoolean(KEY_DIRECT_CALLS, c.directCallsEnabled)
       .putBoolean(KEY_TELEMETRY, c.telemetryEnabled)
       .putBoolean(KEY_WATCH_GESTURE, c.watchGestureEnabled)
       .putString(KEY_MIC_ROUTING, c.micRoutingMode)
@@ -809,6 +814,8 @@ object SakuraNativeTransport {
   }
 
   private fun phoneSession() = isRegistered && activeChannel != null && lastMasterFlag == true
+
+  internal fun directCallsAllowed() = config.directCallsEnabled
 
   internal fun isPhoneRequestActive(request: PhoneRequest): Boolean = synchronized(stateLock) {
     phoneSession() && config.notificationsEnabled &&

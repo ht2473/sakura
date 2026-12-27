@@ -1,0 +1,121 @@
+package expo.modules.sakurawake
+
+import android.content.ClipData
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.provider.CalendarContract
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.view.KeyEvent
+
+/** Each operation is initiated locally. No URI, package, Android setting or key code comes from the network. */
+internal object PhoneTools {
+  fun settings(context: Context, key: String): Intent = when (key) {
+    "wifi" -> Intent(Settings.ACTION_WIFI_SETTINGS)
+    "bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+    "sound" -> Intent(Settings.ACTION_SOUND_SETTINGS)
+    "battery" -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
+    "notifications" -> when {
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS)
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+      else -> Intent(Settings.ACTION_SETTINGS)
+    }
+    else -> error("Unknown setting")
+  }
+
+  fun calendar(date: String): Intent {
+    val day = PhoneRequest.dayFormat().parse(date)!!
+    val uri = CalendarContract.CONTENT_URI.buildUpon().appendPath("time")
+    ContentUris.appendId(uri, day.time)
+    return Intent(Intent.ACTION_VIEW, uri.build())
+  }
+
+  fun media(context: Context, key: String): String {
+    val code = when (key) {
+      "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+      "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+      "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+      "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+      else -> error("Unknown media command")
+    }
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val now = SystemClock.uptimeMillis()
+    audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
+    audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0))
+    return "Команда передана Android. Проверьте плеер."
+  }
+
+  fun volume(context: Context, percent: Int): String {
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val stream = AudioManager.STREAM_MUSIC
+    val max = audio.getStreamMaxVolume(stream)
+    if (audio.isVolumeFixed || max <= 0) return "Громкость регулируется на подключённом устройстве"
+    val index = (max * percent + 50) / 100
+    audio.setStreamVolume(stream, index, AudioManager.FLAG_SHOW_UI)
+    val actual = audio.getStreamVolume(stream)
+    val result = (actual * 100 + max / 2) / max
+    return if (actual == index) "Громкость мультимедиа $result%" else "Android ограничил громкость до $result%"
+  }
+
+  data class App(val label: String, val packageName: String, val intent: Intent)
+
+  fun apps(context: Context, query: String): List<App> {
+    val pm = context.packageManager
+    val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    return pm.queryIntentActivities(main, 0).mapNotNull { item ->
+      val info = item.activityInfo
+      if (!info.exported || !info.enabled || !info.applicationInfo.enabled) return@mapNotNull null
+      val name = item.loadLabel(pm).toString().filterNot {
+        it.isISOControl() || it.category == CharCategory.FORMAT
+      }.take(80)
+      if (!PhoneRequest.matchesApp(query, name)) return@mapNotNull null
+      App(name, info.packageName, Intent(main).setClassName(info.packageName, info.name)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.distinctBy { it.intent.component }.sortedBy { it.label }
+  }
+
+  data class Document(val uri: Uri, val mime: String, val name: String, val size: Long?, val match: Boolean)
+
+  private val supported = setOf("text/plain", "text/csv", "text/markdown", "application/pdf",
+    "application/msword", "application/vnd.ms-powerpoint", "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.oasis.opendocument.text", "application/vnd.oasis.opendocument.spreadsheet")
+
+  fun picker() = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+    .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, supported.toTypedArray())
+    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+
+  fun document(context: Context, uri: Uri, query: String): Document? {
+    if (uri.scheme != "content" || !DocumentsContract.isDocumentUri(context, uri)) return null
+    val resolver = context.contentResolver
+    val mime = resolver.getType(uri)?.takeIf { it in supported } ?: return null
+    val fields = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+    return resolver.query(uri, fields, null, null, null)?.use {
+      if (!it.moveToFirst()) return null
+      val name = it.getString(0)?.takeIf { label ->
+        label.isNotBlank() && label.length < 220 &&
+          label.none { c -> c.isISOControl() || c.category == CharCategory.FORMAT }
+      } ?: return null
+      val size = if (it.isNull(1)) null else it.getLong(1).takeIf { bytes -> bytes >= 0 }
+      Document(uri, mime, name, size, query == "*" || PhoneRequest.matchesLabel(query, name))
+    }
+  }
+
+  fun openDocument(file: Document, share: Boolean): Intent {
+    val intent = if (share) Intent(Intent.ACTION_SEND).setType(file.mime)
+      .putExtra(Intent.EXTRA_STREAM, file.uri)
+    else Intent(Intent.ACTION_VIEW).setDataAndType(file.uri, file.mime)
+    intent.clipData = ClipData.newRawUri("Документ", file.uri)
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    return Intent.createChooser(intent, if (share) "Поделиться документом" else "Открыть документ")
+  }
+}

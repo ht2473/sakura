@@ -42,6 +42,7 @@ export interface PhoneSettings {
   hapticsEnabled: boolean;
   telemetryEnabled: boolean;
   notificationsEnabled: boolean;
+  directCallsEnabled: boolean;
   keepScreenAwake: boolean;
 
   // Пульт ПК
@@ -72,6 +73,7 @@ export const DEFAULT_PHONE_SETTINGS: PhoneSettings = {
   hapticsEnabled: true,
   telemetryEnabled: true,
   notificationsEnabled: true,
+  directCallsEnabled: false,
   keepScreenAwake: false,
 
   confirmPowerActions: false,
@@ -111,6 +113,7 @@ export const usePhoneSettingsStore = create<PhoneSettingsState>((set, get) => ({
         set({
           ...DEFAULT_PHONE_SETTINGS,
           ...parsed,
+          directCallsEnabled: parsed.directCallsEnabled === true,
           handsFreeMode: wakeEnabled,
           wake_word_enabled: wakeEnabled,
           mic_routing_mode: micRouting,
@@ -155,6 +158,7 @@ export const usePhoneSettingsStore = create<PhoneSettingsState>((set, get) => ({
       hapticsEnabled: cur.hapticsEnabled,
       telemetryEnabled: cur.telemetryEnabled,
       notificationsEnabled: cur.notificationsEnabled,
+      directCallsEnabled: cur.directCallsEnabled,
       keepScreenAwake: cur.keepScreenAwake,
       confirmPowerActions: cur.confirmPowerActions,
       yandexToken: cur.yandexToken,

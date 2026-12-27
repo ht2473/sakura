@@ -123,13 +123,20 @@ export default function SettingsScreen() {
     const refresh = () => {
       setBatteryUnrestricted(isIgnoringBatteryOptimizations());
       setBgServiceActive(isBackgroundServiceRunning());
+      if (settings.directCallsEnabled) {
+        void PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CALL_PHONE)
+          .then(granted => {
+            if (!granted) return usePhoneSettingsStore.getState().update({ directCallsEnabled: false });
+          })
+          .catch(() => {});
+      }
     };
     refresh();
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') refresh();
     });
     return () => sub.remove();
-  }, []);
+  }, [settings.directCallsEnabled]);
 
   const inputUrl = urlOverride ?? (serverUrl || DEFAULT_SERVER_URL);
   const inputToken = tokenOverride ?? (token || DEFAULT_WS_TOKEN);
@@ -152,6 +159,30 @@ export default function SettingsScreen() {
   const toggleSetting = (key: keyof typeof settings, value: boolean) => {
     hapticTap();
     void settings.update({ [key]: value } as any);
+  };
+
+  const toggleDirectCalls = (enabled: boolean) => {
+    if (!enabled) {
+      toggleSetting('directCallsEnabled', false);
+      return;
+    }
+    Alert.alert(
+      'Звонки из Сакуры',
+      'Только для мобильных номеров +7 9… из контактов. Перед каждым вызовом Сакура покажет имя и номер и попросит нажать «Позвонить». Остальные номера откроются в приложении «Телефон». Возможна плата по тарифу.',
+      [
+        { text: 'Отмена', style: 'cancel' },
+        { text: 'Продолжить', onPress: async () => {
+          try {
+            const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CALL_PHONE);
+            if (result === PermissionsAndroid.RESULTS.GRANTED) {
+              toggleSetting('directCallsEnabled', true);
+              return;
+            }
+          } catch {}
+          Alert.alert('Прямые звонки выключены', 'Доступ к звонкам можно разрешить в настройках Android.');
+        } },
+      ]
+    );
   };
 
   const handleCheckYandex = async () => {
@@ -511,6 +542,12 @@ export default function SettingsScreen() {
             )}
             {Platform.OS === 'android' && (
               <>
+                {renderToggle(
+                  'Звонки из Сакуры',
+                  'Для контактов с номером +7 9… после подтверждения. Системное разрешение можно отозвать в настройках Android.',
+                  settings.directCallsEnabled,
+                  toggleDirectCalls
+                )}
                 <View style={styles.toggleRow}>
                   <View style={styles.toggleMeta}>
                     <Text style={styles.toggleLabel}>Фоновый канал 24/7 (Часы + VPS)</Text>
