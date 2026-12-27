@@ -73,7 +73,7 @@ def accept(socket, data):
     return True
 
 
-async def request(peer, action, arg, *, confirmed=False, nonce=None):
+async def request(peer, action, arg, *, confirmed=False, nonce=None, allow_quick=False):
     if (not current(peer) or action not in peer.features
             or (action in FETCH) is not confirmed):
         return None
@@ -84,8 +84,10 @@ async def request(peer, action, arg, *, confirmed=False, nonce=None):
     _pending[key] = peer, action, future
     try:
         async with asyncio.timeout(30 if action == "documents.search" else 10):
-            await peer.socket.send(json.dumps({"type": "command", "id": key, "action": action,
-                                               "arg": arg, "confirmed": confirmed}, ensure_ascii=False))
+            payload = {"type": "command", "id": key, "action": action, "arg": arg, "confirmed": confirmed}
+            if allow_quick is True and action in ("phone.volume", "phone.media", "phone.app"):
+                payload["allow_quick"] = True
+            await peer.socket.send(json.dumps(payload, ensure_ascii=False))
             result = await future
             if current(peer):
                 return result

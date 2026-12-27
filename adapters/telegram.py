@@ -270,6 +270,16 @@ def _register_commands():
         await handle_hint(callback, bot)
     dp.callback_query(F.data.startswith("hint:"))(_hint_cb)
 
+    async def _mine_cb(callback):
+        from sakura_core import owner_memory
+        await owner_memory.callback(callback, bot)
+    dp.callback_query(F.data.startswith("mine:"))(_mine_cb)
+
+    async def _autonomy_cb(callback):
+        from sakura_core import owner_permissions
+        await owner_permissions.callback(callback, bot)
+    dp.callback_query(F.data.startswith("autonomy:"))(_autonomy_cb)
+
     async def _forget_tasks_cb(callback):
         if is_master(callback.from_user.id):
             await cb_forget_tasks_impl(callback)
@@ -459,7 +469,11 @@ async def _process_master_text(message: Message, text: str, *, is_voice: bool = 
     from sakura_core.message_requests import tg_pending_input_impl as _msend_input
     if await _msend_input(message, bot):
         return
-    from sakura_core import errands, personal_hints
+    from sakura_core import errands, owner_memory, owner_permissions, personal_hints
+    if await owner_permissions.telegram(message, text, bot):
+        return
+    if await owner_memory.telegram(message, text, bot):
+        return
     if await personal_hints.telegram(message, text, bot):
         return
     if await errands.telegram(message, text, bot):

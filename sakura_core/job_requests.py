@@ -10,6 +10,8 @@ MOSCOW = ZoneInfo("Europe/Moscow")
 TIME = r"([01]?\d|2[0-3]):([0-5]\d)"
 PROCESS = r"([a-zA-Z0-9][a-zA-Z0-9._-]{0,80}\.exe)"
 DEVICE = r"([a-zA-Z0-9_.-]{1,64})"
+SEND_TO_OWNER = re.compile(r"[, ]+(?:и )?(?:отправь|пришли|скинь)(?: её| ее| его)? мне"
+                           r" в (?:телегу|телеграм|telegram)[.!]*$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -89,14 +91,19 @@ def _phone_request(s, now):
 
 def for_history(text):
     """Запись и рассылка истории обходятся без телефонных команд и описаний искомых файлов."""
+    from sakura_core import owner_memory
+    masked = owner_memory.for_history(text)
+    if masked != text:
+        return masked
     if PHONE_COMMAND.match(text.strip()):
         return "Запрос к телефону"
-    if re.match(r"^(?:сакура[ ,:]+)?/(?:find_doc|watch_doc)\b", text.strip(), re.IGNORECASE):
+    if re.match(r"^(?:сакура[ ,:]+)?/(?:find_doc|watch_doc|send_doc|prepare_doc|refine|wait_send)\b",
+                text.strip(), re.IGNORECASE):
         return "Поиск файла на ПК"
     req = parse(text)
     if req and req.action.startswith("phone."):
         return "Запрос к телефону"
-    if req and req.action in ("search", "watch_doc"):
+    if req and req.action in ("search", "watch_doc", "send_doc", "prepare_doc", "refine"):
         return "Поиск файла на ПК"
     return text
 
@@ -134,6 +141,23 @@ def parse(text: str, now=None):
         return Request("deadlines", interval=1800)
     if m := re.fullmatch(r"/on_pc(?: @" + DEVICE + r")? (.{1,240})", s, re.IGNORECASE):
         return Request("on_pc", m[2], m[1] or "")
+    if m := re.fullmatch(r"/(prepare_doc|send_doc|wait_send)(?: @" + DEVICE + r")? (.{1,220})", s, re.IGNORECASE):
+        if m[3].startswith("@"):
+            return Request("jobs_help")
+        if m[1].casefold() == "wait_send":
+            return Request("send_doc", m[3], m[2] or "", after="file")
+        return Request(m[1].casefold(), m[3], m[2] or "")
+    if m := re.fullmatch(r"(?:/refine |уточни поиск(?: файла)?[,:]? )(.{1,160})", s, re.IGNORECASE):
+        return Request("refine", m[1])
+    if m := re.fullmatch(r"когда (?:на пк )?появится ((?:файл|документ|презентация|таблица|pdf) .{1,160}?)"
+                         r",? (?:пришли|отправь|скинь)(?: его| её| ее)? мне в (?:телеграм|телегу|telegram)", s, re.IGNORECASE):
+        return Request("send_doc", m[1], after="file")
+    if m := re.fullmatch(r"когда закроется " + PROCESS + r",? (?:пришли|отправь) мне (?:в телеграм )?"
+                         r"((?:файл|документ) .{1,160})", s, re.IGNORECASE):
+        return Request("send_doc", m[2], after=m[1])
+    if m := re.fullmatch(r"(?:найди|возьми) (?:на пк )?((?:файл|документ|таблицу|презентацию) .{1,160}?)"
+                         r" и (?:пришли|отправь) мне (?:текст )?в (?:pdf|пдф)", s, re.IGNORECASE):
+        return Request("prepare_doc", m[1])
     if m := re.fullmatch(r"когда (?:я )?(?:включу (?:пк|компьютер)|подключится пк),? "
                          r"найди (?:мне )?(.{1,200})", s, re.IGNORECASE):
         return Request("search", m[1], after="pc")
@@ -216,6 +240,7 @@ def parse(text: str, now=None):
         return Request("phone.navigate", m[1], target)
     if PHONE_COMMAND.match(s) or lower.split(" ", 1)[0] in {
         "/job", "/brief", "/find_doc", "/watch_process", "/watch_doc", "/pc_pair", "/pc_undo",
+        "/prepare_doc", "/send_doc", "/wait_send", "/refine",
     }:
         return Request("jobs_help")
     return None

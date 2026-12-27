@@ -65,7 +65,7 @@ def options(groups, partial):
         match = item.get("match")
         evidence = f", {match}" if match in ("название", "содержимое", "тип и дата", "тип", "дата",
                                              "метаданные", "текст на снимке", "дата съёмки",
-                                             "папка", "похожее название") else ""
+                                             "папка", "похожее название", "описание", "похожая фраза") else ""
         if i == 1 or choices[i - 2][0] is not peer:
             lines.append("ПК · " + peer.device[:64])
         lines.append(f'{i}. {item["name"]} · {date} МСК · {item["size"]} Б{evidence}')
@@ -96,17 +96,29 @@ def as_pdf(title, content):
     return pdf
 
 
-def convert(name, raw):
+def _read_selected(name, raw):
+    """Те же кодировки, что у поиска на ПК. Исправление применяется только к рабочей копии."""
     from sakura_core.documents import read
-    return as_pdf(name, read(name, raw))
+    if name.rsplit(".", 1)[-1].lower() in {"txt", "md", "csv"}:
+        try:
+            raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            if b"\x00" in raw:
+                raise ValueError("Бинарные данные вместо текста") from None
+            raw = raw.decode("cp1251").encode("utf-8")
+    return read(name, raw)
+
+
+def convert(name, raw):
+    return as_pdf(name, _read_selected(name, raw))
 
 
 def combine(fmt, files):
     """Сравниваем только извлечённые строки. Само содержимое не передаётся модели."""
-    from sakura_core.documents import lines, read
+    from sakura_core.documents import lines
 
     def extract(name, raw):
-        content = read(name, raw)
+        content = _read_selected(name, raw)
         return lines(content["body"], content["rows"])
 
     first, second = (extract(*file) for file in files)
