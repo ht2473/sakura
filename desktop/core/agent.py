@@ -587,7 +587,9 @@ class Agent:
         if kind == "register":
             payload["proto"] = 2
             # Сервер может попросить кадр экрана (docs/VISION.md).
-            payload["features"] = ["vision.capture"]
+            payload["features"] = ["vision.capture", "process.check", "pc.health"]
+            if _os.getenv("SAKURA_DOCUMENT_ROOTS", "").strip():
+                payload["features"].extend(("documents.search", "documents.fetch"))
         # Добавляем текущий трек — ТОЛЬКО из кэша heartbeat (не блокируем
         # loop-поток: SMTC-вызовы из loop давали задержки command_result)
         track = self._current_track
@@ -728,6 +730,7 @@ class Agent:
                         continue
                     if _action == "abort_all":
                         self._abort_flag = True
+                        self._job_session = None
                         task = getattr(self, "_window_task", None)
                         if task is not None:
                             task.cancelled = True
@@ -954,6 +957,13 @@ class Agent:
         async def _send_ack(res: dict, extra: dict | None = None):
             """command_result по контракту {ok, status, detail} (desktop.core.results)."""
             await self._send_result(cmd_id, res, extra)
+
+        if action in ("documents.search", "documents.fetch", "process.check", "pc.health"):
+            from desktop.core.control.owner_jobs import run
+            result = await run(self, _command_socket.get(), action, cmd_id, arg, confirmed)
+            extra = {key: result[key] for key in ("files", "partial", "document", "running") if key in result}
+            await _send_ack(result, {"action": action, **extra})
+            return
 
         if action.partition(":")[0] == "screenshot":
             if getattr(self, "vision", None) is None:
@@ -1531,6 +1541,7 @@ class Agent:
             except Exception as e:
                 log.exception("[agent] WS ошибка: %s", e)
             self._ws = None
+            self._job_session = None
             if self.server_link is not None:
                 self.server_link.on_disconnected()
             self.bus.emit("connection", online=False)

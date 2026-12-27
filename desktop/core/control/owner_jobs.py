@@ -1,0 +1,97 @@
+"""Поручение связано с текущим защищённым подключением владельца до отправки ответа."""
+from __future__ import annotations
+
+import asyncio
+import re
+
+from desktop.core import results as R
+from desktop.core.control import documents, health, safety
+
+_JOB = re.compile(r"job_(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})")
+_EXECUTABLE = re.compile(r"[a-z0-9][a-z0-9._-]{0,80}\.exe", re.ASCII | re.IGNORECASE)
+
+
+class Session:
+    def __init__(self, peer):
+        self.peer = peer
+        self.documents = documents.Offers()
+        self.busy = set()
+        self.limiter = safety.RateLimiter()
+
+
+def process_check(arg):
+    import psutil
+
+    if not _EXECUTABLE.fullmatch(arg):
+        return R.failed("нужно имя процесса с расширением .exe")
+    seen = incomplete = False
+    try:
+        for process in psutil.process_iter():
+            seen = True
+            try:
+                name = process.name()
+            except psutil.NoSuchProcess:
+                continue
+            except psutil.AccessDenied:
+                incomplete = True
+                continue
+            # У системных процессов Windows встречается пустое имя, к .exe оно
+            # не относится. Недоступные записи исключают уверенный ответ.
+            if name is None:
+                incomplete = True
+            elif name.casefold() == arg.casefold():
+                return R.done("процесс запущен", running=True)
+    except (psutil.Error, OSError):
+        incomplete = True
+    if incomplete or not seen:
+        return R.failed("не удалось проверить все процессы")
+    return R.done("процесс не запущен", running=False)
+
+
+async def run(agent, peer, action, cmd_id, arg, confirmed):
+    def authorized():
+        state = getattr(getattr(agent, "transport", None), "state", {})
+        link = getattr(agent, "server_link", None)
+        return (peer is not None and peer is agent._ws and link and link.online and link.master is True
+                and state.get("secure") is True and state.get("transport") == "noise" and not safety.PAUSED["on"])
+
+    if not authorized() or not isinstance(cmd_id, str) or not _JOB.fullmatch(cmd_id):
+        return R.unsupported("нужно защищённое поручение владельца")
+    if action == "documents.fetch" and confirmed is not True:
+        return R.unsupported("нужно подтверждение выбранного документа")
+    session = getattr(agent, "_job_session", None)
+    if not session or session.peer is not peer:
+        session = agent._job_session = Session(peer)
+    group = action.split(".", 1)[0]
+    if group in session.busy or not session.limiter.allow():
+        return R.failed("подожди завершения предыдущего запроса")
+
+    def active():
+        return agent._job_session is session and authorized()
+
+    def perform():
+        if action == "pc.health":
+            return health.diagnose() if not arg else R.failed("для диагностики не нужны аргументы")
+        if action == "process.check":
+            return process_check(arg)
+        roots = documents.allowed_roots()
+        if not roots:
+            return R.unsupported("на ПК не выбраны папки для поиска документов")
+        if action == "documents.search":
+            return session.documents.search(arg, roots, active)
+        if action == "documents.fetch":
+            return session.documents.fetch(arg, roots)
+        return R.unsupported("неизвестное действие")
+
+    session.busy.add(group)
+    try:
+        result = await asyncio.to_thread(perform)
+        if not active():
+            return R.failed("выполнение поручения остановлено")
+        safety.journal(action, result["status"])
+        return result
+    except Exception:
+        # Сохранить action и не отправлять пути из исключений в сообщении об ошибке.
+        return R.failed("не удалось выполнить поручение на ПК")
+    finally:
+        session.busy.discard(group)
