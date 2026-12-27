@@ -66,7 +66,7 @@ internal object PhoneTools {
 
   data class App(val label: String, val packageName: String, val intent: Intent)
 
-  fun apps(context: Context, query: String): List<App> {
+  fun apps(context: Context, query: String? = null): List<App> {
     val pm = context.packageManager
     val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     return pm.queryIntentActivities(main, 0).mapNotNull { item ->
@@ -75,13 +75,14 @@ internal object PhoneTools {
       val name = item.loadLabel(pm).toString().filterNot {
         it.isISOControl() || it.category == CharCategory.FORMAT
       }.take(80)
-      if (!PhoneRequest.matchesApp(query, name)) return@mapNotNull null
+      if (name.isBlank() || (query != null && !PhoneRequest.matchesApp(query, name))) return@mapNotNull null
       App(name, info.packageName, Intent(main).setClassName(info.packageName, info.name)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.distinctBy { it.intent.component }.sortedBy { it.label }
   }
 
-  data class Document(val uri: Uri, val mime: String, val name: String, val size: Long?, val match: Boolean)
+  data class Document(val uri: Uri, val mime: String, val name: String, val size: Long?,
+                      val match: PhoneDocumentText.Match)
 
   private val supported = setOf("text/plain", "text/csv", "text/markdown", "application/pdf",
     "application/msword", "application/vnd.ms-powerpoint", "application/vnd.ms-excel",
@@ -94,7 +95,7 @@ internal object PhoneTools {
     .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, supported.toTypedArray())
     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
 
-  fun document(context: Context, uri: Uri, query: String): Document? {
+  fun document(context: Context, uri: Uri, query: String, searchText: Boolean): Document? {
     if (uri.scheme != "content" || !DocumentsContract.isDocumentUri(context, uri)) return null
     val resolver = context.contentResolver
     val mime = resolver.getType(uri)?.takeIf { it in supported } ?: return null
@@ -106,7 +107,16 @@ internal object PhoneTools {
           label.none { c -> c.isISOControl() || c.category == CharCategory.FORMAT }
       } ?: return null
       val size = if (it.isNull(1)) null else it.getLong(1).takeIf { bytes -> bytes >= 0 }
-      Document(uri, mime, name, size, query == "*" || PhoneRequest.matchesLabel(query, name))
+      val match = when {
+        query == "*" || PhoneRequest.matchesLabel(query, name) -> PhoneDocumentText.Match.NAME
+        !searchText -> PhoneDocumentText.Match.NONE
+        !PhoneDocumentText.supports(mime) || (size != null && size > PhoneDocumentText.MAX_BYTES) ->
+          PhoneDocumentText.Match.UNCHECKED
+        else -> runCatching {
+          resolver.openInputStream(uri)?.use { input -> PhoneDocumentText.scan(input, mime, query) }
+        }.getOrNull() ?: PhoneDocumentText.Match.UNCHECKED
+      }
+      Document(uri, mime, name, size, match)
     }
   }
 

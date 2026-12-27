@@ -1,5 +1,7 @@
 package expo.modules.sakurawake
 
+import java.security.MessageDigest
+
 /** Snapshot exactly what was shown to the user. Re-reading this row before placing a call
  * prevents a contact edit or merge from silently changing the selected destination. */
 internal data class PhoneContact(
@@ -9,6 +11,14 @@ internal data class PhoneContact(
   val number: String,
   val mobile: Boolean
 ) {
+  /** Local permission changes with any selected contact field. Do not store a name or number. */
+  fun voiceKey(): String {
+    val key = listOf(rowId, contactId, name, number, mobile).joinToString("\u0000")
+    return MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") {
+      (it.toInt() and 255).toString(16).padStart(2, '0')
+    }
+  }
+
   fun directTarget(current: PhoneContact?, enabled: Boolean, permission: Boolean): String? {
     if (!enabled || !permission || !mobile || current != this || rowId <= 0 || contactId <= 0) return null
     if (name.isBlank() || name.length > 100 ||

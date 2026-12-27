@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.MediaStore
+import android.speech.SpeechRecognizer
 import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import android.view.WindowManager
@@ -25,6 +26,8 @@ class PhoneActionActivity : Activity() {
   private lateinit var request: PhoneRequest
   private var dialog: AlertDialog? = null
   private var checkingCall = false
+  private var callSpeech: CallSpeech? = null
+  private var searchDocumentText = false
   private val expire = Runnable { close("Срок запроса истёк") }
   private val sessionCheck = object : Runnable {
     override fun run() {
@@ -41,10 +44,17 @@ class PhoneActionActivity : Activity() {
       PhoneRequest.TTL_MS - (SystemClock.elapsedRealtime() - request.created))
     val arg = request.arg
     when (request.action) {
-      "phone.file" -> confirm("Выбор документов",
-        if (arg == "*") "Выберите до 20 документов для просмотра или отправки."
-        else "Выберите до 20 документов. Сверю названия с запросом «$arg».") {
-        pickDocuments()
+      "phone.file" -> {
+        if (arg == "*") confirm("Выбор документов", "Выберите до 20 документов для просмотра или отправки.") {
+          pickDocuments()
+        }
+        else dialog = prompt("Поиск по запросу «$arg»")
+          .setMessage("Выберите до 20 документов. Поиск по содержимому выполняется на телефоне. Поддерживаются текстовые файлы, DOCX, XLSX, PPTX, ODT и ODS.")
+          .setPositiveButton("Имена") { _, _ -> pickDocuments() }
+          .setNeutralButton("Имена и текст") { _, _ ->
+            searchDocumentText = true
+            pickDocuments()
+          }.showPrivate()
       }
       "phone.app" -> chooseApp(arg)
       "phone.settings" -> confirm("Открыть настройки · ${PhoneRequest.settings.getValue(arg)}?") {
@@ -100,6 +110,7 @@ class PhoneActionActivity : Activity() {
   }
 
   override fun onPause() {
+    callSpeech?.cancel()
     // Never initiate a call from a now-background Activity after a slow Contacts lookup.
     if (checkingCall && !isFinishing) finish()
     window.decorView.removeCallbacks(sessionCheck)
@@ -107,6 +118,7 @@ class PhoneActionActivity : Activity() {
   }
 
   override fun onDestroy() {
+    callSpeech?.cancel()
     window.decorView.removeCallbacks(expire)
     dialog?.dismiss()
     super.onDestroy()
@@ -222,12 +234,13 @@ class PhoneActionActivity : Activity() {
     if (clip != null && clip.itemCount > 20) return close("Выберите до 20 документов")
     val uris = if (clip == null) listOfNotNull(data.data)
     else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
-    dialog = prompt("Сверяю названия…").showPrivate()
+    dialog = prompt("Проверяю документы…").showPrivate()
     Thread({
       val docs = uris.distinct().mapNotNull { uri ->
         if (isFinishing || isDestroyed) return@Thread
-        runCatching { PhoneTools.document(this, uri, request.arg) }.getOrNull()
-      }.sortedByDescending { it.match }
+        if (!SakuraNativeTransport.isPhoneRequestActive(request)) return@Thread
+        runCatching { PhoneTools.document(this, uri, request.arg, searchDocumentText) }.getOrNull()
+      }.sortedBy { it.match }
       runOnUiThread {
         if (!active()) return@runOnUiThread
         dialog?.dismiss()
@@ -236,7 +249,9 @@ class PhoneActionActivity : Activity() {
           val size = it.size?.let { bytes -> android.text.format.Formatter.formatFileSize(this, bytes) } ?: "—"
           val status = when {
             request.arg == "*" -> ""
-            it.match -> " · совпадение"
+            it.match == PhoneDocumentText.Match.NAME -> " · название"
+            it.match == PhoneDocumentText.Match.CONTENT -> " · текст"
+            it.match == PhoneDocumentText.Match.UNCHECKED -> " · текст не проверен"
             else -> " · без совпадения"
           }
           "${it.name}\n$size$status"
@@ -359,17 +374,35 @@ class PhoneActionActivity : Activity() {
     if (!active()) return
     val number = contact.directTarget(contact, SakuraNativeTransport.directCallsAllowed(), callAllowed())
       ?: return dial(contact.number)
-    val confirmation = prompt("Позвонить из Сакуры?")
+    val builder = prompt("Позвонить из Сакуры?")
       .setMessage("${contact.name}\n$number\n\nВозможна плата по тарифу оператора.")
       .setNeutralButton("Открыть набор") { _, _ -> dial(number) }
-      .setPositiveButton("Позвонить") { _, _ -> call(contact) }.showPrivate()
+      .setPositiveButton("Позвонить") { _, _ -> call(contact) }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+        runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)) {
+      val speech = CallSpeech(this, contact, focused = {
+        !checkingCall && active() && callAllowed() && SakuraNativeTransport.directCallsAllowed() &&
+          dialog?.window?.decorView?.hasWindowFocus() == true
+      }, approved = { call(contact, voice = true) })
+      callSpeech = speech
+      builder.setView(speech.controls())
+    }
+    val confirmation = builder.showPrivate()
+    confirmation.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener { hasFocus ->
+      if (!hasFocus) callSpeech?.cancel()
+    }
+    confirmation.setOnDismissListener { callSpeech?.cancel() }
     confirmation.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
     dialog = confirmation
   }
 
-  private fun call(contact: PhoneContact) {
+  private fun call(contact: PhoneContact, voice: Boolean = false) {
     if (checkingCall || !active()) return
+    if (voice && dialog?.window?.decorView?.hasWindowFocus() != true) return
     checkingCall = true
+    callSpeech?.cancel()
+    dialog?.dismiss()
     dialog = prompt("Проверяю номер…").showPrivate()
     Thread({
       val current = runCatching {
@@ -390,6 +423,9 @@ class PhoneActionActivity : Activity() {
           val telecom = getSystemService(TelecomManager::class.java)
             ?: return@runOnUiThread close("На телефоне нет службы звонков")
           if (!active()) return@runOnUiThread
+          if (voice && (!PhoneQuick.trusts(this, contact) ||
+              checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED))
+            return@runOnUiThread close("Голосовое подтверждение отключено.")
           telecom.placeCall(Uri.fromParts("tel", number, null), Bundle())
           finish()
         } catch (_: RuntimeException) {

@@ -36,6 +36,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  configurePhoneActions,
   isBackgroundServiceRunning,
   isIgnoringBatteryOptimizations,
   requestIgnoreBatteryOptimizations,
@@ -542,6 +543,21 @@ export default function SettingsScreen() {
             )}
             {Platform.OS === 'android' && (
               <>
+                <Text style={styles.toggleLabel}>Быстрые действия</Text>
+                <Text style={styles.toggleSub}>
+                  Только на разблокированном телефоне, если действие также разрешено в /autonomy.
+                  Запуск выбранных приложений доступен, пока Сакура на экране.
+                </Text>
+                <Pressable
+                  style={({ pressed }) => [styles.secondaryActionBtn, pressed && styles.pressed]}
+                  onPress={() => {
+                    hapticTap();
+                    if (!configurePhoneActions()) {
+                      Alert.alert('Быстрые действия недоступны', 'Обновите приложение на телефоне.');
+                    }
+                  }}>
+                  <Text style={styles.secondaryActionText}>Выбрать действия без подтверждения</Text>
+                </Pressable>
                 {renderToggle(
                   'Звонки из Сакуры',
                   'Для контактов с номером +7 9… после подтверждения. Системное разрешение можно отозвать в настройках Android.',

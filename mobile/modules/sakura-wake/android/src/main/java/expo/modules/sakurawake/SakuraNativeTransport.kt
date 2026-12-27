@@ -227,6 +227,7 @@ object SakuraNativeTransport {
         micRoutingMode = (map["micRoutingMode"] as? String)?.trim()?.ifBlank { "auto" } ?: prev.micRoutingMode
       )
       config = next
+      if (prev.directCallsEnabled && !next.directCallsEnabled) PhoneQuick.forgetContacts(appCtx)
       if (prev.notificationsEnabled && !next.notificationsEnabled) resetPhoneRequestsLocked()
       saveConfigLocked(appCtx, next)
       if (!started) {
@@ -248,6 +249,7 @@ object SakuraNativeTransport {
         intentionalDisconnect = false
       }
       if (connChanged) {
+        PhoneQuick.revoke(appCtx)
         Log.i(TAG, "Synced native transport config CHANGED (url=${next.url.take(36)}, noise=${next.hasNoiseKeys}, device=${next.deviceId})")
       } else {
         Log.d(TAG, "Synced native transport config unchanged (connected=$isConnected, registered=$isRegistered)")
@@ -724,6 +726,11 @@ object SakuraNativeTransport {
               } catch (_: Exception) { 0 }
               if (decodedLen == 32) {
                 synchronized(stateLock) {
+                  if (gen != connGen.get()) return
+                  if (config.serverPubB64 != newPub) {
+                    appContext?.let { PhoneQuick.revoke(it) }
+                    resetPhoneRequestsLocked()
+                  }
                   config = config.copy(serverPubB64 = newPub)
                   appContext?.let { saveConfigLocked(it, config) }
                 }
@@ -817,6 +824,8 @@ object SakuraNativeTransport {
 
   internal fun directCallsAllowed() = config.directCallsEnabled
 
+  internal fun phoneUiActive() = jsForegroundActive
+
   internal fun isPhoneRequestActive(request: PhoneRequest): Boolean = synchronized(stateLock) {
     phoneSession() && config.notificationsEnabled &&
       request.current(phoneSessionId, SystemClock.elapsedRealtime())
@@ -868,6 +877,7 @@ object SakuraNativeTransport {
           lastMasterFlag = if (msg.has("master")) msg.optBoolean("master") else null
           val assignedId = msg.optString("device_id", "").trim()
           if (assignedId.isNotBlank() && assignedId != config.deviceId) {
+            appContext?.let { PhoneQuick.revoke(it) }
             config = config.copy(deviceId = assignedId)
             appContext?.let { saveConfigLocked(it, config) }
             assignedChanged = assignedId

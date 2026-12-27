@@ -48,6 +48,8 @@ object SakuraTtsPlayer {
   @Volatile
   private var isSpeakingNow: Boolean = false
 
+  internal fun isSpeaking(): Boolean = isSpeakingNow
+
   @Volatile
   private var workerThread: Thread? = null
 

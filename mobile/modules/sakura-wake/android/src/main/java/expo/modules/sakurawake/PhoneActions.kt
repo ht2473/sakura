@@ -14,7 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import org.json.JSONObject
 
-/** Present a single-use request on the paired phone, never launch an app from a service. */
+/** A request is single-use. The default route is a local notification. */
 internal object PhoneActions {
   private const val CHANNEL = "sakura_phone_actions"
   private val inbox = PhoneInbox()
@@ -25,11 +25,29 @@ internal object PhoneActions {
     val req = PhoneRequest.parse(msg, gen, SystemClock.elapsedRealtime())
     val result = JSONObject().put("type", "command_result").put("device_id", device)
       .put("id", msg.optString("id").take(124)).put("action", msg.optString("action"))
-    fun answer(ok: Boolean, detail: String) = result.put("ok", ok)
-      .put("status", if (ok) "done" else "failed").put("detail", detail)
+    fun answer(ok: Boolean, detail: String, effect: String = if (ok) "pending" else "failed") =
+      result.put("ok", ok).put("effect", effect)
+        .put("status", if (ok) "done" else "failed").put("detail", detail)
     if (req == null) return answer(false, "Проверьте параметры команды для телефона.")
     if (!enabled) return answer(false, "Включите уведомления в Сакуре на телефоне.")
+    if (!runCatching { notificationsAllowed(context) }.getOrDefault(false))
+      return answer(false, "Проверьте уведомления Сакуры в настройках Android.")
     if (!inbox.offer(req)) return answer(false, "Повтор запроса или слишком много ожидающих действий.")
+    val quick = runCatching { PhoneQuick.dispatch(context, req) }.getOrDefault(PhoneQuick.failed)
+    if (quick != null) {
+      inbox.take(req.id)
+      quick.percent?.let { result.put("percent", it) }
+      return when (quick.effect) {
+        "volume_set" -> answer(true, "Громкость проверена на телефоне.", quick.effect)
+        "media_dispatched" -> answer(true, "Команда плеера передана Android.", quick.effect)
+        "app_dispatched" -> answer(true, "Запуск приложения передан Android.", quick.effect)
+        else -> answer(false, "Нет подтверждения действия от Android. Проверьте телефон.")
+      }
+    }
+    if (!SakuraNativeTransport.isPhoneRequestActive(req)) {
+      inbox.take(req.id)
+      return answer(false, "Изменилось подключение телефона.")
+    }
     if (!runCatching { notifyOwner(context, req) }.getOrDefault(false)) {
       inbox.take(req.id)
       return answer(false, "Не удалось показать запрос. Проверьте уведомления Сакуры в Android.")
@@ -45,7 +63,7 @@ internal object PhoneActions {
     })
   }
 
-  private fun notifyOwner(context: Context, req: PhoneRequest): Boolean {
+  private fun notificationsAllowed(context: Context): Boolean {
     if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -54,6 +72,11 @@ internal object PhoneActions {
       ).apply { lockscreenVisibility = Notification.VISIBILITY_SECRET })
       if (manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
     }
+    return true
+  }
+
+  private fun notifyOwner(context: Context, req: PhoneRequest): Boolean {
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     val intent = Intent(context, PhoneActionActivity::class.java).setAction(req.id)
     val open = PendingIntent.getActivity(context, 0, intent,
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)

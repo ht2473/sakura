@@ -4,9 +4,10 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-/** A request is only a local invitation. No number from Contacts goes back over the socket. */
+/** Only explicit server and local opt-ins can bypass the notification for low-risk actions. */
 internal data class PhoneRequest(
-  val id: String, val action: String, val arg: String, val session: Int, val created: Long
+  val id: String, val action: String, val arg: String, val session: Int, val created: Long,
+  val quick: Boolean = false
 ) {
   fun current(session: Int, now: Long) =
     this.session == session && now - created in 0L until TTL_MS
@@ -55,19 +56,22 @@ internal data class PhoneRequest(
       return parts.isNotEmpty() && parts.all { part -> actual.any { it.startsWith(part) } }
     }
 
-    fun matchesApp(query: String, label: String): Boolean {
-      if (matchesLabel(query, label)) return true
-      val alias = when (words(query).joinToString(" ")) {
+    private fun appAlias(query: String): String? =
+      when (words(query).joinToString(" ")) {
         "телеграм", "телеграмм", "телегу" -> "telegram"
         "ватсап", "вотсап" -> "whatsapp"
         "ютуб", "ютюб" -> "youtube"
         "дискорд" -> "discord"
         "хром" -> "chrome"
         "вк", "вконтакте" -> "vk"
-        else -> return false
+        else -> null
       }
-      return matchesLabel(alias, label)
-    }
+
+    fun matchesApp(query: String, label: String): Boolean = matchesLabel(query, label) ||
+      appAlias(query)?.let { matchesLabel(it, label) } == true
+
+    fun exactApp(query: String, label: String): Boolean =
+      query.equals(label, ignoreCase = true) || appAlias(query)?.equals(label, ignoreCase = true) == true
 
     fun parse(msg: JSONObject, session: Int, now: Long): PhoneRequest? {
       if (msg.opt("type") != "command") return null
@@ -96,7 +100,7 @@ internal data class PhoneRequest(
         "phone.settings" -> if (arg !in settings) return null
         else -> return null
       }
-      return PhoneRequest(id, action, arg, session, now)
+      return PhoneRequest(id, action, arg, session, now, msg.opt("allow_quick") == true)
     }
 
     private val separator = Regex("[^\\p{L}0-9]+")

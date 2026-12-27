@@ -80,6 +80,8 @@ class SakuraWakeModule : Module() {
     )
 
     OnCreate {
+      PhoneQuick.foreground = { appContext.currentActivity }
+      PhoneQuick.wakeListening = { running.get() }
       SakuraNotifications.ensureChannels(ctx)
       SakuraWatchBridge.requestListener = { json ->
         try {
@@ -130,6 +132,12 @@ class SakuraWakeModule : Module() {
           sendEvent(EVENT_NATIVE_DEVICE_ID, mapOf("deviceId" to deviceId))
         } catch (_: Exception) {}
       }
+    }
+
+    Function("configurePhoneActions") {
+      val activity = appContext.currentActivity ?: return@Function false
+      PhoneQuick.configure(activity)
+      true
     }
 
     Function("isSupported") {
@@ -371,6 +379,8 @@ class SakuraWakeModule : Module() {
     }
 
     OnDestroy {
+      PhoneQuick.foreground = null
+      PhoneQuick.wakeListening = null
       if (nfcReaderEnabled) {
         try {
           val activity = appContext.currentActivity
