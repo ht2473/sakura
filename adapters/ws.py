@@ -369,7 +369,7 @@ async def ws_handler(websocket):
                     # вытесняет незавершённый ход, а не ждёт его.
                     voice_turns.start(
                         dev_from_msg or "laptop", websocket,
-                        lambda d=data, c=_ctx: handler(websocket, d, c),
+                        lambda d=data, c=_ctx, h=handler: h(websocket, d, c),
                         speak=data.get("speak") is not False)
                 elif handler:
                     if msg_type in _SPAWNED_V1_HANDLERS:
@@ -408,6 +408,8 @@ async def ws_handler(websocket):
             st.device_tracks.pop(device_id, None)
             from sakura_core import proto_devices, proto_v2
             proto_v2.forget(device_id)
+            from sakura_core import job_devices
+            job_devices.forget(device_id)
             from sakura_core.vision import capture as _vision_capture
             _vision_capture.forget(device_id)
             await proto_devices.on_disconnect(device_id)
@@ -552,9 +554,12 @@ async def handle_voice_command(websocket, data, ctx) -> None:
         async def _speak(phrase):
             if ws_dev is not None:
                 await stream_tts_to_device(phrase, ws_dev, device_id or "laptop", literal=True)
-        from sakura_core import chat_hooks
+        from sakura_core import chat_hooks, errands
         if await chat_hooks.on_voice_request(data, _speak):
             return
+        if await errands.voice(websocket, data, _speak):
+            return
+        data.pop("_errand_source", None)
         if await _maybe_run_scenario(data, ws_dev, ctx, _speak):
             return
         await _handle_voice_command_inner(websocket, data, ctx, t_recv)

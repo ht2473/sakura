@@ -1,0 +1,359 @@
+"""Поручения владельца. План строится только из разрешённых действий."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import re
+import time
+from datetime import datetime
+from pathlib import Path
+
+import config
+from modules import chat_log, intimacy_mode
+from sakura_core import job_delivery as delivery
+from sakura_core import job_devices as devices
+from sakura_core.autonomy import Outcome, Queue, Step
+from sakura_core.job_requests import MOSCOW, Request, parse
+
+HELP = """Поручения · время московское
+/jobs — список и управление
+/job show 5 — состояние и кнопки поручения №5
+/jobs_clear — очистить историю завершённых поручений и выбор файлов
+/brief — сводка дня
+/brief 08:00 pdf — каждый день в 08:00, PDF можно опустить
+/watch_schedule — следить за расписанием на неделю
+/watch_deadlines — изменения в просроченных задачах и сроках на 24 часа
+/pc_health — нагрузка на ПК
+/on_pc @pc открыть отчёт — напомнить при следующем подключении
+/watch_process example.exe — сообщить, когда программа закроется
+/find_doc таблица по экономике — поиск в разрешённых папках
+/dial Максим — подготовить звонок
+/navigate Красная площадь — открыть маршрут
+/alarm 07:30 — подготовить будильник
+/sms +79990000000 До завтра — черновик на телефоне
+/photo 2026-12-24 — сверить дату выбранных снимков
+Если устройств несколько, укажи нужное после команды, например /find_doc @pc отчёт."""
+LABELS = {"queued": "в очереди", "waiting": "ожидание", "running": "выполняется",
+          "paused": "на паузе", "cancelled": "отменено", "done": "выполнено",
+          "failed": "ошибка", "unknown": "нет подтверждения"}
+TITLES = {"daily": "Сводка дня", "schedule": "Изменения расписания", "deadlines": "Сроки задач",
+          "on_pc": "Напоминание при подключении ПК",
+          "process": "Завершение программы", "search": "Поиск документов"}
+PHONES = {"phone.dial": "Выбери контакт и подтверди вызов на телефоне.",
+          "phone.alarm": "Проверь время и подтверди будильник на телефоне.",
+          "phone.navigate": "Открой уведомление на телефоне для перехода к карте.",
+          "phone.message": "Проверь и отправь черновик на телефоне.",
+          "phone.photo": "Выбери снимки на телефоне для сверки даты."}
+
+
+def queue():
+    from memory.db import DB_PATH
+    return Queue(Path(DB_PATH).with_name("errands.db"))
+
+
+def private(message, sender):
+    return (sender and sender.id == config.MASTER_ID and message and message.chat.type == "private"
+            and message.chat.id == config.MASTER_ID)
+
+
+def blocked():
+    return intimacy_mode.is_active() or chat_log.is_paused()
+
+
+def describe(job):
+    detail = "пауза после шага" if job.pause_requested else LABELS[job.status]
+    text = f"№{job.id} · {job.title} · {detail} ({job.index}/{len(job.steps)})"
+    if job.status in ("queued", "waiting"):
+        text += datetime.fromtimestamp(job.run_at, MOSCOW).strftime(" · %d.%m %H:%M МСК")
+    if job.interval:
+        text += " · ежедневно" if job.interval == 86400 else " · каждые 30 мин"
+    return text + (f"\n{job.note}" if job.note else "")
+
+
+def controls(job):
+    if job.status in ("queued", "waiting", "running", "paused"):
+        pause = job.status == "paused" or job.pause_requested
+        return [("Продолжить" if pause else "Пауза", ("resume:" if pause else "pause:") + str(job.id)),
+                ("Отменить", f"cancel:{job.id}")]
+    return []
+
+
+async def phone(req, key):
+    peers = devices.candidates(req.action, req.target)
+    if not peers:
+        return "Не вижу подключённого телефона с этой функцией. Проверь Noise и версию приложения."
+    if len(peers) > 1:
+        return "Подключено несколько устройств. Укажи телефон после команды через @. Примеры в /jobs_help."
+    nonce = hashlib.sha256(key.encode()).hexdigest()[:32] if key else None
+    reply = await devices.request(peers[0], req.action, req.arg, nonce=nonce)
+    if devices.success(reply):
+        return "Телефон принял запрос. " + PHONES[req.action]
+    if reply and reply.get("status") in ("failed", "unsupported"):
+        return "Телефон отклонил запрос. Проверь параметры и разрешение на уведомления."
+    return "Нет подтверждения от телефона. Проверь уведомления перед повтором."
+
+
+def plan(req):
+    steps = []
+    now = time.time()
+    if req.action == "on_pc" or req.after == "pc":
+        feature = "documents.search" if req.action == "search" else "pc.health"
+        seen = [peer.session for peer in devices.candidates(feature, req.target)]
+        steps.append(Step("pc.arrival", {"device": req.target, "feature": feature, "seen": seen,
+                                         "until": now + 7 * 86400}, replayable=True))
+    elif req.action == "process" or req.after:
+        name = req.after or req.arg
+        steps.extend([Step("process.start", {"name": name, "device": req.target}, replayable=True),
+                      Step("process.end", {"name": name, "until": now + 86400}, replayable=True)])
+    if req.action == "on_pc":
+        return [*steps, Step("pc.remind", {"text": req.arg})]
+    if req.action in ("daily", "schedule", "deadlines"):
+        return [*steps, Step("report", {"kind": req.action, "format": req.arg})]
+    if req.action == "search":
+        return [*steps, Step("documents.search", {"query": req.arg, "device": req.target,
+                                                  "until": now + (7 if steps else 1) * 86400})]
+    if req.action == "process":
+        return [*steps, Step("process.notify", {"name": req.arg})]
+    raise ValueError("Неизвестный вид поручения")
+
+
+async def handle(req: Request, *, key=None):
+    """Только после проверки отправителя. Возвращает текст и строки кнопок Telegram."""
+    owner = config.MASTER_ID
+    if req.action == "jobs_help":
+        return HELP, []
+    if req.action == "pc.health":
+        peers = devices.candidates("pc.health", req.target)
+        if len(peers) != 1:
+            return "Нужен один подключённый ПК с Noise. Можно указать имя, например /pc_health @pc.", []
+        result = await devices.request(peers[0], req.action, "")
+        if devices.success(result) and isinstance(result.get("detail"), str) and result["detail"].strip():
+            return result["detail"][:480], []
+        return "Не удалось получить показатели ПК.", []
+    if req.action in PHONES:
+        if intimacy_mode.is_active():
+            return "В приватном режиме команды телефону отключены.", []
+        return await phone(req, key), []
+    q = queue()
+    if req.action == "jobs_clear":
+        delivery.expire(clear=True)
+        return f"Удалено завершённых поручений: {await q.purge(owner)}.", []
+    if req.action == "list":
+        page = int(req.arg or "1")
+        jobs = await q.list(owner, limit=150)
+        if not jobs:
+            return "Поручений пока нет. Примеры в /jobs_help.", []
+        pages = (len(jobs) + 7) // 8
+        page = min(page, pages)
+        chunk = jobs[(page - 1) * 8:page * 8]
+        rows = [[(f"№{j.id} · {j.title}", f"show:{j.id}")] for j in chunk]
+        nav = []
+        if page > 1:
+            nav.append(("Назад", f"list:{page - 1}"))
+        if page < pages:
+            nav.append(("Далее", f"list:{page + 1}"))
+        if nav:
+            rows.append(nav)
+        return "\n".join(describe(j) for j in chunk) + f"\n{page}/{pages} · /jobs_help", rows
+    if req.action in ("show", "pause", "resume", "cancel"):
+        number = int(req.arg)
+        if req.action != "show":
+            await getattr(q, req.action)(owner, number)
+        job = await q.get(owner, number)
+        if not job:
+            return "Такого поручения нет.", []
+        row = controls(job)
+        return describe(job), [row] if row else []
+    if blocked():
+        return "Для нового поручения выйди из приватного режима и включи журнал.", []
+    try:
+        job = await q.submit(owner, TITLES[req.action], plan(req), interval=req.interval,
+                             run_at=req.run_at, key=key)
+    except ValueError as exc:
+        return str(exc), []
+    row = controls(job)
+    return describe(job), [row] if row else []
+
+
+def match(text):
+    req = parse(text)
+    # У старых клиентов остаётся поиск по имени. Явное поручение может дождаться ПК.
+    if (req and req.action == "search" and not req.after and not devices.candidates("documents.search")
+            and not re.search(r"/find_doc|на (?:пк|компьютере)|по содержимому", text, re.IGNORECASE)):
+        return None
+    return req
+
+
+async def voice(socket, data, speak):
+    req = match(data.get("text"))
+    if not req:
+        return False
+    device = data.get("device_id")
+    origin = data.get("_errand_source", (device, socket))
+    if (not devices.trusted(device, socket) or not isinstance(origin, tuple)
+            or not devices.trusted(*origin)):
+        await speak("Для поручений нужно защищённое подключение владельца.")
+        return True
+    mid = data.get("_chat_msg_id")
+    reply, _ = await handle(req, key=f"chat:{origin[0]}:{mid}" if mid else None)
+    if req.action == "jobs_help" and data.get("channel") != "text":
+        reply = "Список команд доступен в личном чате по команде /jobs_help."
+    await speak(reply)
+    return True
+
+
+async def telegram(message, text, bot):
+    req = match(text)
+    if not req or not private(message, message.from_user):
+        return False
+    if any(getattr(message, attr, None) for attr in ("forward_origin", "forward_date", "forward_from",
+                                                     "forward_from_chat", "via_bot")):
+        return True
+    key = f"tg:{message.chat.id}:{message.message_id}"
+    reply, rows = await handle(req, key=key)
+    await message.answer(reply, parse_mode=None, reply_markup=delivery.keyboard(rows) if rows else None)
+    return True
+
+
+async def callback(call, bot):
+    if not private(call.message, call.from_user):
+        await call.answer()
+        return
+    await call.answer()
+    command = call.data.removeprefix("errand:")
+    rows = []
+    if m := re.fullmatch(r"file:([0-9a-f]{24}):(raw|pdf|compare|merge)", command):
+        if blocked():
+            reply = "Передача файлов приостановлена."
+        else:
+            reply = await delivery.deliver(bot, m[1], m[2])
+    elif m := re.fullmatch(r"(pause|resume|cancel|show|list):([1-9]\d{0,11})", command):
+        reply, rows = await handle(Request(m[1], m[2]))
+    else:
+        return
+    if reply:
+        await bot.send_message(config.MASTER_ID, reply, parse_mode=None,
+                               reply_markup=delivery.keyboard(rows) if rows else None)
+
+
+async def _send(bot, text, *, buttons=None, pdf=False):
+    if blocked():
+        return Outcome.wait("Передача приостановлена", delay=60)
+    if pdf:
+        from aiogram.types import BufferedInputFile
+        try:
+            data = await asyncio.to_thread(delivery.as_pdf, "Сводка дня", {"body": text})
+        except Exception:  # noqa: BLE001 — сторонние библиотеки чтения и отрисовки PDF
+            return Outcome.fail("Не удалось проверить PDF")
+        if blocked():
+            return Outcome.wait("Передача приостановлена", delay=60)
+        message = await bot.send_document(config.MASTER_ID, BufferedInputFile(data, filename="day.pdf"))
+    else:
+        message = await bot.send_message(config.MASTER_ID, text, parse_mode=None, reply_markup=buttons)
+    if not delivery.receipt(message):
+        return Outcome.unknown("Нет подтверждения доставки в Telegram")
+    return Outcome.done({"message_id": message.message_id}, "Доставлено в Telegram")
+
+
+async def _report(job, args, bot):
+    from sakura_core.autonomy.reports import snapshot
+    report = await asyncio.to_thread(snapshot, args["kind"])
+    fingerprint = report["fingerprint"]
+    if args["kind"] == "deadlines" and not report["alert"]:
+        return Outcome.done({"fingerprint": fingerprint}, "Нет новых сроков для уведомления")
+    if (args["kind"] in ("schedule", "deadlines") and job.previous
+            and job.previous[0].get("fingerprint") == fingerprint):
+        return Outcome.done({"fingerprint": fingerprint}, "Без изменений")
+    result = await _send(bot, report["text"], pdf=args["format"] == "pdf")
+    if result.status == "done":
+        return Outcome.done({**result.data, "fingerprint": fingerprint}, result.note)
+    return result
+
+
+async def _search(args, bot):
+    peers = devices.candidates("documents.search", args["device"])
+    if time.time() >= args["until"]:
+        return Outcome.fail("Истекли сутки ожидания ПК")
+    if not peers:
+        return Outcome.wait("Жду ПК с разрешёнными папками и подключением Noise")
+    if len(peers) > 1:
+        return Outcome.fail("Укажи нужный ПК, например /find_doc @pc экономика")
+    peer = peers[0]
+    reply = await devices.request(peer, "documents.search", args["query"])
+    if not reply:
+        return Outcome.unknown("ПК не подтвердил поиск")
+    items = reply.get("files")
+    if not devices.success(reply):
+        if items == []:
+            return Outcome.fail("Совпадений нет в проверенной части папок" if reply.get("partial")
+                                else "Подходящих документов нет")
+        return Outcome.fail("ПК отклонил поиск. Проверь папки и описание")
+    if (not isinstance(items, list) or not 1 <= len(items) <= 3
+            or not all(devices.valid_offer(item) for item in items)):
+        return Outcome.fail("Не удалось проверить список файлов")
+    if blocked():
+        return Outcome.fail("Передача остановлена из-за приватного режима")
+    text, buttons = delivery.options(peer, items, reply.get("partial"))
+    result = await _send(bot, text, buttons=buttons)
+    if result.status == "done":
+        return Outcome.done(result.data, "Варианты отправлены в Telegram. Для получения нажми кнопку под списком")
+    return result
+
+
+async def _process(job, step, bot):
+    args = step.args
+    if step.action == "process.notify":
+        return await _send(bot, f"На выбранном ПК больше не вижу процесс {args['name']}.")
+    initial = step.action == "process.start"
+    target = args["device"] if initial else job.results[0]["device"]
+    peers = devices.candidates("process.check", target)
+    if not initial and time.time() >= args["until"]:
+        return Outcome.fail("Наблюдение остановлено через сутки")
+    if not initial and not peers:
+        return Outcome.wait("Жду повторного подключения ПК")
+    if len(peers) != 1:
+        return Outcome.fail("Нужен один подключённый ПК. Пример команды /watch_process @pc example.exe")
+    reply = await devices.request(peers[0], "process.check", args["name"])
+    if not initial and reply is None:
+        return Outcome.wait("Нет ответа от ПК", delay=60)
+    if not devices.success(reply) or type(reply.get("running")) is not bool:
+        return Outcome.fail("ПК не подтвердил состояние программы")
+    if initial:
+        if not reply["running"]:
+            return Outcome.fail("Программа сейчас не запущена")
+        return Outcome.done({"device": peers[0].device})
+    if reply["running"]:
+        return Outcome.wait("Программа ещё работает", delay=30)
+    return Outcome.done({"running": False})
+
+
+async def execute(job, step, bot):
+    if job.owner != str(config.MASTER_ID):
+        return Outcome.fail("Изменился владелец")
+    if blocked():
+        return Outcome.wait("Поручения приостановлены настройками приватности", delay=60)
+    if step.action == "report":
+        return await _report(job, step.args, bot)
+    if step.action == "documents.search":
+        if job.results:
+            return await _search({**step.args, "device": job.results[0]["device"]}, bot)
+        return await _search(step.args, bot)
+    if step.action == "pc.arrival":
+        if time.time() >= step.args["until"]:
+            return Outcome.fail("За неделю не увидела подключения ПК")
+        for peer in devices.candidates(step.args["feature"], step.args["device"]):
+            if peer.session not in step.args["seen"]:
+                return Outcome.done({"device": peer.device})
+        return Outcome.wait("Жду нового подключения ПК", delay=15)
+    if step.action == "pc.remind":
+        return await _send(bot, "При подключении ПК ты просил напомнить\n" + step.args["text"])
+    if step.action in ("process.start", "process.end", "process.notify"):
+        return await _process(job, step, bot)
+    return Outcome.fail("Действие недоступно")
+
+
+async def run(bot):
+    async def notify(job):
+        if job.status in ("failed", "unknown") and not blocked():
+            await bot.send_message(config.MASTER_ID, describe(job), parse_mode=None)
+    await queue().run(lambda job, step: execute(job, step, bot), notify, owner=config.MASTER_ID)

@@ -260,6 +260,11 @@ def _register_commands():
             await _msend_cb_impl(callback, bot)
     dp.callback_query(F.data.startswith("msend:"))(_msend_cb)
 
+    async def _errand_cb(callback):
+        from sakura_core.errands import callback as handle_errand
+        await handle_errand(callback, bot)
+    dp.callback_query(F.data.startswith("errand:"))(_errand_cb)
+
     async def _forget_tasks_cb(callback):
         if is_master(callback.from_user.id):
             await cb_forget_tasks_impl(callback)
@@ -448,6 +453,9 @@ async def _process_master_text(message: Message, text: str, *, is_voice: bool = 
         return
     from sakura_core.message_requests import tg_pending_input_impl as _msend_input
     if await _msend_input(message, bot):
+        return
+    from sakura_core import errands
+    if await errands.telegram(message, text, bot):
         return
     from modules.intimacy_mode import (
         mark as _im_mark,

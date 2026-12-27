@@ -352,6 +352,7 @@ async def main(*, lifecycle=None, stop_event=None):
     from sakura_core.schedule.push_server import serve as schedule_push_serve
     from sakura_core.artifacts_http import serve as artifacts_http_serve
     from sakura_core.memory_tasks import daily_analysis
+    from sakura_core.errands import run as run_errands
     from sakura_core.llm import ask_gemini
     from sakura_core.startup import guarded_add, init_japanese_vocab, init_weather
     from sakura_core.callbacks import (
@@ -416,6 +417,7 @@ async def main(*, lifecycle=None, stop_event=None):
         websocket=ws_server.wait_closed(),
         background=[
             ("daily_analysis", daily_analysis()),
+            ("errands", run_errands(bot)),
             ("proactive_loop", proactive_loop()),
             ("vision_glance", vision_glance_loop()),
             ("schedule", schedule_loop()),

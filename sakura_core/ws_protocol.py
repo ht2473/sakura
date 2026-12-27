@@ -89,6 +89,8 @@ async def handle_register(websocket, data, ctx) -> None:
 
     device_id = data.get("device_id")
     bind_device_socket(device_id, websocket)
+    from sakura_core import job_devices
+    job_devices.register(device_id, websocket, data.get("features"))
     from sakura_core import proto_devices, proto_v2
     await proto_v2.on_register(websocket, data)
     from sakura_core.vision import capture as _vision_capture
@@ -512,7 +514,8 @@ async def handle_command_result(websocket, data, ctx) -> None:
     if (data.get("id") is not None and not isinstance(data["id"], str)
             or "device_id" in data and not isinstance(data["device_id"], str)):
         return
-    if accept_mic_result(websocket, data):
+    from sakura_core import job_devices
+    if job_devices.accept(websocket, data) or accept_mic_result(websocket, data):
         return
     notify_remote_result(websocket, data)
     _cmd = st._pending_commands.get(data.get("id") or "") or {}

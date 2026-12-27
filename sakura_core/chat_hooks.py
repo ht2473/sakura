@@ -126,6 +126,9 @@ async def record(role: str, channel: str, text: str, *, device: str | None = Non
     (сообщение, created); пауза записи или ошибка — (None, False)."""
     if not (text or "").strip():
         return None, False
+    if role == "user":
+        from sakura_core.job_requests import for_history
+        text = for_history(text)
     try:
         if await asyncio.to_thread(chat_log.is_paused):
             return None, False

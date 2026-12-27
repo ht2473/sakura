@@ -167,6 +167,7 @@ async def _handle_context_envelope(websocket, data: dict, ctx: dict) -> dict:
     turn_data = {
         "type": "voice_command",
         "device_id": target_device_id,
+        "_errand_source": (device_id, websocket),
         "text": text,
         "channel": "voice" if inp["is_audio"] else "text",
         "active_window": env["environment"].get("pc_active_window") or str(data.get("active_window") or ""),
