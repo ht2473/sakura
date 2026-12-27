@@ -92,6 +92,11 @@ def semantic_configured():
     return any(_configured())
 
 
+def configured_models():
+    text, visual = _configured()
+    return bool(text), bool(visual)
+
+
 def _session(path):
     import onnxruntime as ort
 

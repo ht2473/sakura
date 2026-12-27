@@ -74,6 +74,15 @@ async def run(agent, peer, action, cmd_id, arg, confirmed):
         return agent._job_session is session and authorized()
 
     def perform():
+        if action == "pc.check":
+            if arg or confirmed:
+                return R.failed("для проверки настроек не нужны аргументы или подтверждение")
+            settings = getattr(getattr(agent, "vision", None), "settings", {})
+            text, visual = documents.semantic_search.configured_models()
+            return R.done("проверила настройки ПК", diagnostics={
+                "folder": bool(documents.allowed_roots()), "text": text, "visual": visual,
+                "windows": settings.get("computer_control_allowed") is True,
+            })
         if action == "pc.pair":
             return session.windows.run(arg, active)
         if action == "pc.health":

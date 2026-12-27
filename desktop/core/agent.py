@@ -587,7 +587,7 @@ class Agent:
         if kind == "register":
             payload["proto"] = 2
             # Сервер может попросить кадр экрана (docs/VISION.md).
-            payload["features"] = ["vision.capture", "process.check", "pc.health"]
+            payload["features"] = ["vision.capture", "process.check", "pc.health", "pc.check"]
             if _os.name == "nt":
                 payload["features"].append("pc.pair")
             if _os.getenv("SAKURA_DOCUMENT_ROOTS", "").strip():
@@ -964,10 +964,10 @@ class Agent:
             await self._send_result(cmd_id, res, extra)
 
         if action in ("documents.search", "documents.semantic", "documents.fetch", "documents.fetch_part",
-                      "process.check", "pc.health", "pc.pair"):
+                      "process.check", "pc.health", "pc.pair", "pc.check"):
             from desktop.core.control.owner_jobs import run
             result = await run(self, _command_socket.get(), action, cmd_id, arg, confirmed)
-            fields = ("files", "partial", "document", "running", "reason", "visual", "text")
+            fields = ("files", "partial", "document", "running", "reason", "visual", "text", "diagnostics")
             extra = {key: result[key] for key in fields if key in result}
             await _send_ack(result, {"action": action, **extra})
             return

@@ -54,6 +54,18 @@ def fetch(pc, token, confirmed=True):
     return command(pc, token, "documents.fetch", confirmed)
 
 
+def test_settings_check_returns_only_flags(pc, monkeypatch):
+    monkeypatch.delenv("SAKURA_DOCUMENT_SEMANTIC", raising=False)
+    pc.agent.vision = NS(settings={"computer_control_allowed": True})
+    reply = command(pc, "", "pc.check")
+    assert reply["ok"] and reply["diagnostics"] == {
+        "folder": True, "text": False, "visual": False, "windows": True,
+    }
+    assert not command(pc, "лишнее", "pc.check")["ok"]
+    pc.agent.server_link.master = False
+    assert "diagnostics" not in command(pc, "", "pc.check")
+
+
 def test_advertised_features(pc, monkeypatch):
     a = pc.agent
     a._current_track = a._last_window = None
