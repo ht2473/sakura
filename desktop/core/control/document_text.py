@@ -4,89 +4,22 @@ from __future__ import annotations
 import io
 import re
 import zipfile
-from datetime import date, datetime, timedelta
 from xml.etree import ElementTree
 
-FORMATS = {
-    "txt": {"txt"}, "md": {"md"}, "csv": {"csv"},
-    "docx": {"docx"}, "word": {"docx"}, "ворд": {"docx"},
-    "xlsx": {"xlsx"}, "excel": {"xlsx"}, "эксель": {"xlsx"},
-    "pptx": {"pptx"}, "powerpoint": {"pptx"},
-    "текстовый": {"txt", "md"},
-    "таблиц": {"csv", "xlsx"}, "презентаци": {"pptx"},
-}
-ALLOWED = frozenset().union(*FORMATS.values())
-_SKIP = set("найди поищи файл файлы документ документы мне мой моя скинь отправь пожалуйста где про"
-            " какой которая котором была было были есть названием содержимым".split())
-_DATE = re.compile(r"\b(?:сегодня|вчера|позавчера|(?:прошлую|эту) неделю|(?:прошлый|этот) месяц|\d{2}\.\d{2}\.\d{4})\b")
+from desktop.core.control import document_media as media
+from desktop.core.control.document_query import ALLOWED as ALLOWED
+from desktop.core.control.document_query import IMAGES
+from desktop.core.control.document_query import Query as Query
+
 # Дополнительная страховка. Единственная надёжная граница — папки, выбранные для передачи.
 PRIVATE_NAME = re.compile(
     r"парол|секрет|приватн|ключи|токен|password|passwd|secret|private|token|creds?|credential|"
     r"wallet|seed|cookies?|\.env|id_rsa|(?:^|[\s._-])(?:key[s]?|auth)(?:[\s._-]|$)", re.I)
 PRIVATE_TEXT = re.compile(
     r"-----BEGIN [\w ]*PRIVATE KEY|(?:password|passwd|пароль|api.?key|access.?token|ws.?token|"
-    r"bot.?token|client.?secret|secret.?key|authorization)\s*['\"]?\s*[:=]|"
+    r"bot.?token|client.?secret|secret.?key|authorization)\s{0,32}['\"]?\s{0,32}[:=]|"
     r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_|sk-[A-Za-z0-9_-]{20,}|"
     r"\b\d{7,12}:[\w-]{30,}|AIza[\w-]{35}", re.I)
-
-
-def _dates(value, today):
-    if value in ("сегодня", "вчера", "позавчера"):
-        start = today - timedelta(days=("сегодня", "вчера", "позавчера").index(value))
-        return start, start + timedelta(days=1)
-    if value.endswith("неделю"):
-        start = today - timedelta(days=today.weekday() + (7 if value.startswith("прош") else 0))
-        return start, start + timedelta(days=7)
-    if value.endswith("месяц"):
-        start = today.replace(day=1)
-        if value.startswith("прош"):
-            start = (start - timedelta(days=1)).replace(day=1)
-        return start, (start + timedelta(days=31)).replace(day=1)
-    start = datetime.strptime(value, "%d.%m.%Y").date()
-    return start, start + timedelta(days=1)
-
-
-def _words(text):
-    return re.findall(r"[а-яa-z0-9]+", text.casefold().replace("ё", "е"))
-
-
-class Query:
-    def __init__(self, value, today=None):
-        value = value.strip().casefold().replace("ё", "е")
-        if not value or len(value) > 400:
-            raise ValueError
-        dates = _DATE.findall(value)
-        if len(dates) > 1:
-            raise ValueError
-        self.dates = _dates(dates[0], today or date.today()) if dates else None
-        self.formats = set()
-        self.words = set()
-        for word in _words(_DATE.sub("", value)):
-            kind = re.sub(r"^(таблиц|презентаци)[а-я]{1,3}$", r"\1", word)
-            if kind in FORMATS:
-                self.formats.update(FORMATS[kind])
-            elif word not in _SKIP and (len(word) >= 3 or word.isdecimal()):
-                # Простые склонения русских существительных, без загрузки словарей на ПК.
-                stem = re.sub(r"(?<=[а-я]{4})(?:ами|ями|ов|ей|ом|ем|ия|ию|ии|ую|ая|ой|[аеиоуыья])$", "", word)
-                self.words.add(stem)
-        if len(self.words) > 16 or not (self.words or self.formats or self.dates):
-            raise ValueError
-
-    def accepts(self, ext, mtime):
-        if self.formats and ext not in self.formats:
-            return False
-        return not self.dates or self.dates[0] <= date.fromtimestamp(mtime) < self.dates[1]
-
-    def match(self, name, body):
-        if not self.words:
-            return 1, "тип и дата" if self.formats and self.dates else "тип" if self.formats else "дата"
-        title = " ".join(_words(name))
-        content = " ".join(_words(body))
-        titles = sum(w in title for w in self.words)
-        hits = sum(w in title or w in content for w in self.words)
-        if hits * 2 < len(self.words):
-            return 0, ""
-        return hits * 20 + titles, "название" if titles == hits else "содержимое"
 
 
 def _office(raw, ext):
@@ -94,7 +27,8 @@ def _office(raw, ext):
     parts = []
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         items = z.infolist()
-        if (len(items) > 256 or sum(i.file_size for i in items) > 4 * 1024**2
+        if (len(items) > 256 or sum(i.file_size for i in items) > 20 * 1024**2
+                or sum(i.file_size for i in items if i.filename.lower().endswith((".xml", ".rels"))) > 4 * 1024**2
                 or len(set(z.namelist())) != len(items)
                 or required[ext] not in z.namelist() or "[Content_Types].xml" not in z.namelist()):
             raise ValueError
@@ -121,18 +55,32 @@ def _office(raw, ext):
                 raise ValueError
             if name.startswith(("word/", "xl/", "ppt/")) and name.endswith(".xml"):
                 parts.extend(t.strip() for t in tree.itertext() if t.strip())
+                if name.startswith("xl/worksheets/") or any(tag.tag.rsplit("}", 1)[-1] == "tbl" for tag in tree.iter()):
+                    parts.append("таблица")
     return " ".join(parts)
 
 
-def extract(raw, ext):
+def describe(raw, ext, *, ocr=False):
     if ext in ("txt", "md", "csv"):
         if b"\x00" in raw:
             raise ValueError
-        body = raw.decode("utf-8-sig")
+        try:
+            body = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            body = raw.decode("cp1251")
+        result = media.Description(body=body)
     elif ext in ("docx", "xlsx", "pptx"):
-        body = _office(raw, ext)
+        result = media.Description(body=_office(raw, ext))
+    elif ext in IMAGES:
+        result = media.photo(raw, ext, use_ocr=ocr)
+    elif ext == "pdf":
+        result = media.Description(body=media.pdf_text(raw))
     else:
         raise ValueError
-    if PRIVATE_TEXT.search(body):
+    if any(PRIVATE_TEXT.search(s) for s in (result.body, result.metadata, result.ocr)):
         raise ValueError
-    return body
+    return result
+
+
+def extract(raw, ext):
+    return describe(raw, ext).body

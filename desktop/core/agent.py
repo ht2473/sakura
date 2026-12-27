@@ -588,8 +588,10 @@ class Agent:
             payload["proto"] = 2
             # Сервер может попросить кадр экрана (docs/VISION.md).
             payload["features"] = ["vision.capture", "process.check", "pc.health"]
+            if _os.name == "nt":
+                payload["features"].append("pc.pair")
             if _os.getenv("SAKURA_DOCUMENT_ROOTS", "").strip():
-                payload["features"].extend(("documents.search", "documents.fetch"))
+                payload["features"].extend(("documents.search", "documents.fetch", "documents.fetch_part"))
         # Добавляем текущий трек — ТОЛЬКО из кэша heartbeat (не блокируем
         # loop-поток: SMTC-вызовы из loop давали задержки command_result)
         track = self._current_track
@@ -958,7 +960,8 @@ class Agent:
             """command_result по контракту {ok, status, detail} (desktop.core.results)."""
             await self._send_result(cmd_id, res, extra)
 
-        if action in ("documents.search", "documents.fetch", "process.check", "pc.health"):
+        if action in ("documents.search", "documents.fetch", "documents.fetch_part",
+                      "process.check", "pc.health", "pc.pair"):
             from desktop.core.control.owner_jobs import run
             result = await run(self, _command_socket.get(), action, cmd_id, arg, confirmed)
             extra = {key: result[key] for key in ("files", "partial", "document", "running") if key in result}

@@ -4,20 +4,24 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 import secrets
 import stat
 import time
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from desktop.core import results as R
 from desktop.core.control import files_safe
-from desktop.core.control.document_text import ALLOWED, PRIVATE_NAME, PRIVATE_TEXT, Query, extract
+from desktop.core.control.document_query import ALLOWED, IMAGES, Query
+from desktop.core.control.document_text import PRIVATE_NAME, PRIVATE_TEXT, describe
 
-MAX_SIZE = 512 * 1024
-MAX_BYTES = 24 * 1024**2
+CHUNK_SIZE = 512 * 1024
+MAX_SIZE = 8 * 1024**2
+MAX_BYTES = 96 * 1024**2
 MAX_ENTRIES = 4000
-MAX_SECONDS = 8
+MAX_SECONDS = 12
 TTL = 600
 _UNSAFE = (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM | stat.FILE_ATTRIBUTE_OFFLINE
            | stat.FILE_ATTRIBUTE_REPARSE_POINT)
@@ -33,7 +37,7 @@ def _visible(path):
 
 def allowed_roots():
     known = [Path(p) for p in files_safe.allowed_roots()
-             if Path(p).name in ("Documents", "Desktop", "Downloads") and Path(p).is_absolute()]
+             if Path(p).name in ("Documents", "Desktop", "Downloads", "Pictures") and Path(p).is_absolute()]
     roots = set()
     for value in os.getenv("SAKURA_DOCUMENT_ROOTS", "").split(";"):
         root = Path(value.strip())
@@ -85,12 +89,47 @@ class Candidate:
     digest: str
     match: str
     score: int
+    taken: int | None = None
+    ocr: str = ""
+    offset: int = 0
+
+    @property
+    def date(self):
+        return self.taken if self.taken is not None else self.identity[2] // 10**9
 
 
-def _search(roots, query, active):
-    deadline = time.monotonic() + MAX_SECONDS
-    remaining, entries = MAX_BYTES, MAX_ENTRIES
-    best, partial = [], False
+class _Cache:
+    """Результаты разбора привязаны к хэшу содержимого и живут только в текущем сеансе."""
+    def __init__(self):
+        self.items = OrderedDict()
+        self.cost = 0
+
+    def get(self, raw, ext, digest):
+        ocr = ext in IMAGES and os.getenv("SAKURA_DOCUMENT_OCR") == "1"
+        key = (digest, ext, ocr)
+        now = time.monotonic()
+        if key in self.items:
+            expires, value = self.items.pop(key)
+            self.cost -= value.cost
+            if expires <= now:
+                value = None
+        else:
+            value = None
+        if value is None:
+            value = describe(raw, ext, ocr=ocr)
+            expires = now + TTL
+        if value.cost <= 2 * 1024**2 and not value.incomplete:
+            self.items[key] = (expires, value)
+            self.cost += value.cost
+            while self.cost > 8 * 1024**2 or len(self.items) > 160:
+                _, (_, old) = self.items.popitem(last=False)
+                self.cost -= old.cost
+        return value
+
+
+def _candidates(roots, query, active, deadline):
+    entries = MAX_ENTRIES
+    possible, partial = [], False
     folders = [(root, 0) for root in roots]
     while folders:
         folder, depth = folders.pop()
@@ -101,8 +140,8 @@ def _search(roots, query, active):
             with os.scandir(folder) as listing:
                 for entry in listing:
                     entries -= 1
-                    if entries < 0 or time.monotonic() >= deadline or remaining < MAX_SIZE or not active():
-                        return best, True
+                    if entries < 0 or time.monotonic() >= deadline or not active():
+                        return possible, True
                     path = Path(entry.path)
                     try:
                         if entry.is_dir(follow_symlinks=False):
@@ -112,40 +151,68 @@ def _search(roots, query, active):
                                 folders.append((path, depth + 1))
                             continue
                         ext = path.suffix[1:].lower()
-                        if ext not in ALLOWED or len(path.name) > 160 or not _visible(path):
+                        if (ext not in ALLOWED or len(path.name) > 160
+                                or (query.formats and ext not in query.formats) or not _visible(path)):
                             continue
                         info = path.lstat()
-                        if not query.accepts(ext, info.st_mtime):
+                        # Дату съёмки нельзя отсеивать по времени копирования файла.
+                        if ext not in IMAGES and not query.accepts(ext, info.st_mtime):
                             continue
                         if info.st_size > MAX_SIZE:
                             partial = True
                             continue
-                        raw, info = _read(path, roots)
-                        remaining -= len(raw)
-                        body = extract(raw, ext)
-                    except Exception:  # Битый архив, недоступный документ или отказ при проверке пути.
+                        possible.append((query.priority(path.stem), info.st_mtime_ns, path, ext, info.st_size))
+                    except (OSError, ValueError, OverflowError):
                         partial = True
-                        continue
-                    score, match = query.match(path.stem, body)
-                    if score:
-                        best.append(Candidate(path, _identity(info), hashlib.sha256(raw).hexdigest(), match, score))
-                        best.sort(key=lambda c: (c.score, c.identity[2]), reverse=True)
-                        del best[3:]
         except (OSError, files_safe.PathRefused):
             partial = True
+    return possible, partial
+
+
+def _search(roots, query, active, cache):
+    deadline = time.monotonic() + MAX_SECONDS
+    remaining = MAX_BYTES
+    possible, partial = _candidates(roots, query, active, deadline)
+    best = []
+    for _, _, path, ext, size in sorted(possible, reverse=True):
+        if time.monotonic() >= deadline or not active():
+            return best, True
+        if size > remaining:
+            partial = True
+            continue
+        try:
+            raw, info = _read(path, roots)
+            remaining -= len(raw)
+            digest = hashlib.sha256(raw).hexdigest()
+            value = cache.get(raw, ext, digest)
+            partial |= value.incomplete
+            timestamp = info.st_mtime if value.taken is None else value.taken
+            if not query.accepts(ext, timestamp):
+                continue
+            root = next(r for r in roots if r in path.parents)
+            folder = " ".join(path.parent.relative_to(root).parts)
+            score, match = query.match(path.stem, value.body, value.metadata, value.ocr, value.taken, folder)
+        except Exception:  # Битый архив, недоступный документ или отказ при проверке пути.
+            partial = True
+            continue
+        if score:
+            best.append(Candidate(path, _identity(info), digest, match, score, value.taken, value.ocr[:10000]))
+            best.sort(key=lambda c: (c.date, c.score) if query.recent else (c.score, c.date), reverse=True)
+            del best[3:]
     return best, partial
 
 
 class Offers:
     def __init__(self):
         self.offers = {}
+        self.cache = _Cache()
 
     def search(self, arg, roots, active):
         try:
             query = Query(arg)
         except (ValueError, OverflowError):
             return R.failed("уточни тему, тип документа или дату изменения")
-        best, partial = _search(roots, query, active)
+        best, partial = _search(roots, query, active, self.cache)
         files = []
         now = time.monotonic()
         self.offers = {k: v for k, v in self.offers.items() if v[0] > now}
@@ -154,25 +221,56 @@ class Offers:
                 self.offers.pop(next(iter(self.offers)))
             token = secrets.token_hex(16)
             self.offers[token] = (now + TTL, item)
-            files.append(dict(token=token, name=item.path.name, size=item.identity[3],
-                              mtime=item.identity[2] // 10**9, match=item.match))
+            record = dict(token=token, name=item.path.name, size=item.identity[3],
+                          mtime=item.identity[2] // 10**9, match=item.match)
+            if item.taken is not None:
+                record["taken"] = item.taken
+            if item.ocr:
+                record["ocr"] = True
+            files.append(record)
         if not files:
             detail = "в проверенных документах совпадений нет" if partial else "подходящих документов нет"
             return R.failed(detail, files=[], partial=partial)
         return R.done(f"нашла документов: {len(files)}", files=files, partial=partial)
 
-    def fetch(self, token, roots):
+    def fetch(self, arg, roots):
+        return self._send(arg, roots, parts=False)
+
+    def fetch_part(self, arg, roots):
+        return self._send(arg, roots, parts=True)
+
+    def _send(self, arg, roots, parts):
+        preview = arg.endswith(":ocr")
+        token, sep, pos = arg.removesuffix(":ocr").partition(":")
+        if (not re.fullmatch(r"[a-f0-9]{32}", token) or bool(sep) != parts
+                or (parts and not re.fullmatch(r"0|[1-9]\d{0,6}", pos))):
+            return R.failed("неверный запрос документа")
+        offset = int(pos or 0)
         offer = self.offers.pop(token, None)
         if not offer or offer[0] <= time.monotonic():
             return R.failed("выбор устарел, повтори поиск")
-        item = offer[1]
+        expires, item = offer
+        if (offset != item.offset or (not parts and item.identity[3] > CHUNK_SIZE)
+                or (preview and (offset or not item.ocr or os.getenv("SAKURA_DOCUMENT_OCR") != "1"))):
+            return R.failed("выбор недействителен, повтори поиск")
         try:
             raw, info = _read(item.path, roots)
         except (OSError, ValueError):
             return R.failed("документ недоступен, повтори поиск")
         if _identity(info) != item.identity or hashlib.sha256(raw).hexdigest() != item.digest:
             return R.failed("документ изменился, повтори поиск")
-        return R.done("документ подготовлен", document={
+        if preview:
+            return R.done("текст снимка подготовлен", document={
+                "name": item.path.name, "size": len(raw), "preview_text": item.ocr,
+                "preview_sha256": hashlib.sha256(item.ocr.encode("utf-8")).hexdigest(),
+            })
+        end = offset + CHUNK_SIZE
+        result = {
             "name": item.path.name, "size": len(raw), "sha256": item.digest,
-            "data": base64.b64encode(raw).decode("ascii"),
-        })
+            "data": base64.b64encode(raw[offset:end]).decode("ascii"),
+        }
+        if parts:
+            result["offset"] = offset
+            if end < len(raw):
+                self.offers[token] = (expires, replace(item, offset=end, ocr=""))
+        return R.done("документ подготовлен", document=result)

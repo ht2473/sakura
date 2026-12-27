@@ -177,10 +177,10 @@ def test_junction(pc):
 
 def test_wire_size_and_limit(pc):
     for i in range(5):
-        (pc.root / f"файл {i}.txt").write_bytes(b"x" * D.MAX_SIZE)
+        (pc.root / f"файл {i}.txt").write_bytes(b"x" * D.CHUNK_SIZE)
     msg = command(pc, "txt")
     assert len(msg["files"]) == 3
-    assert fetch(pc, msg["files"][0]["token"])["document"]["size"] == D.MAX_SIZE
+    assert fetch(pc, msg["files"][0]["token"])["document"]["size"] == D.CHUNK_SIZE
 
 
 @pytest.mark.parametrize(("description", "start", "end"), [

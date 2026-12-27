@@ -6,6 +6,7 @@ import re
 
 from desktop.core import results as R
 from desktop.core.control import documents, health, safety
+from desktop.core.platform.window_pair import Pair
 
 _JOB = re.compile(r"job_(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})")
 _EXECUTABLE = re.compile(r"[a-z0-9][a-z0-9._-]{0,80}\.exe", re.ASCII | re.IGNORECASE)
@@ -15,8 +16,10 @@ class Session:
     def __init__(self, peer):
         self.peer = peer
         self.documents = documents.Offers()
+        self.windows = Pair()
         self.busy = set()
         self.limiter = safety.RateLimiter()
+        self.parts = safety.RateLimiter(limit=40)
 
 
 def process_check(arg):
@@ -57,19 +60,22 @@ async def run(agent, peer, action, cmd_id, arg, confirmed):
 
     if not authorized() or not isinstance(cmd_id, str) or not _JOB.fullmatch(cmd_id):
         return R.unsupported("нужно защищённое поручение владельца")
-    if action == "documents.fetch" and confirmed is not True:
+    if action in ("documents.fetch", "documents.fetch_part") and confirmed is not True:
         return R.unsupported("нужно подтверждение выбранного документа")
     session = getattr(agent, "_job_session", None)
     if not session or session.peer is not peer:
         session = agent._job_session = Session(peer)
     group = action.split(".", 1)[0]
-    if group in session.busy or not session.limiter.allow():
+    limiter = session.parts if action == "documents.fetch_part" else session.limiter
+    if group in session.busy or not limiter.allow():
         return R.failed("подожди завершения предыдущего запроса")
 
     def active():
         return agent._job_session is session and authorized()
 
     def perform():
+        if action == "pc.pair":
+            return session.windows.run(arg, active)
         if action == "pc.health":
             return health.diagnose() if not arg else R.failed("для диагностики не нужны аргументы")
         if action == "process.check":
@@ -81,6 +87,8 @@ async def run(agent, peer, action, cmd_id, arg, confirmed):
             return session.documents.search(arg, roots, active)
         if action == "documents.fetch":
             return session.documents.fetch(arg, roots)
+        if action == "documents.fetch_part":
+            return session.documents.fetch_part(arg, roots)
         return R.unsupported("неизвестное действие")
 
     session.busy.add(group)
