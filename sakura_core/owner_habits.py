@@ -45,6 +45,7 @@ class Choice:
     kind: str
     session: str
     explicit: bool
+    deadline: bool = False
 
 
 _pending = {}
@@ -72,7 +73,8 @@ def _choice(profile, now):
             session = peer.session
         part = period(now)
         return Choice(config.MASTER_ID, profile.revision, part, now.date().toordinal(),
-                      kind, session, profile.habits.get(part) == kind)
+                      kind, session, profile.habits.get(part) == kind,
+                      kind == "project" and profile.due_soon(now))
     return None
 
 
@@ -112,7 +114,9 @@ async def _offer(bot):
     if (stamp in state.get("receipts", {}) or _silent(state, choice.owner, now)
             or not await proactive.optional_allowed("habit")):
         return
-    if choice.explicit:
+    if choice.deadline:
+        text = "У текущего проекта близкий или недавно прошедший срок. Показать заметки и оставшиеся шаги?"
+    elif choice.explicit:
         text = f"Мастер, как ты и просил, напоминаю {PERIODS[choice.slot]}. {PROMPTS[choice.kind]}"
     else:
         text = f"Мастер, я заметила, что {PERIODS[choice.slot]} {LEARNED[choice.kind]}"

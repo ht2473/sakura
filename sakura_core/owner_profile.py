@@ -8,6 +8,7 @@ import sqlite3
 import uuid
 from contextlib import closing
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from pathlib import Path
 
 from memory import db
@@ -57,6 +58,8 @@ class Profile:
     quiet: dict[str, int] = field(default_factory=dict)
     projects: dict[str, dict[str, str]] = field(default_factory=dict)
     active: str = ""
+    backlog: dict[str, list[str]] = field(default_factory=dict)
+    due: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self):
         slots = {f"{part}:{kind}" for part in PERIODS for kind in KINDS}
@@ -67,6 +70,12 @@ class Profile:
                        or any(k not in {"topic", "progress", "next"} or not safe(v, 100)
                               for k, v in item.items()) for name, item in self.projects.items())):
             raise ValueError("Повреждены данные проекта")
+        if (not isinstance(self.backlog, dict) or not isinstance(self.due, dict)
+                or any(name not in self.projects or not isinstance(items, list) or len(items) > 6
+                       or any(not safe(value, 100) for value in items) for name, items in self.backlog.items())
+                or any(name not in self.projects or type(day) is not int or not 1 <= day <= date.max.toordinal()
+                       for name, day in self.due.items())):
+            raise ValueError("Повреждён список шагов проекта")
         if (type(self.paused) is not bool or type(self.learning) is not bool
                 or not isinstance(self.revision, str)
                 or any(name != "" and not DEVICE.fullmatch(name) for name in (self.pc, self.phone))
@@ -91,6 +100,10 @@ class Profile:
         self.days.setdefault(slot, []).append(today)
         return True
 
+    def due_soon(self, now):
+        day = self.due.get(self.active)
+        return day is not None and -1 <= day - now.date().toordinal() <= 2
+
     def choices(self, now):
         part = period(now)
         if self.paused or not part:
@@ -103,9 +116,13 @@ class Profile:
             days = self.days.get(slot, [])
             if self.quiet.get(slot, 0) > today or today in days:
                 continue
-            count = sum(today - 14 <= d < today for d in days)
-            if explicit == kind or (not explicit and self.learning and count >= 3):
-                choices.append((count, kind))
+            recent = [day for day in days if today - 14 <= day < today]
+            if not explicit and kind == "project" and self.due_soon(now):
+                choices.append((100, kind))
+            elif explicit == kind or (not explicit and self.learning and len(recent) >= 3):
+                # Сравниваем будни с буднями, выходные с выходными. Новых данных не собираем.
+                same = sum(((day - 1) % 7 < 5) == (now.weekday() < 5) for day in recent)
+                choices.append((len(recent) + same, kind))
         return [kind for _, kind in sorted(choices, reverse=True)]
 
 

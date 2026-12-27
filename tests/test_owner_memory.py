@@ -126,6 +126,64 @@ def test_project_suggestion_is_private_and_expires_on_switch(env):
     assert not transact(OWNER).days
 
 
+def test_project_steps_have_order_and_do_not_advance_twice(env):
+    command(env, "/mine project защита = диплом")
+    command(env, "добавь шаг проекта собрать данные")
+    command(env, "/mine step проверить расчёты")
+    command(env, "/mine step подготовить слайды")
+    revision = transact(OWNER).revision
+    command(env, "/mine step подготовить слайды")
+    command(env, "заверши шаг проекта проверить расчёты")
+    assert transact(OWNER).revision == revision
+    assert transact(OWNER).projects["защита"]["next"] == "собрать данные"
+    for _ in range(2):
+        command(env, "заверши шаг проекта собрать данные")
+    p = transact(OWNER)
+    assert p.projects["защита"]["next"] == "проверить расчёты"
+    assert p.projects["защита"]["progress"] == "собрать данные"
+    assert p.backlog["защита"] == ["подготовить слайды"]
+    command(env, "/mine forget next")
+    assert "Следующий шаг — подготовить слайды" in command(env, "/mine where")
+    command(env, "/mine forget steps")
+    assert "next" not in transact(OWNER).projects["защита"]
+    assert not transact(OWNER).backlog
+
+
+def test_project_due_before_habit_needs_no_learning_and_expires(env):
+    command(env, "/mine project диплом = здоровье")
+    command(env, "/mine step проверить таблицы")
+    command(env, "/mine due 2026-02-31")
+    command(env, "/mine due 2025-01-01")
+    assert not transact(OWNER).due
+    command(env, "срок проекта 2027-01-02")
+    p = transact(OWNER)
+    assert not p.learning and p.choices(NOW) == ["project"]
+    assert p.choices(NOW + timedelta(days=4)) == []
+    assert "осталось дней — 2" in command(env, "/mine where")
+    assert "срок выбранного проекта" in command(env, "/mine why")
+    assert asyncio.run(owner_habits.suggest(env.bot))
+    message = env.bot.send_message.await_args
+    assert "срок" in message.args[1] and "здоровье" not in message.args[1]
+    env.call.data = message.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    command(env, "/mine forget project диплом")
+    asyncio.run(owner_memory.callback(env.call, env.bot))
+    assert "изменились" in env.bot.send_message.await_args.args[1]
+    assert not transact(OWNER).due
+
+
+def test_project_habit_beats_implicit_deadline_and_sensitive_input_is_hidden(env):
+    command(env, "/mine project отчёт = расходы")
+    command(env, "/mine due 2027-01-01")
+    command(env, "/mine habit morning daily")
+    assert transact(OWNER).choices(NOW) == ["daily"]
+    for text in ("добавь шаг проекта пароль", "заверши шаг проекта позвони маме", "срок проекта 2027-01-02"):
+        assert for_history(text) == "Личная настройка Сакуры"
+        command(env, text)
+    assert "next" not in transact(OWNER).projects["отчёт"]
+    command(env, "/mine forget due")
+    assert not transact(OWNER).due
+
+
 def test_default_does_not_create_database_or_learn_without_permission(env):
     req = Request("pc.health")
     assert asyncio.run(owner_memory.resolve(req)) == req

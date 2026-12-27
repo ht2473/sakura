@@ -6,8 +6,9 @@ import asyncio
 import logging
 import re
 import sqlite3
+from copy import deepcopy
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 
 import config
 from memory import db
@@ -20,6 +21,7 @@ log = logging.getLogger("sakura.owner_memory")
 _DB_ERRORS = (sqlite3.Error, OSError, TypeError, ValueError, AttributeError, OverflowError)
 _PC = {"search", "semantic", "watch_doc", "process", "pc.health", "pc.pair", "on_pc"}
 _PHONE = {"phone.app", "phone.calendar", "phone.dial", "phone.photo", "phone.timer", "phone.alarm",
+          "phone.search", "phone.share", "phone.note",
           "phone.volume", "phone.settings", "phone.media", "phone.file", "phone.navigate"}
 _COUNTS = {"daily": "daily", "pc.health": "health", "search": "docs", "phone.app": "app", "where": "project"}
 _NAMES = {"pc": "ПК", "phone": "Телефон", "app": "Приложение"}
@@ -35,6 +37,9 @@ _HELP = """Личная память
 /mine progress собраны данные и /mine next проверить расчёты — две отдельные команды
 /mine where — на чём остановились. /materials [слова] — поиск по теме на ПК
 /mine use диплом, /mine leave, /mine forget project диплом
+/mine step собрать данные — добавить шаг. /mine done собрать данные — отметить выполненным
+/mine due 2027-05-01 — срок и подсказки для выбранного проекта. /mine forget due — снять срок
+/mine why — почему предлагаются действия в это время
 /mine habit morning daily — предлагать сводку утром
 Время по Москве. morning 7–12, day 12–17, evening 17–22.
 Действия daily, health, docs, app, project. В каждом окне одна явная привычка.
@@ -53,6 +58,7 @@ _PHRASES = {
     "выйди из проекта": "leave", "найди материалы проекта": "materials",
 }
 _PREFIX = re.compile(
+    r"^(?:добавь шаг проекта\b|заверши шаг проекта\b|срок проекта\b)|"
     r"^(?:/(?:mine|myapp|mydoc|materials)\b|(?:запомни|забудь) (?:проект|документ|основной пк|основной телефон|"
     r"прогресс|следующий шаг|"
     r"любимое приложение)\b|(?:вернись к проекту|найди материалы проекта|на ч[её]м (?:мы )?остановились)\b|"
@@ -94,6 +100,9 @@ def parse(text):
         return m[1]
     if not clean.startswith("/"):
         clean = clean.rstrip(".!")
+    if m := re.fullmatch(r"(добавь шаг проекта|заверши шаг проекта|срок проекта) (.+)", clean, re.IGNORECASE):
+        verb = {"добавь шаг проекта": "step", "заверши шаг проекта": "done", "срок проекта": "due"}
+        return verb[m[1].casefold()] + " " + m[2]
     if m := re.fullmatch(r"запомни проект (.+?) по теме (.+)", clean, re.IGNORECASE):
         return f"project {m[1]} = {m[2]}"
     if m := re.fullmatch(r"(вернись к проекту|запомни прогресс|запомни следующий шаг|забудь проект|"
@@ -200,7 +209,79 @@ def checkpoint(profile):
         lines.append("Остановились на этом — " + item["progress"] + ".")
     if "next" in item:
         lines.append("Следующий шаг — " + item["next"] + ".")
+    for i, step in enumerate(profile.backlog.get(profile.active, []), 2):
+        lines.append(f"{i}. {step}")
+    if day := profile.due.get(profile.active):
+        remaining = day - datetime.now(MOSCOW).date().toordinal()
+        hint = "сегодня" if not remaining else (f"осталось дней — {remaining}" if remaining > 0
+                                                else f"просрочено дней — {-remaining}")
+        lines.append(f"Срок {date.fromordinal(day):%d.%m.%Y} ({hint}).")
     return "\n".join([*lines, "Найти материалы на ПК — /materials."])
+
+
+def _why(profile):
+    from sakura_core.owner_profile import period
+
+    now = datetime.now(MOSCOW)
+    if profile.paused:
+        return _PRIVATE
+    slot = period(now)
+    choices = profile.choices(now)
+    if not choices:
+        return ("Сейчас подходящих предложений нет. Учитываю время, паузы и сегодняшние действия. "
+                "Список настроек — /mine show.")
+    lines = ["Сначала проверяю доступность устройства, режим тишины и дневной лимит."]
+    for kind in choices:
+        if profile.habits.get(slot) == kind:
+            reason = "явная настройка для этого времени"
+        elif kind == "project" and profile.due_soon(now):
+            reason = "срок выбранного проекта"
+        else:
+            today = now.date().toordinal()
+            count = sum(today - 14 <= d < today for d in profile.days[f"{slot}:{kind}"])
+            reason = f"дней с обращениями за две недели — {count}. Учитываю будни и выходные"
+        lines.append(f"{KINDS[kind].capitalize()} — {reason}.")
+    return "\n".join(lines)
+
+
+def _step(profile, verb, value):
+    name = profile.active
+    if not name:
+        return checkpoint(profile)
+    if verb == "due":
+        try:
+            day = date.fromisoformat(value)
+        except ValueError:
+            return "Укажи дату в формате ГГГГ-ММ-ДД."
+        if value != day.isoformat() or day < datetime.now(MOSCOW).date():
+            return "Нужна сегодняшняя или будущая дата в формате ГГГГ-ММ-ДД."
+        profile.due[name] = day.toordinal()
+        return "Запомнила срок. Могу предложить вернуться к проекту за два дня до него. Снять — /mine forget due."
+    if not safe(value, 100):
+        return "Нужна короткая подпись шага без команд и личных данных."
+    item = profile.projects[name]
+    current = item.get("next", "")
+    rest = profile.backlog.get(name, [])
+    if verb == "done":
+        if current.casefold() != value.casefold():
+            return "Можно завершить только текущий шаг по его точной подписи. Проверь /mine where."
+        item["progress"] = item.pop("next")
+        if rest:
+            item["next"] = rest.pop(0)
+        if not rest:
+            profile.backlog.pop(name, None)
+        return "Шаг отмечен. Осталось шагов — " + str(len(rest) + int("next" in item)) + "."
+    if any(v.casefold() == value.casefold() for v in rest):
+        return "Такой шаг уже в списке."
+    if verb == "next" or not current:
+        item["next"] = value
+    elif current.casefold() == value.casefold():
+        return "Такой шаг уже выбран."
+    elif len(rest) >= 6:
+        return "В списке уже семь шагов."
+    else:
+        profile.backlog.setdefault(name, []).append(value)
+    return "Обновила шаги проекта. Проверить — /mine where."
 
 
 def _change(profile, command):
@@ -234,7 +315,9 @@ def _change(profile, command):
     if lower == "leave":
         profile.active = ""
         return "Вышла из проекта, заметки сохранены."
-    if verb in ("progress", "next"):
+    if verb in ("step", "next", "done", "due"):
+        return _step(profile, verb, value)
+    if verb == "progress":
         if not profile.active:
             return checkpoint(profile)
         if not safe(value, 100):
@@ -274,10 +357,19 @@ def _change(profile, command):
             del profile.docs[name]
         elif slot == "project" and name in profile.projects:
             del profile.projects[name]
+            profile.backlog.pop(name, None)
+            profile.due.pop(name, None)
             if name == profile.active:
                 profile.active = ""
+        elif value.casefold() == "due" and profile.active:
+            profile.due.pop(profile.active, None)
+        elif value.casefold() == "steps" and profile.active:
+            profile.backlog.pop(profile.active, None)
+            profile.projects[profile.active].pop("next", None)
         elif value.casefold() in ("progress", "next") and profile.active:
             profile.projects[profile.active].pop(value.casefold(), None)
+            if value.casefold() == "next" and profile.backlog.get(profile.active):
+                profile.projects[profile.active]["next"] = profile.backlog[profile.active].pop(0)
         elif slot == "habit" and name in profile.habits:
             del profile.habits[name]
         else:
@@ -344,12 +436,14 @@ async def _handle(command, *, key, trusted, private_chat):
         if lower == "clear":
             await asyncio.to_thread(transact, owner, clear=True)
             return "Удалила личные настройки, проекты, названия документов, привычки и счётчики."
-        if lower in ("show", "myapp", "where", "materials") or lower.startswith(("mydoc ", "materials ")):
+        if lower in ("show", "why", "myapp", "where", "materials") or lower.startswith(("mydoc ", "materials ")):
             profile = await read()
             if profile is None or not trusted() or config.MASTER_ID != owner:
                 return _OFFLINE
             if lower == "show":
                 return _show(profile) if private_chat else _SHORT
+            if lower == "why":
+                return _why(profile) if private_chat else _SHORT
             if lower == "where":
                 if not private_chat:
                     return "Заметки проекта доступны в личном чате по команде /mine where."
@@ -363,8 +457,10 @@ async def _handle(command, *, key, trusted, private_chat):
             nonlocal reply
             if owner != config.MASTER_ID or not trusted() or not _connected(command):
                 return False
+            previous = deepcopy(profile)
             reply = _change(profile, command)
-            return reply != _HELP
+            # Опечатка и повторная доставка команды не должны отменять уже принятый план.
+            return profile != previous
 
         await asyncio.to_thread(transact, owner, edit, create=True)
         return _SHORT if reply == _HELP and not private_chat else reply
