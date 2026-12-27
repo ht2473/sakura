@@ -49,6 +49,11 @@ def has_text(item):
     return item.get("ocr") is True and item["name"].rsplit(".", 1)[1].lower() in devices.IMAGES
 
 
+def discard(keys):
+    for key in keys:
+        _choices.pop(key, None)
+
+
 def options(groups, partial):
     expire()
     lines = ["Выбери документ. Ссылки действуют до 10 минут в текущем подключении ПК."]
@@ -139,7 +144,7 @@ def receipt(message):
             and getattr(getattr(message, "chat", None), "id", None) == config.MASTER_ID)
 
 
-async def deliver(bot, key, fmt):
+async def deliver(bot, key, fmt, *, guard=None):
     from sakura_core.errands import blocked
     expire()
     choice = _choices.pop(key, None)
@@ -156,12 +161,12 @@ async def deliver(bot, key, fmt):
         selected.append(other)
     files = []
     for selection in selected:
-        if blocked() or selection.expires <= time.monotonic():
+        if blocked() or selection.expires <= time.monotonic() or (guard is not None and not guard()):
             return "Передача приостановлена или выбор устарел."
         item = selection.item
         def allowed(current=selection):
             return (not blocked() and devices.current(peer) and current.owner == config.MASTER_ID
-                    and time.monotonic() < current.expires)
+                    and time.monotonic() < current.expires and (guard is None or guard()))
 
         try:
             async with asyncio.timeout(90):
@@ -183,7 +188,8 @@ async def deliver(bot, key, fmt):
         except Exception:  # noqa: BLE001 — формат входного документа неизвестен
             return "Не удалось подготовить текстовый PDF. Для получения оригинала повтори поиск."
         name = name.rsplit(".", 1)[0] + ".pdf"
-    if blocked() or not devices.current(peer) or choice.owner != config.MASTER_ID:
+    if (blocked() or not devices.current(peer) or choice.owner != config.MASTER_ID
+            or any(t.expires <= time.monotonic() for t in selected) or (guard is not None and not guard())):
         return "Изменились настройки приватности или подключение ПК. Повтори поиск."
     try:
         sent = await bot.send_document(config.MASTER_ID, BufferedInputFile(raw, filename=name))

@@ -70,6 +70,22 @@ def _today(now):
             yield due.replace(tzinfo=MOSCOW), " ".join(row["text"].split()), bool(row.get("due_time"))
 
 
+def next_lesson(now):
+    """По запросу владельца берём только тему единственного ближайшего занятия на сегодня."""
+    from sakura_core.owner_profile import safe
+
+    upcoming = [row for row in _lessons(now) if row.start > now.time()]
+    if not upcoming:
+        return None
+    first = upcoming[0]
+    same = {row.subject.strip() for row in upcoming if row.start == first.start}
+    topic = first.subject.strip()
+    if len(same) != 1 or not _safe(topic) or not safe(topic, 95) or not _words(topic):
+        return None
+    at = datetime.combine(first.date, first.start, MOSCOW)
+    return topic, at
+
+
 def _materials(now, upcoming, lessons, window, prefs):
     if prefs.get("study", True):
         for lesson in lessons:

@@ -32,9 +32,40 @@ SETTINGS = {"вайфай": "wifi", "wi-fi": "wifi", "wifi": "wifi", "блюту
             "bluetooth": "bluetooth", "батареи": "battery", "звука": "sound", "уведомлений": "notifications",
             "хранилища": "storage", "приложений": "apps", "экрана": "display", "геолокации": "location"}
 SEMANTIC = re.compile(r"^(?:/semantic\b|(?:найди|поищи) (?:мне )?(?:на пк )?по смыслу\b)", re.IGNORECASE)
+GOAL = re.compile(r"^(?:/plan\b|составь и выполни план\b|подготовь меня к\b)", re.IGNORECASE)
+CROSS = re.compile(r"^(/find_everywhere|найди везде|поищи везде|/refine_everywhere|уточни поиск везде|"
+                   r"/everywhere_status|статус поиска везде)\b", re.IGNORECASE)
+PHONE_TEXT = re.compile(r"^(?:/phone_(?:search|share|note)\b|создай заметку на телефоне\b|"
+                        r"(?:найди|подготовь) в приложении .+? на телефоне\b)", re.IGNORECASE)
 PROGRAMS = {"ворд": "winword", "word": "winword", "эксель": "excel", "блокнот": "notepad",
             "хром": "chrome", "телеграм": "telegram", "телеграмм": "telegram",
             "яндекс браузер": "browser", "powerpoint": "powerpnt"}
+
+
+def _phone_text(s):
+    target = ""
+    if m := re.fullmatch(r"/phone_(search|share|note)(?: @" + DEVICE + r")? (.+)", s, re.IGNORECASE):
+        action, target, arg = m[1].casefold(), m[2] or "", m[3].strip()
+        if arg.startswith("@"):
+            return Request("jobs_help")
+        if action != "note":
+            app, sep, body = arg.partition("|")
+            app, arg = (app.strip(), body.strip()) if sep else ("*", arg)
+    elif m := re.fullmatch(r"создай заметку на телефоне[,:]? (.+)", s, re.IGNORECASE):
+        action, arg = "note", m[1].strip()
+    elif m := re.fullmatch(r"(найди|подготовь) в приложении (.+?) на телефоне[,:]? (.+)", s, re.IGNORECASE):
+        action = "search" if m[1].casefold() == "найди" else "share"
+        app, arg = m[2].strip(), m[3].strip()
+    else:
+        return Request("jobs_help")
+    if not arg or not arg.isprintable() or len(arg.encode("utf-16-le")) > (360 if action == "search" else 1000):
+        return Request("jobs_help")
+    if action != "note":
+        if (not app.isprintable() or len(app.encode("utf-16-le")) > 160
+                or app != "*" and not any(ch.isalnum() for ch in app)):
+            return Request("jobs_help")
+        arg = app + "\n" + arg
+    return Request("phone." + action, arg, target)
 
 
 def _phone(action, arg, target="", now=None):
@@ -97,9 +128,16 @@ def for_history(text):
     masked = owner_memory.for_history(text)
     if masked != text:
         return masked
-    if PHONE_COMMAND.match(text.strip()):
+    clean = re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)
+    if clean.casefold().startswith("/devices_check"):
+        return "Проверка устройств"
+    if GOAL.match(clean):
+        return "План поручения"
+    if CROSS.match(clean):
+        return "Поиск на устройствах"
+    if PHONE_COMMAND.match(text.strip()) or PHONE_TEXT.match(clean):
         return "Запрос к телефону"
-    if SEMANTIC.match(re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)):
+    if SEMANTIC.match(clean):
         return "Поиск файла на ПК"
     if re.match(r"^(?:сакура[ ,:]+)?/(?:find_doc|watch_doc|send_doc|prepare_doc|refine|wait_send)\b",
                 text.strip(), re.IGNORECASE):
@@ -116,6 +154,38 @@ def parse(text: str, now=None):
     if not isinstance(text, str) or not text:
         return None
     s = re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)
+    if s.casefold() in ("/devices_check", "проверь готовность устройств", "проверь готовность устройств."):
+        return Request("devices_check")
+    if s.casefold().startswith("/devices_check "):
+        if pair := re.fullmatch(r"/devices_check @" + DEVICE + " @" + DEVICE, s, re.IGNORECASE):
+            return Request("devices_check", pair[2], pair[1])
+        return Request("jobs_help")
+    if m := GOAL.match(s):
+        if not s.isprintable() or len(text) > 640:
+            return Request("jobs_help")
+        rest = s[m.end():].lstrip(" ,:")
+        if m[0].casefold() == "подготовь меня к":
+            rest = "подготовка " + rest
+        start = None
+        if timer := re.fullmatch(r"(?:в )?" + TIME + r" (.+)", rest, re.IGNORECASE):
+            now = now or datetime.now(MOSCOW)
+            at = now.replace(hour=int(timer[1]), minute=int(timer[2]), second=0, microsecond=0)
+            start = (at + timedelta(days=1) if at <= now else at).timestamp()
+            rest = timer[3]
+        if pc := re.fullmatch(r"@" + DEVICE + r" (.+)", rest):
+            return Request("goal", pc[2], pc[1], run_at=start)
+        return Request("goal", rest, run_at=start) if rest else Request("jobs_help")
+    if m := CROSS.match(s):
+        arg = s[m.end():].strip()
+        verb = m[1].casefold()
+        if verb in ("/everywhere_status", "статус поиска везде"):
+            return Request("everywhere_status") if not arg else Request("jobs_help")
+        if len(text) > 640 or not arg or not s.isprintable() or not s[m.end():].startswith(" "):
+            return Request("jobs_help")
+        return Request("refine_everywhere" if verb in ("/refine_everywhere", "уточни поиск везде")
+                       else "everywhere", arg)
+    if PHONE_TEXT.match(s):
+        return _phone_text(s) if len(text) <= 640 and s.isprintable() else Request("jobs_help")
     if len(text) > 640 or "\n" in text or "\r" in text:
         return Request("jobs_help") if PHONE_COMMAND.match(text.strip()) or SEMANTIC.match(s) else None
     if m := re.fullmatch(r"/sms (?:@" + DEVICE + r" )?(\+?[0-9]{3,15}) (.{1,500})", s, re.IGNORECASE):

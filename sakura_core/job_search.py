@@ -90,6 +90,8 @@ _RECOVERY = {
 
 async def _search_peer(peer, query, semantic, allowed):
     """Смена способа чтения только на исходном подключении. Не повторять неизвестные ошибки."""
+    if not await allowed(peer):
+        return None, ""
     if not semantic:
         return await devices.request(peer, "documents.search", query), ""
     if "documents.semantic" not in peer.features:
@@ -115,9 +117,11 @@ def _coverage(reply):
     return ""
 
 
-async def scan(args, *, replayable=False, job=None):
+async def scan(args, *, replayable=False, job=None, guard=None):
     from sakura_core import errands
     peers = _peers(args)
+    if guard is not None and not guard():
+        return Outcome.fail("Условия поиска изменились. Повтори запрос.")
     watch = args.get("watch")
     if "sessions" in args and (len(peers) != len(args["sessions"]) or time.time() >= args["until"]):
         return Outcome.fail("Подключение для уточнения изменилось или истёк срок. Повтори /find_doc.")
@@ -135,7 +139,13 @@ async def scan(args, *, replayable=False, job=None):
 
     async def allowed(peer):
         return ((job is None or await _active(job)) and not errands.blocked() and owner == config.MASTER_ID
+                and (guard is None or guard())
                 and time.time() < args["until"] and devices.current(peer))
+
+    async def additional(peer):
+        if await allowed(peer):
+            return await devices.request(peer, "documents.semantic", args["query"])
+        return None
 
     results = await asyncio.gather(*(_search_peer(p, args["query"], semantic, allowed) for p in peers))
     notes = list(dict.fromkeys(note for _, note in results if note))
@@ -148,8 +158,7 @@ async def scan(args, *, replayable=False, job=None):
         if retry and await allowed(peers[retry[0]]) and all(devices.current(p) for p in peers):
             manual = True
             notes.append("Обычный поиск ничего не нашёл. Проверила по смыслу.")
-            extra = await asyncio.gather(*(devices.request(peers[i], "documents.semantic", args["query"])
-                                           for i in retry))
+            extra = await asyncio.gather(*(additional(peers[i]) for i in retry))
             for i, reply in zip(retry, extra, strict=True):
                 if reply and devices.success(reply):
                     replies[i] = reply
@@ -162,7 +171,7 @@ async def scan(args, *, replayable=False, job=None):
     diagnosis = " ".join(dict.fromkeys(notes))
     if job is not None and not await _active(job):
         return Outcome.wait("Поиск приостановлен до выдачи результатов", delay=5)
-    if errands.blocked() or owner != config.MASTER_ID:
+    if errands.blocked() or owner != config.MASTER_ID or (guard is not None and not guard()):
         return Outcome.fail("Поиск остановлен из-за изменения настроек приватности")
     groups = []
     partial = False
@@ -193,9 +202,13 @@ async def scan(args, *, replayable=False, job=None):
                 # Повторяет только шаг чтения, с лимитом и задержкой в Queue.
                 return Outcome.retry("ПК не подтвердил поиск")
             return error
-        _remember(args, peers)
+        if guard is None:
+            _remember(args, peers)
         reason = "Совпадений нет в проверенной части папок" if partial else "Подходящих документов нет"
-        return Outcome.fail((diagnosis + " " + reason + ". Уточни через /refine вместо отчёт за май.").strip())
+        note = (diagnosis + " " + reason + ".").strip()
+        if guard is None:
+            note += " Уточни через /refine вместо отчёт за май."
+        return Outcome("failed", {"empty": True}, note)
     return Found(peers, groups, partial or error is not None, expires, diagnosis, manual)
 
 

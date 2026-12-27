@@ -563,7 +563,7 @@ async def handle_voice_command(websocket, data, ctx) -> None:
             return
         if await personal_hints.voice(websocket, data, _speak):
             return
-        if await errands.voice(websocket, data, _speak):
+        if await errands.voice(websocket, data, _speak, bot=ctx.get("bot")):
             return
         data.pop("_errand_source", None)
         if await _maybe_run_scenario(data, ws_dev, ctx, _speak):

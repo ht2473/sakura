@@ -14,12 +14,17 @@ from sakura_core import job_delivery as delivery
 from sakura_core import job_devices as devices
 from sakura_core import job_search, owner_memory, owner_permissions
 from sakura_core.autonomy import Job, Outcome, Queue, Step
+from sakura_core.chat_hooks import private_telegram_reply
 from sakura_core.job_requests import MOSCOW, SEND_TO_OWNER, Request, parse
 
 HELP = """Поручения · время московское
 /jobs — список и управление
 /job show 5 — состояние и кнопки поручения №5
 /jobs_clear — очистить историю завершённых поручений и выбор файлов
+/devices_check — проверить доступность функций ПК и Android
+/plan 08:00 @pc проект — заметки, сроки и материалы текущего проекта
+/plan @pc занятие — сроки и поиск по теме ближайшего занятия сегодня
+/plan @pc найди смету или договор, сводка, нагрузка — независимые шаги
 /autonomy — отдельные разрешения на выдачу файлов и действия Android
 /mine — личные команды и привычки
 /brief — сводка дня
@@ -33,6 +38,9 @@ HELP = """Поручения · время московское
 /watch_process example.exe — сообщить, когда программа закроется
 /find_doc таблица по экономике — поиск в разрешённых папках
 /semantic @pc закат у моря — поиск по смыслу на ПК с локальной моделью
+/find_everywhere отчёт — поиск на ПК и телефоне
+/refine_everywhere за неделю — уточнить поиск на тех же устройствах
+/everywhere_status — состояние поиска на двух устройствах
 /refine за прошлую неделю — уточнить последний поиск
 /send_doc Смета.xlsx — найти и прислать оригинал
 /wait_send Смета.xlsx — дождаться файла и прислать в течение двух часов
@@ -52,6 +60,9 @@ HELP = """Поручения · время московское
 /phone_calendar завтра — открыть календарь на дату
 /phone_settings wifi — wifi, bluetooth, sound, notifications, battery, storage, apps, display, location
 /phone_file отчёт — выбрать файл на телефоне
+/phone_search Telegram | встреча — поиск в приложении
+/phone_share Telegram | Буду к пяти — подготовить текст для передачи
+/phone_note Купить билеты — открыть создание заметки
 Можно указать устройство после команды, например /find_doc @pc отчёт или /dial @phone Максим."""
 LABELS = {"queued": "в очереди", "waiting": "ожидание", "running": "выполняется",
           "paused": "на паузе", "cancelled": "отменено", "done": "выполнено",
@@ -60,9 +71,13 @@ TITLES = {"daily": "Сводка дня", "schedule": "Изменения рас
           "on_pc": "Напоминание при подключении ПК",
           "process": "Завершение программы", "search": "Поиск документов",
           "semantic": "Поиск по смыслу",
+          "goal": "План поручения",
           "watch_doc": "Ожидание файла", "send_doc": "Поиск и получение файла", "refine": "Уточнение поиска",
           "prepare_doc": "Подготовка документа в PDF"}
-PHONES = {"phone.dial": "Выбери контакт и подтверди вызов на телефоне.",
+PHONES = {"phone.dial": "Проверь контакт и подтверди вызов на телефоне.",
+          "phone.search": "Выбери приложение на телефоне для поиска.",
+          "phone.share": "Проверь текст, приложение и получателя на телефоне.",
+          "phone.note": "Проверь и сохрани заметку на телефоне.",
           "phone.alarm": "Проверь время и подтверди будильник на телефоне.",
           "phone.navigate": "Открой уведомление на телефоне для перехода к карте.",
           "phone.message": "Проверь и отправь черновик на телефоне.",
@@ -74,6 +89,9 @@ PHONES = {"phone.dial": "Выбери контакт и подтверди вы�
           "phone.file": "Выбери документ на телефоне и проверь получателя перед отправкой.",
           "phone.timer": "Подтверди таймер на телефоне.",
           "phone.calendar": "Открой уведомление для перехода в календарь."}
+
+
+CROSS_ACTIONS = {"everywhere", "refine_everywhere", "everywhere_status"}
 
 
 def queue():
@@ -97,6 +115,9 @@ def describe(job):
         text += datetime.fromtimestamp(job.run_at, MOSCOW).strftime(" · %d.%m %H:%M МСК")
     if job.interval:
         text += " · ежедневно" if job.interval == 86400 else " · каждые 30 мин"
+    if job.steps and job.steps[0].action == "goal.advance" and job.steps[0].args:
+        from sakura_core.goal_plan import progress
+        text += "\n" + progress(job)
     return text + (f"\n{job.note}" if job.note else "")
 
 
@@ -187,6 +208,12 @@ async def handle(req: Request, *, key=None):
     owner = config.MASTER_ID
     if req.action == "jobs_help":
         return HELP, []
+    if req.action == "devices_check":
+        from sakura_core.device_check import inspect_pair
+        return await inspect_pair(req), []
+    if req.action in CROSS_ACTIONS:
+        from sakura_core import cross_search
+        return await cross_search.handle(req, key=key)
     req = await owner_memory.resolve(req)
     if req.action == "pc.pair":
         if blocked():
@@ -215,6 +242,8 @@ async def handle(req: Request, *, key=None):
         return await phone(req, key), []
     q = queue()
     if req.action == "jobs_clear":
+        from sakura_core import cross_search
+        cross_search.clear()
         delivery.expire(clear=True)
         job_search.clear()
         return f"Удалено завершённых поручений: {await q.purge(owner)}.", []
@@ -248,7 +277,14 @@ async def handle(req: Request, *, key=None):
         return "Для нового поручения выйди из приватного режима и включи журнал.", []
     try:
         grants = await owner_permissions.grants() if req.action in ("send_doc", "prepare_doc") else None
-        job = await q.submit(owner, TITLES[req.action], plan(req, grants), interval=req.interval,
+        if req.action == "goal":
+            from sakura_core.goal_plan import build
+            steps = await build(req)
+            if owner != config.MASTER_ID or blocked():
+                return "План остановлен из-за изменения настроек.", []
+        else:
+            steps = plan(req, grants)
+        job = await q.submit(owner, TITLES[req.action], steps, interval=req.interval,
                              run_at=req.run_at, key=key)
     except ValueError as exc:
         return str(exc), []
@@ -270,7 +306,7 @@ def match(text):
     return req
 
 
-async def voice(socket, data, speak):
+async def voice(socket, data, speak, *, bot=None):
     req = match(data.get("text"))
     if not req:
         return False
@@ -281,7 +317,12 @@ async def voice(socket, data, speak):
         await speak("Для поручений нужно защищённое подключение владельца.")
         return True
     mid = data.get("_chat_msg_id")
-    reply, _ = await handle(req, key=f"chat:{origin[0]}:{mid}" if mid else None)
+    key = f"chat:{origin[0]}:{mid}" if mid else None
+    if req.action in CROSS_ACTIONS:
+        from sakura_core import cross_search
+        reply = await cross_search.voice(req, bot, key=key)
+    else:
+        reply, _ = await handle(req, key=key)
     if req.action == "jobs_help" and data.get("channel") != "text":
         reply = "Список команд доступен в личном чате по команде /jobs_help."
     await speak(reply)
@@ -296,6 +337,11 @@ async def telegram(message, text, bot):
                                                      "forward_from_chat", "via_bot")):
         return True
     key = f"tg:{message.chat.id}:{message.message_id}"
+    if req.action in CROSS_ACTIONS or req.action == "devices_check":
+        with private_telegram_reply():
+            reply, rows = await handle(req, key=key)
+            await message.answer(reply, parse_mode=None, reply_markup=delivery.keyboard(rows) if rows else None)
+        return True
     reply, rows = await handle(req, key=key)
     await message.answer(reply, parse_mode=None, reply_markup=delivery.keyboard(rows) if rows else None)
     return True
@@ -307,6 +353,14 @@ async def callback(call, bot):
         return
     await call.answer()
     command = call.data.removeprefix("errand:")
+    if command.startswith("cross:"):
+        from sakura_core import cross_search
+        with private_telegram_reply():
+            reply, rows = await cross_search.callback(command, bot)
+            if reply:
+                await bot.send_message(config.MASTER_ID, reply, parse_mode=None,
+                                       reply_markup=delivery.keyboard(rows) if rows else None)
+        return
     rows = []
     if m := re.fullmatch(r"file:([0-9a-f]{24}):(raw|pdf|compare|merge|ocr)", command):
         if blocked():
@@ -406,6 +460,10 @@ async def execute(job, step, bot):
         return Outcome.wait("Поручения приостановлены настройками приватности", delay=60)
     if step.action == "report":
         return await _report(job, step.args, bot)
+    if step.action == "goal.advance":
+        from sakura_core.goal_plan import advance
+        with private_telegram_reply():
+            return await advance(job, bot)
     if step.action in ("documents.locate", "documents.deliver"):
         locate = step if step.action == "documents.locate" else job.steps[job.index - 1]
         args = locate.args
