@@ -75,4 +75,20 @@ class CallAliasesTest {
     val full = (1..24).map { "other$it|hash" }.toSet()
     assertNull(CallAliases.assign(full, contact, "мама"))
   }
+
+  @Test fun namesAreExpandedOnlyWhenSavedAndShownTogether() {
+    val label = "Ирина, мама Таня, любИМой сестре"
+    val approved = CallAliases.variants(label)
+    assertEquals(listOf("ирина", "ирине", "мама таня", "маме тане", "любимой сестре"), approved)
+    val entries = CallAliases.assign(emptySet(), contact, label)!!
+    for (word in approved) assertEquals(contact.promptKey(), CallAliases.lookup(entries, word))
+    for (word in listOf("Ир", "Ира", "маме", "маме Таня", "тетя Таня", "мама, мама"))
+      assertNull(word, CallAliases.lookup(entries, word))
+    assertNull(CallAliases.assign(entries, other, "Папа, Ирине"))
+    assertNull(CallAliases.assign(entries, other, "Оля,"))
+    assertNull(CallAliases.assign(entries, other, "Оля, Ольга, Олечка, Олюшка"))
+    assertEquals(listOf("илья", "илье"), CallAliases.variants("Илье"))
+    assertEquals(listOf("артем", "артему"), CallAliases.variants("Артём"))
+    assertEquals(listOf("жена", "жене"), CallAliases.variants("жене"))
+  }
 }

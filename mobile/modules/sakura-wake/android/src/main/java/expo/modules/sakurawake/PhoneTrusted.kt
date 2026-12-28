@@ -102,6 +102,7 @@ internal object PhoneTrusted {
     val prompts = PhoneQuick.prompts(host)
     val voices = PhoneQuick.voices(host)
     val listeners = PhoneQuick.listeners(host)
+    val announcements = PhoneQuick.announcements(host)
     val epoch = PhoneQuick.contactEpoch
     val keys = prompts.toList() + voices.toList() + listeners.toList()
     Thread({
@@ -131,6 +132,7 @@ internal object PhoneTrusted {
             val kind = when {
               i < prompts.size -> "Быстрый экран"
               i < prompts.size + voices.size -> "Голос"
+              key in announcements -> "Слушать и озвучивать код"
               else -> "Сразу слушать код"
             }
             if (contact == null) kind + " · запись №" + (i + 1) + " недоступна"

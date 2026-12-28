@@ -3,13 +3,24 @@ package expo.modules.sakurawake
 import java.security.MessageDigest
 import java.util.Locale
 
-/** One local alias per selected number. Persist only the row key and digests of the approved forms. */
+/** A local group of exact aliases. Persist only the row key and digests of the approved forms. */
 internal object CallAliases {
   private val label = Regex("[а-яa-z]{2,24}(?:[ -][а-яa-z]{2,24}){0,2}")
   private val forms = listOf(
     "мама маме", "мамочка мамочке", "мать матери", "папа папе", "папочка папочке", "отец отцу",
     "бабушка бабушке", "дедушка дедушке", "сын сыну", "дочь дочери", "брат брату", "сестра сестре",
-    "муж мужу", "жена жене", "тетя тете", "дядя дяде"
+    "муж мужу", "жена жене", "тетя тете", "дядя дяде", "друг другу", "подруга подруге",
+    "максим максиму", "макс максу", "сергей сергею", "алексей алексею", "андрей андрею",
+    "александр александру", "александра александре", "дмитрий дмитрию", "дима диме",
+    "михаил михаилу", "миша мише", "николай николаю", "коля коле", "иван ивану", "ваня ване",
+    "артем артему", "антоний антонию", "антон антону", "евгений евгению",
+    "владимир владимиру", "вова вове", "олег олегу", "павел павлу", "паша паше",
+    "петр петру", "петя пете", "илья илье", "егор егору", "роман роману", "рома роме",
+    "саша саше", "леша леше", "ирина ирине", "ира ире", "ольга ольге", "оля оле",
+    "елена елене", "лена лене", "мария марии", "маша маше", "анна анне", "аня ане",
+    "екатерина екатерине", "катя кате", "татьяна татьяне", "таня тане", "юлия юлии",
+    "юля юле", "дарья дарье", "даша даше", "алена алене", "светлана светлане",
+    "наталья наталье", "наташа наташе", "настя насте", "анастасия анастасии"
   ).map { it.split(' ') }
 
   private fun normalized(raw: String): String? {
@@ -21,8 +32,24 @@ internal object CallAliases {
 
   /** Show exactly these spellings before saving. No fuzzy matching or inflection guesses. */
   fun variants(raw: String): List<String> {
-    val value = normalized(raw) ?: return emptyList()
-    return forms.firstOrNull { value in it } ?: listOf(value)
+    if (raw.length > 124 || raw.any { it.isISOControl() }) return emptyList()
+    val labels = raw.split(',')
+    if (labels.size > 3) return emptyList()
+    val approved = linkedSetOf<String>()
+    for (item in labels) {
+      val value = normalized(item.trim()) ?: return emptyList()
+      val parts = value.split(' ')
+      val pairs = parts.map { part -> forms.singleOrNull { part in it } }
+      if (pairs.any { it == null }) {
+        approved.add(value)
+      } else {
+        // Change all words together, e.g. «мама Таня» / «маме Тане», never mix forms.
+        val spellings = (0..1).map { index -> pairs.joinToString(" ") { it!![index] } }
+        if (value in spellings) approved.addAll(spellings.filter { it.length <= 40 })
+        else approved.add(value)
+      }
+    }
+    return approved.toList()
   }
 
   private fun digest(word: String) = MessageDigest.getInstance("SHA-256")

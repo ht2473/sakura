@@ -7,6 +7,13 @@ internal class CallChallenge(val code: String, private val issued: Long) {
   private var used = false
   val phrase get() = "Подтверждаю звонок " + code.toList().joinToString(" ")
 
+  /** Only fixed vocabulary and digits. Neither contact text nor the approval phrase enters TTS. */
+  fun announcement(contact: PhoneContact): String? {
+    val number = contact.directTarget(contact, true, true) ?: return null
+    fun read(digits: String) = digits.toList().joinToString(", ") { numbers[it - '0'] }
+    return "Последние цифры номера: ${read(number.takeLast(4))}. Код: ${read(code)}."
+  }
+
   fun accept(results: List<String>, now: Long, eligible: Boolean): Boolean {
     if (used) return false
     used = true

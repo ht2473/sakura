@@ -37,12 +37,12 @@ internal object ContactAliasEditor {
 
   private fun edit(host: Activity, contact: PhoneContact, assigned: Boolean, epoch: Long) {
     val input = EditText(host).apply {
-      hint = "Например, мама"
+      hint = "Например, мама, мамочка"
       setSingleLine()
       inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
       imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_DONE
       importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-      filters = arrayOf(InputFilter.LengthFilter(40))
+      filters = arrayOf(InputFilter.LengthFilter(124))
       filterTouchesWhenObscured = true
       isSaveEnabled = false
     }
@@ -69,8 +69,8 @@ internal object ContactAliasEditor {
       override fun afterTextChanged(s: Editable?) {
         val words = CallAliases.variants(s.toString())
         save.isEnabled = words.isNotEmpty()
-        preview.text = if (words.isEmpty()) "До трёх слов на русском или английском, без цифр."
-          else "Сработает для " + words.joinToString(" и ") { "«$it»" }
+        preview.text = if (words.isEmpty()) "До трёх обращений через запятую, каждое до 40 букв, без цифр."
+          else "Сработает для " + words.joinToString(", ") { "«$it»" }
       }
     })
     fun ready() = !host.isDestroyed && !host.isFinishing && dialog.isShowing &&
