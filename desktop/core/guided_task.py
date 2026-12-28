@@ -9,7 +9,7 @@ from desktop.core import control
 from desktop.core import results as R
 from desktop.core.control import safety
 from desktop.core.control.registry import Ctx
-from desktop.core.platform import guided_launch, guided_uia, guided_windows
+from desktop.core.platform import guided_find, guided_launch, guided_uia, guided_windows
 from desktop.core.platform.guided_uia import Stopped, Target
 from desktop.core.platform.guided_windows import Window
 from desktop.core.vision_capture import changed, fingerprint, is_black
@@ -75,6 +75,7 @@ class WindowTask:
         self.pending = []
         self.transitions = set()
         self.launched = {}
+        self.local_search = False
 
     def check(self):
         if self.cancelled or safety.PAUSED["on"] or time.monotonic() >= self.deadline:
@@ -190,6 +191,8 @@ class WindowTask:
         try:
             candidate = await asyncio.to_thread(self.destination, label)
         except guided_windows.MissingWindow:
+            if self.local_search:
+                raise Stopped("открой нужную страницу или документ перед локальным поиском") from None
             candidate = await self.launch(self.pending[0])
             launched = True
         if candidate.hwnd == self.window.hwnd:
@@ -207,7 +210,8 @@ class WindowTask:
         else:
             await asyncio.to_thread(self.guard)
             restore = await asyncio.to_thread(guided_windows.minimized, candidate)
-            await self.approve("restore" if restore else "switch", name)
+            kind = "restore" if restore else "switch"
+            await self.approve("find_" + kind if self.local_search else kind, name)
             await asyncio.to_thread(self.activate, label, candidate, restore)
         # Windows иногда запрещает перевод фокуса. Не эмулируем Alt+Tab и не повторяем команду.
         for _ in range(40):
@@ -230,6 +234,8 @@ class WindowTask:
     def frame(self):
         from PIL import ImageGrab
 
+        if self.local_search:
+            raise Stopped("локальный поиск не допускает снимков")
         self.guard()
         if guided_uia.has_password(self.window[0]):
             raise Stopped("в окне есть защищённое поле")
@@ -247,6 +253,12 @@ class WindowTask:
         return img, mark
 
     def verify(self):
+        if self.local_search:
+            self.guard()
+            if guided_uia.has_password(self.window.hwnd, include_hidden=True):
+                raise Stopped("в документе есть защищённое поле, поиск остановлен")
+            self.guard()
+            return
         if changed(self.last_frame, self.frame()[1]):
             raise Stopped("содержимое окна изменилось во время ожидания")
 
@@ -319,7 +331,32 @@ class WindowTask:
             await asyncio.sleep(.2)
         raise Stopped("исходное окно не в фокусе")
 
+    async def find_text(self, search):
+        self.local_search = True
+        await asyncio.to_thread(self.verify)
+        destination = search.destination
+        if destination and not self.window.matches(destination.selector):
+            self.pending = [destination]
+            await self.switch(destination.label)
+        await asyncio.to_thread(self.verify)
+        if not self.window.title.strip() or len(self.window.title) > 180:
+            raise Stopped("не удалось показать заголовок документа для подтверждения")
+        name = f"«{self.window.title}» ({self.window.process})"
+        await self.approve("find", f"{search.description} в окне {name}")
+        result = await asyncio.to_thread(guided_find.navigate, self.window, search, self.verify)
+        await asyncio.to_thread(self.verify)
+        return R.done(result)
+
     async def run(self, goal):
+        search = guided_find.parse(goal)
+        if search:
+            status = "failed"
+            try:
+                result = await self.find_text(search)
+                status = "done"
+                return result
+            finally:
+                safety.journal("computer.find", status)
         self.pending = guided_windows.route(goal)
         first = self.pending[0] if self.pending and guided_windows.starts_with_app(goal) else None
         await asyncio.to_thread(self.guard)

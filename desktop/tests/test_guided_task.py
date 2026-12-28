@@ -11,6 +11,7 @@ from PIL import Image, ImageGrab
 from desktop.core import guided_task as gt
 from desktop.core.agent import Agent
 from desktop.core.control import registry
+from desktop.core.platform import guided_find as page
 from desktop.core.platform import guided_uia as gui
 from desktop.core.platform import guided_windows as windows
 from desktop.core.platform import uia
@@ -87,6 +88,90 @@ def test_session_and_feedback(pc, monkeypatch):
     assert all(call.kwargs == {"window": 5} for call in pc.grab.call_args_list)
     frame = base64.b64decode(pc.sent[0]["screenshot"], validate=True)
     assert frame.startswith(b"\xff\xd8\xff") and len(frame) <= 400 * 1024
+
+
+def test_local_find_keeps_page_and_match_off_wire(pc, monkeypatch):
+    phrase = "Летние каникулы"
+
+    def navigate(window, search, guard):
+        guard()
+        assert window.hwnd == 5
+        assert search == page.Search(phrase, 2, True)
+        return "Выделение проверено"
+
+    monkeypatch.setattr(page, "navigate", navigate)
+    result = run(pc, goal=f"Найди и выдели на странице «{phrase}», второе совпадение")
+    assert result["status"] == "done"
+    assert phrase not in str(result) + str(gt.safety.recent())
+    assert pc.agent.confirmations.ask.await_args.args[0] == "computer.find"
+    assert phrase in pc.agent.confirmations.ask.await_args.args[1]
+    pc.grab.assert_not_called()
+    gt.control.execute.assert_not_called()
+    assert not pc.sent
+
+
+@pytest.mark.parametrize("event", ["deny", "password", "private", "missing", "insecure", "changed", "cancel"])
+def test_no_local_find_fallback_to_model(pc, monkeypatch, event):
+    def approve(kind, arg):
+        if event == "changed":
+            pc.win["title"] = "Другой документ"
+        if event == "cancel":
+            pc.agent._window_task.cancelled = True
+        return event != "deny"
+
+    pc.agent.confirmations.ask.side_effect = approve
+    if event == "password":
+        monkeypatch.setattr(gui, "has_password", lambda hwnd, **kw: kw["include_hidden"])
+    if event == "private":
+        pc.win["title"] = "Окно инкогнито"
+    if event == "insecure":
+        pc.agent.transport.state["secure"] = False
+    monkeypatch.setattr(page, "navigate", Mock(side_effect=gt.Stopped("нет страницы")))
+    result = run(pc, goal="Найди в документе дату")
+    assert result["status"] == "failed"
+    assert page.navigate.call_count == int(event == "missing")
+    pc.grab.assert_not_called()
+    assert not pc.sent
+
+
+@pytest.mark.parametrize("goal", [
+    "Найди на странице", "Найди на странице «договор», совпадение 21",
+    "Перейди в Word и в Блокнот и найди в документе фразу тест",
+    "Открой Блокнот и найди в документе «лето»",
+    "Найди на странице «лето» и отправь мне", "Покажи в документе «»",
+])
+def test_invalid_find_is_not_rewritten_as_screenshot_task(pc, goal):
+    assert run(pc, goal=goal)["status"] == "failed"
+    pc.agent.confirmations.ask.assert_not_called()
+    pc.grab.assert_not_called()
+    assert not pc.sent
+
+
+@pytest.mark.parametrize("minimized", [False, True])
+def test_local_find_after_window_transition_has_no_screenshots(apps, monkeypatch, minimized):
+    apps.iconic = minimized
+    monkeypatch.setattr(windows, "minimized", lambda window: apps.iconic)
+
+    def restore(source, dest, check):
+        check()
+        apps.iconic = False
+        apps.win = dest._asdict()
+
+    monkeypatch.setattr(windows, "restore", restore)
+    monkeypatch.setattr(page, "navigate", Mock(return_value="Нужное совпадение видно"))
+    assert run(apps, goal="Перейди в Блокнот и найди в документе «май»")["status"] == "done"
+    assert page.navigate.call_args.args[0] == apps.destination
+    assert [a.args[0] for a in apps.agent.confirmations.ask.await_args_list] == [
+        "computer.find_restore" if minimized else "computer.find_switch", "computer.find"]
+    apps.grab.assert_not_called()
+    assert not apps.sent
+
+
+def test_local_find_never_launches_missing_app(missing):
+    assert run(missing, goal="Перейди в Блокнот и найди в документе «отчёт»")["status"] == "failed"
+    gt.guided_launch.start.assert_not_called()
+    missing.grab.assert_not_called()
+    assert not missing.sent
 
 
 @pytest.mark.parametrize("reason", ["disabled", "insecure", "private", "password", "terminal", "guest",

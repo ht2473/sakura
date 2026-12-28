@@ -89,6 +89,7 @@ def test_computer_do_asks_then_sends_goal_confirmed(monkeypatch):
     decls = load()
     d = next(x for x in decls if x.id == "computer.do")
     assert (d.executor, d.confirm, d.reversible) == ("agent", True, False)
+    assert "без снимков" in d.confirm_prompt and "снимки окна" in d.confirm_prompt
     router = Router(declarations=decls, llm_classify=_no_llm)
     executor = Executor(session=router.session, declarations=decls)
     monkeypatch.setattr(br, "get_router", lambda: router)
