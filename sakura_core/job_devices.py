@@ -14,7 +14,7 @@ from modules.ws_auth import is_master_device
 
 FETCH = {"documents.fetch", "documents.fetch_part"}
 ACTIONS = FETCH | {"documents.search", "documents.semantic", "phone.dial", "phone.navigate", "pc.health", "pc.pair",
-                   "pc.check", "phone.check", "documents.recent", "phone.event_place",
+                   "pc.check", "phone.check", "documents.recent", "documents.source", "phone.event_place",
                    "phone.search", "phone.share", "phone.note", "phone.ui", "phone.mail", "phone.route", "phone.event",
                    "phone.alarm", "phone.message", "phone.photo", "process.check", "phone.app", "phone.sendfile",
                    "phone.volume", "phone.media", "phone.settings", "phone.timer", "phone.file", "phone.calendar"}
@@ -85,7 +85,8 @@ async def request(peer, action, arg, *, confirmed=False, nonce=None, allow_quick
     future = asyncio.get_running_loop().create_future()
     _pending[key] = peer, action, future
     try:
-        async with asyncio.timeout({"documents.search": 30, "documents.recent": 30, "documents.semantic": 60}.get(action, 10)):
+        async with asyncio.timeout({"documents.search": 30, "documents.recent": 30, "documents.source": 30,
+                                    "documents.semantic": 60}.get(action, 10)):
             payload = {"type": "command", "id": key, "action": action, "arg": arg, "confirmed": confirmed}
             if allow_quick is True and action in ("phone.volume", "phone.media", "phone.app"):
                 payload["allow_quick"] = True

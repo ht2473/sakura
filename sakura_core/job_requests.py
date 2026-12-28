@@ -32,6 +32,8 @@ SETTINGS = {"вайфай": "wifi", "wi-fi": "wifi", "wifi": "wifi", "блюту
             "bluetooth": "bluetooth", "батареи": "battery", "звука": "sound", "уведомлений": "notifications",
             "хранилища": "storage", "приложений": "apps", "экрана": "display", "геолокации": "location"}
 SEMANTIC = re.compile(r"^(?:/semantic\b|(?:найди|поищи) (?:мне )?(?:на пк )?по смыслу\b)", re.IGNORECASE)
+SOURCES = {"во вложениях": "mail", "в почте": "mail", "в облаке": "sync", "mail": "mail", "sync": "sync"}
+SOURCE = re.compile(r"^(?:/find_in\b|(?:найди|поищи) (?:мне )?(?=во вложениях\b|в почте\b|в облаке\b))", re.IGNORECASE)
 GOAL = re.compile(r"^(?:/plan\b|составь и выполни план\b|подготовь меня к\b)", re.IGNORECASE)
 _CHAIN = re.compile(r"^(?:найди (?:файл|документ|таблицу|презентацию) |дождись (?:(?:нового |обновления )?(?:файла|документа)) )"
                     r".+?[,; ]+(?:(?:и|а) )?(?:затем|потом|после этого) ", re.IGNORECASE)
@@ -295,7 +297,7 @@ def for_history(text):
             or PHONE_ROUTE.match(clean) or PHONE_EVENT.match(clean) or PHONE_SENDFILE.match(clean)
             or _APP_SEARCH.match(clean)):
         return "Запрос к телефону"
-    if SEMANTIC.match(clean):
+    if SEMANTIC.match(clean) or SOURCE.match(clean):
         return "Поиск файла на ПК"
     if re.match(r"^(?:сакура[ ,:]+)?/(?:find_doc|watch_doc|send_doc|prepare_doc|refine|wait_send)\b",
                 text.strip(), re.IGNORECASE):
@@ -339,6 +341,19 @@ def parse(text: str, now=None):
         if pc := re.fullmatch(r"@" + DEVICE + r" (.+)", rest):
             return Request("goal", pc[2], pc[1], run_at=start)
         return Request("goal", rest, run_at=start) if rest else Request("jobs_help")
+    if m := SOURCE.match(s):
+        rest = s[m.end():].strip()
+        if len(text) > 320 or not s.isprintable():
+            return Request("jobs_help")
+        target = ""
+        if m[0].startswith("/") and (pc := re.fullmatch(r"@" + DEVICE + r" (.+)", rest)):
+            target, rest = pc.groups()
+        for prefix, source in SOURCES.items():
+            if rest.casefold().startswith(prefix + " "):
+                query = rest[len(prefix):].strip()
+                if 1 <= len(query) <= 180 and not query.startswith(("@", "/")):
+                    return Request(source, query, target)
+        return Request("jobs_help")
     if m := CROSS.match(s):
         arg = s[m.end():].strip()
         verb = m[1].casefold()

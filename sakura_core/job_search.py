@@ -30,6 +30,7 @@ class Context:
     sessions: list
     expires: float
     semantic: bool = False
+    source: str = ""
 
 
 _last: dict[int, Context] = {}
@@ -53,7 +54,7 @@ def _expire():
 def _remember(args, peers):
     _expire()
     _last[config.MASTER_ID] = Context(args["query"], args["device"], [p.session for p in peers],
-                                      time.monotonic() + 600, bool(args.get("semantic")))
+                                      time.monotonic() + 600, bool(args.get("semantic")), args.get("source", ""))
 
 
 def refine(text):
@@ -71,7 +72,7 @@ def refine(text):
     if not 1 <= len(query) <= 360 or not query.isprintable():
         raise ValueError("Сократи запрос или начни новый поиск через /find_doc.")
     return [Step("documents.search", {"query": query, "device": ctx.device, "sessions": ctx.sessions,
-                                      "semantic": ctx.semantic,
+                                      "semantic": ctx.semantic, **({"source": ctx.source} if ctx.source else {}),
                                       "until": time.time() + ctx.expires - time.monotonic()})]
 
 
@@ -90,10 +91,12 @@ _RECOVERY = {
 }
 
 
-async def _search_peer(peer, query, semantic, allowed, after=None):
+async def _search_peer(peer, query, semantic, allowed, after=None, source=""):
     """Смена способа чтения только на исходном подключении. Не повторять неизвестные ошибки."""
     if not await allowed(peer):
         return None, ""
+    if source:
+        return await devices.request(peer, "documents.source", source + " " + query), ""
     if after is not None:
         return await devices.request(peer, "documents.recent", f"{after} {query}"), ""
     if not semantic:
@@ -154,12 +157,16 @@ async def scan(args, *, replayable=False, job=None, guard=None):
     after = args.get("modified_after")
     if after is not None and any("documents.recent" not in p.features for p in peers):
         return Outcome.fail("Обнови клиент ПК для поиска новых версий файлов.")
-    results = await asyncio.gather(*(_search_peer(p, args["query"], semantic, allowed, after) for p in peers))
+    source = args.get("source", "")
+    if source and (source not in ("mail", "sync") or any("documents.source" not in p.features for p in peers)):
+        return Outcome.fail("Выбери ПК с настроенными источниками поиска через /find_in @pc.")
+    results = await asyncio.gather(*(_search_peer(p, args["query"], semantic, allowed, after, source) for p in peers))
     notes = list(dict.fromkeys(note for _, note in results if note))
     replies = [reply for reply, _ in results]
+    partial = any(reply and reply.get("partial") is not False for reply in replies)
     # Не подменять ожидание конкретного файла и поиск по полному имени похожим результатом.
-    manual = semantic
-    if (after is None and not semantic and not watch and not re.search(r'\.\w{1,8}[»"]?$', args["query"])
+    manual = semantic or bool(source)
+    if (not source and after is None and not semantic and not watch and not re.search(r'\.\w{1,8}[»"]?$', args["query"])
             and all(r and not devices.success(r) and r.get("files") == [] for r in replies)):
         retry = [i for i, p in enumerate(peers) if "documents.semantic" in p.features]
         if retry and await allowed(peers[retry[0]]) and all(devices.current(p) for p in peers):
@@ -176,12 +183,14 @@ async def scan(args, *, replayable=False, job=None, guard=None):
                 if reply and (note := _coverage(reply)):
                     notes.append(note)
     diagnosis = " ".join(dict.fromkeys(notes))
+    if source:
+        diagnosis = ("Вложения сохранённых писем. Дата относится к файлу письма."
+                     if source == "mail" else "Локальные копии в синхронизируемых папках.")
     if job is not None and not await _active(job):
         return Outcome.wait("Поиск приостановлен до выдачи результатов", delay=5)
     if errands.blocked() or owner != config.MASTER_ID or (guard is not None and not guard()):
         return Outcome.fail("Поиск остановлен из-за изменения настроек приватности")
     groups = []
-    partial = False
     error = None
     for peer, reply in zip(peers, replies, strict=True):
         if not reply or not devices.current(peer):
@@ -223,7 +232,7 @@ async def scan(args, *, replayable=False, job=None, guard=None):
         note = (diagnosis + " " + reason + ".").strip()
         if guard is None:
             note += " Уточни через /refine вместо отчёт за май."
-        return Outcome("failed", {"empty": True}, note)
+        return Outcome("failed", {"empty": True, **({"partial": True} if partial else {})}, note)
     return Found(peers, groups, partial or error is not None, expires, diagnosis, manual)
 
 

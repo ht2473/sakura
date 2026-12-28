@@ -14,7 +14,7 @@ from pathlib import Path
 
 from desktop.core import results as R
 from desktop.core.control import document_semantic as semantic_search
-from desktop.core.control import files_safe
+from desktop.core.control import document_sources, files_safe
 from desktop.core.control.document_labels import Labels
 from desktop.core.control.document_query import ALLOWED, IMAGES, Query
 from desktop.core.control.document_text import PRIVATE_NAME, PRIVATE_TEXT, describe
@@ -96,6 +96,16 @@ class Candidate:
     ocr: str = ""
     offset: int = 0
     strong: bool = False
+    source: str = ""
+    attachment: tuple[int, str, int, str] | None = None
+
+    @property
+    def name(self):
+        return self.attachment[1] if self.attachment else self.path.name
+
+    @property
+    def size(self):
+        return self.attachment[2] if self.attachment else self.identity[3]
 
     @property
     def date(self):
@@ -131,10 +141,12 @@ class _Cache:
         return value
 
 
-def _candidates(roots, query, active, deadline, *, modified=None):
+def _candidates(roots, query, active, deadline, *, modified=None, source=""):
     entries = MAX_ENTRIES
     possible = []
-    configured = [Path(p.strip()) for p in os.getenv("SAKURA_DOCUMENT_ROOTS", "").split(";") if p.strip()]
+    mail = source == "mail"
+    setting = document_sources.SOURCES.get(source, "SAKURA_DOCUMENT_ROOTS")
+    configured = [Path(p.strip()) for p in os.getenv(setting, "").split(";") if p.strip()]
     partial = any(not any(r == p or r in p.parents for r in roots) for p in configured)
     folders = [(root, 0) for root in roots]
     while folders:
@@ -162,10 +174,13 @@ def _candidates(roots, query, active, deadline, *, modified=None):
                         if entry.is_symlink():
                             partial = True
                             continue
-                        if query.literal and path.name.lower() != query.literal:
+                        if not mail and query.literal and path.name.lower() != query.literal:
                             continue
                         ext = path.suffix[1:].lower()
-                        if ext not in ALLOWED or (query.formats and ext not in query.formats):
+                        if mail:
+                            if ext != "eml":
+                                continue
+                        elif ext not in ALLOWED or (query.formats and ext not in query.formats):
                             continue
                         if len(path.name) > 160 or not _visible(path):
                             partial = True
@@ -174,7 +189,7 @@ def _candidates(roots, query, active, deadline, *, modified=None):
                         if modified and not modified(info):
                             continue
                         # Дату съёмки нельзя отсеивать по времени копирования файла.
-                        if ext not in IMAGES and not query.accepts(ext, info.st_mtime):
+                        if not mail and ext not in IMAGES and not query.accepts(ext, info.st_mtime):
                             continue
                         if info.st_size > MAX_SIZE:
                             partial = True
@@ -187,10 +202,10 @@ def _candidates(roots, query, active, deadline, *, modified=None):
     return possible, partial
 
 
-def _search(roots, query, active, cache, *, ranking=None, modified=None):
+def _search(roots, query, active, cache, *, ranking=None, modified=None, source=""):
     deadline = time.monotonic() + (semantic_search.MAX_SECONDS if ranking else MAX_SECONDS)
     remaining = MAX_BYTES
-    possible, partial = _candidates(roots, query, active, deadline, modified=modified)
+    possible, partial = _candidates(roots, query, active, deadline, modified=modified, source=source)
     labels = Labels(roots)
     best = []
     for _, _, path, ext, size in sorted(possible, reverse=True):
@@ -232,7 +247,7 @@ def _search(roots, query, active, cache, *, ranking=None, modified=None):
             continue
         if score:
             best.append(Candidate(path, _identity(info), digest, match, score,
-                                  value.taken, value.ocr[:10000], strong=strong))
+                                  value.taken, value.ocr[:10000], strong=strong, source=source))
             best.sort(key=lambda c: (c.date, c.score) if query.recent else (c.score, c.date), reverse=True)
             if len(best) > 3:
                 partial = True
@@ -259,6 +274,20 @@ class Offers:
 
         best, partial = _search(roots, query, active, self.cache, modified=modified if after is not None else None)
         return self._publish(query, best, partial)
+
+    def source(self, arg, roots, active):
+        source, _, text = arg.partition(" ")
+        if source not in document_sources.SOURCES or not text.isprintable() or not 1 <= len(text) <= 360:
+            return R.failed("уточни источник и описание")
+        selected = document_sources.select(source, roots)
+        if not selected:
+            return R.failed("нет разрешённых папок для источника")
+        query = Query(text)
+        if source == "mail":
+            best, partial = document_sources.search(selected, query, active, self.cache)
+        else:
+            best, partial = _search(selected, query, active, self.cache, source=source)
+        return self._publish(query, best, partial, manual=True)
 
     def semantic(self, arg, roots, active):
         try:
@@ -291,7 +320,7 @@ class Offers:
                 self.offers.pop(next(iter(self.offers)))
             token = secrets.token_hex(16)
             self.offers[token] = (now + TTL, item)
-            record = dict(token=token, name=item.path.name, size=item.identity[3],
+            record = dict(token=token, name=item.name, size=item.size,
                           mtime=item.identity[2] // 10**9, match=item.match)
             if item.taken is not None:
                 record["taken"] = item.taken
@@ -324,11 +353,14 @@ class Offers:
         if not offer or offer[0] <= time.monotonic():
             return R.failed("выбор устарел, повтори поиск")
         expires, item = offer
-        if (offset != item.offset or (not parts and item.identity[3] > CHUNK_SIZE)
+        if (offset != item.offset or (not parts and item.size > CHUNK_SIZE)
                 or (preview and (offset or not item.ocr or os.getenv("SAKURA_DOCUMENT_OCR") != "1"))):
             return R.failed("выбор недействителен, повтори поиск")
         try:
+            if item.source:
+                roots = document_sources.select(item.source, roots)
             raw, info = _read(item.path, roots)
+            raw = document_sources.load(item, raw)
         except (OSError, ValueError):
             return R.failed("документ недоступен, повтори поиск")
         if _identity(info) != item.identity or hashlib.sha256(raw).hexdigest() != item.digest:
@@ -340,7 +372,7 @@ class Offers:
             })
         end = offset + CHUNK_SIZE
         result = {
-            "name": item.path.name, "size": len(raw), "sha256": item.digest,
+            "name": item.name, "size": len(raw), "sha256": item.digest,
             "data": base64.b64encode(raw[offset:end]).decode("ascii"),
         }
         if parts:

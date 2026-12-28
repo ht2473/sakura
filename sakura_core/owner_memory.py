@@ -19,7 +19,7 @@ from sakura_core.owner_profile import DEVICE, KINDS, PERIODS, safe, transact
 
 log = logging.getLogger("sakura.owner_memory")
 _DB_ERRORS = (sqlite3.Error, OSError, TypeError, ValueError, AttributeError, OverflowError)
-_PC = {"search", "semantic", "watch_doc", "process", "pc.health", "pc.pair", "on_pc"}
+_PC = {"search", "semantic", "mail", "sync", "watch_doc", "process", "pc.health", "pc.pair", "on_pc"}
 _PHONE = {"phone.app", "phone.calendar", "phone.dial", "phone.photo", "phone.timer", "phone.alarm",
           "phone.event_place",
           "phone.search", "phone.share", "phone.note", "phone.ui", "phone.mail", "phone.route", "phone.event",

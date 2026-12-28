@@ -76,7 +76,10 @@ async def pause(job, position, bot, reason, found=None):
     lines = [f"План №{job.id}, пункт {position + 1}. {reason}"]
     if found:
         pdf = job.steps[0].args["tasks"][position].get("deliver") == "pdf"
-        if found.manual:
+        task = job.steps[0].args["tasks"][position]
+        if task.get("source"):
+            lines.append("Вложения сохранённых писем." if task["source"] == "mail" else "Синхронизируемая папка.")
+        elif found.manual:
             lines.append("Похожие результаты по смыслу. Проверь, какой файл нужен.")
         if found.partial:
             lines.append("Часть папок или файлов недоступна.")
@@ -122,6 +125,8 @@ def search_args(args, task, query, until):
     """Сохраняем условия ожидания при повторной проверке перед отправкой."""
     scan = {"device": args["device"], "until": until, "query": query,
             "watch": task["kind"] == "wait_file"}
+    if task.get("source"):
+        scan["source"] = task["source"]
     if scan["watch"]:
         scan["exact_name"] = not task.get("description")
         if task.get("recent"):

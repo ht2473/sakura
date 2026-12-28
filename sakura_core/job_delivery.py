@@ -71,7 +71,7 @@ def options(groups, partial):
         evidence = f", {match}" if match in ("название", "содержимое", "тип и дата", "тип", "дата",
                                              "метаданные", "текст на снимке", "дата съёмки",
                                              "папка", "похожее название", "описание", "похожая фраза",
-                                             "по смыслу", "по изображению") else ""
+                                             "по смыслу", "по изображению", "вложение") else ""
         if i == 1 or choices[i - 2][0] is not peer:
             lines.append("ПК · " + peer.device[:64])
         lines.append(f'{i}. {item["name"]} · {date} МСК · {item["size"]} Б{evidence}')

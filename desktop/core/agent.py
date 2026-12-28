@@ -593,6 +593,8 @@ class Agent:
             if _os.getenv("SAKURA_DOCUMENT_ROOTS", "").strip():
                 from desktop.core.control import documents
                 payload["features"].extend(("documents.search", "documents.recent", "documents.fetch", "documents.fetch_part"))
+                if _os.getenv("SAKURA_MAIL_ROOTS") or _os.getenv("SAKURA_SYNC_ROOTS"):
+                    payload["features"].append("documents.source")
                 if documents.semantic_configured():
                     payload["features"].append("documents.semantic")
         # Добавляем текущий трек — ТОЛЬКО из кэша heartbeat (не блокируем
@@ -964,7 +966,7 @@ class Agent:
             await self._send_result(cmd_id, res, extra)
 
         if action in ("documents.search", "documents.recent", "documents.semantic", "documents.fetch", "documents.fetch_part",
-                      "process.check", "pc.health", "pc.pair", "pc.check"):
+                      "documents.source", "process.check", "pc.health", "pc.pair", "pc.check"):
             from desktop.core.control.owner_jobs import run
             result = await run(self, _command_socket.get(), action, cmd_id, arg, confirmed)
             fields = ("files", "partial", "document", "running", "reason", "visual", "text", "diagnostics")

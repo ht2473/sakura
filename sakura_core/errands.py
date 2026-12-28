@@ -25,6 +25,8 @@ HELP = """Поручения · время московское
 /plan 08:00 @pc проект — заметки, сроки и материалы текущего проекта
 /plan @pc занятие — сроки и поиск по теме ближайшего занятия сегодня
 /plan @pc найди смету или договор, сводка, нагрузка — независимые шаги
+/plan @pc найди смету, если не найдёшь, поищи во вложениях смету, затем пришли мне
+/plan @pc найди отчёт, если не найдёшь, повтори через 15 минут
 /plan @pc на 8 часов дождись файла План.docx, затем план дня в PDF
 /plan @pc дождись нового файла по описанию смета ремонта, затем пришли мне
 /plan @pc найди смету, затем пришли её мне в PDF, потом напомни про расчёты
@@ -41,6 +43,8 @@ HELP = """Поручения · время московское
 /on_pc @pc открыть отчёт — напомнить при следующем подключении
 /watch_process example.exe — сообщить, когда программа закроется
 /find_doc таблица по экономике — поиск в разрешённых папках
+/find_in mail смета — вложения сохранённых писем на ПК
+/find_in sync смета — локальные копии из синхронизируемых папок
 /semantic @pc закат у моря — поиск по смыслу на ПК с локальной моделью
 /find_everywhere отчёт — поиск на ПК и телефоне
 /refine_everywhere за неделю — уточнить поиск на тех же устройствах
@@ -81,6 +85,7 @@ TITLES = {"daily": "Сводка дня", "schedule": "Изменения рас
           "on_pc": "Напоминание при подключении ПК",
           "process": "Завершение программы", "search": "Поиск документов",
           "semantic": "Поиск по смыслу",
+          "mail": "Поиск вложений", "sync": "Поиск в синхронизируемых папках",
           "goal": "План поручения",
           "watch_doc": "Ожидание файла", "send_doc": "Поиск и получение файла", "refine": "Уточнение поиска",
           "prepare_doc": "Подготовка документа в PDF"}
@@ -197,6 +202,9 @@ def plan(req, grants=None):
         return [*steps, Step("pc.remind", {"text": req.arg})]
     if req.action in ("daily", "schedule", "deadlines"):
         return [*steps, Step("report", {"kind": req.action, "format": req.arg})]
+    if req.action in ("mail", "sync"):
+        return [Step("documents.search", {"query": req.arg, "device": req.target,
+                                          "source": req.action, "until": now + 7200})]
     if req.action == "semantic":
         return [Step("documents.search", {"query": req.arg, "device": req.target,
                                           "semantic": True, "until": now + 86400})]

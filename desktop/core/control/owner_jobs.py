@@ -79,9 +79,11 @@ async def run(agent, peer, action, cmd_id, arg, confirmed):
                 return R.failed("для проверки настроек не нужны аргументы или подтверждение")
             settings = getattr(getattr(agent, "vision", None), "settings", {})
             text, visual = documents.semantic_search.configured_models()
+            roots = documents.allowed_roots()
             return R.done("проверила настройки ПК", diagnostics={
-                "folder": bool(documents.allowed_roots()), "text": text, "visual": visual,
+                "folder": bool(roots), "text": text, "visual": visual,
                 "windows": settings.get("computer_control_allowed") is True,
+                **documents.document_sources.diagnostics(roots),
             })
         if action == "pc.pair":
             return session.windows.run(arg, active)
@@ -94,6 +96,8 @@ async def run(agent, peer, action, cmd_id, arg, confirmed):
             return R.unsupported("на ПК не выбраны папки для поиска документов")
         if action == "documents.search":
             return session.documents.search(arg, roots, active)
+        if action == "documents.source":
+            return session.documents.source(arg, roots, active)
         if action == "documents.recent":
             parts = re.fullmatch(r"([0-9]{1,12}) (.{1,180})", arg)
             if not parts or not parts[2].isprintable() or not parts[2].strip():

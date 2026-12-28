@@ -19,7 +19,7 @@ from sakura_core import (
 )
 from sakura_core.autonomy import Outcome, Step
 from sakura_core.autonomy.reports import snapshot
-from sakura_core.job_requests import MOSCOW
+from sakura_core.job_requests import MOSCOW, SOURCES
 from sakura_core.owner_profile import DEVICE, safe
 from sakura_core.ru_numbers import digits_in
 
@@ -44,6 +44,17 @@ _DELIVER = re.compile(
     r"(?: в (?:telegram|телеграм|телегу))?( в (?:pdf|пдф))?[.!]?", re.IGNORECASE,
 )
 _AND_SEND = re.compile(r"((?:найди|дождись) .+?)(?:,? и |, )((?:пришли|скинь|отправь) .+)", re.IGNORECASE)
+
+
+def _lookup(text, default=""):
+    source = default
+    for prefix, value in SOURCES.items():
+        if text.casefold().startswith(prefix + " ") or text.casefold() == prefix:
+            source, text = value, text[len(prefix):].strip()
+            break
+    if not text or len(text) > 180 or text.startswith(("@", "/")):
+        raise ValueError(_HELP)
+    return {"query": text, **({"source": source} if source else {})}
 
 
 def _stage(text):
@@ -84,9 +95,10 @@ def _stage(text):
             variants = [v.strip() for v in re.split(r"\s+или\s+", m[1], flags=re.IGNORECASE)]
             if len(variants) > 2 or any(not v or len(v) > 180 or v.startswith(("@", "/")) for v in variants):
                 raise ValueError(_HELP)
-            tasks.append({"kind": "search", "query": variants[0]})
+            tasks.append({"kind": "search", **_lookup(variants[0])})
             if len(variants) == 2:
-                tasks.append({"kind": "alternate", "query": variants[1], "after": len(tasks) - 1})
+                other = _lookup(variants[1], tasks[-1].get("source", ""))
+                tasks.append({"kind": "alternate", **other, "after": len(tasks) - 1})
             continue
         else:
             raise ValueError(_HELP)
@@ -96,6 +108,24 @@ def _stage(text):
 
 
 def _group(text):
+    if re.match(r"найди ", text, re.IGNORECASE) and re.search(r"\bесли не найд[её]шь\b", text, re.IGNORECASE):
+        pair = re.fullmatch(r"(найди [^,;]+?),? если не найд[её]шь,? (.+)", text, re.IGNORECASE)
+        if not pair or len(primary := _stage(pair[1])) != 1:
+            raise ValueError(_HELP)
+        first = primary[0]
+        action = pair[2]
+        if m := re.fullmatch(r"повтори через (\d{1,3}|[а-яё ]{2,32}) минут[уы]?", action, re.IGNORECASE):
+            minutes = digits_in(m[1])
+            if not re.fullmatch(r"[1-9]\d{0,2}", minutes):
+                raise ValueError(_HELP)
+            fallback = {**first, "kind": "alternate", "delay": int(minutes) * 60}
+        elif m := re.fullmatch(r"(?:поищи|найди) ([^,;]+)", action, re.IGNORECASE):
+            fallback = {"kind": "alternate", **_lookup(m[1], first.get("source", ""))}
+        elif m := re.fullmatch(r"напомни(?: мне)? ([^,;]{1,180})", action, re.IGNORECASE):
+            fallback = {"kind": "remind", "text": m[1]}
+        else:
+            raise ValueError("После пустого поиска можно повторить его через несколько минут, поискать ещё или напомнить.")
+        return [first, {**fallback, "after": 0, "conditional": True}]
     if text.casefold().rstrip(".!") in ("занятие", "подготовка следующему занятию",
                                       "подготовка ближайшему занятию", "подготовка следующей паре"):
         return [{"kind": "deadlines"}, {"kind": "lesson"}]
@@ -158,7 +188,7 @@ async def build(req):
     span = re.fullmatch(r"на ([1-9]|1\d|2[0-4]) (?:час|часа|часов) (.+)", req.arg, re.IGNORECASE)
     duration = int(span[1]) * 3600 if span else 7200
     tasks = _tasks(span[2] if span else req.arg)
-    if sum(t.get("seconds", 0) for t in tasks) >= duration:
+    if sum(t.get("seconds", 0) + t.get("delay", 0) for t in tasks) >= duration:
         raise ValueError("Ожидание дольше срока плана. Увеличь срок, например /plan на 8 часов …")
     profile = await owner_memory.read()
     revision = ""
@@ -193,6 +223,12 @@ def progress(job):
     for i, task in enumerate(tasks):
         if i not in done:
             label = f"{i + 1}. " + _LABEL[task["kind"]] + (" PDF" if task.get("pdf") else "")
+            if task.get("source"):
+                label += " во вложениях" if task["source"] == "mail" else " в синхронизируемых папках"
+            if task.get("conditional"):
+                label += " при пустой выдаче"
+            if task.get("delay"):
+                label += f" через {task['delay'] // 60} мин"
             if task.get("recent"):
                 label += " по описанию с начала плана" if task.get("description") else " с новой датой изменения"
             if "deliver" in task:
@@ -222,9 +258,13 @@ async def revise(queue, owner, command):
         if task.get("description"):
             prefix = "дождись нового файла по описанию "
         parsed = _stage(prefix + query.strip())
-        if len(parsed) != 1:
+        if len(parsed) != 1 or (parsed[0].get("source") and parsed[0]["source"] != task.get("source")):
             return False
         task["query"] = parsed[0]["query"]
+        for later in args["tasks"]:
+            if later.get("after") == index and later.get("delay"):
+                later["query"] = task["query"]
+                later["edited"] = True
         if "deliver" in task:
             task.pop("picked", None)
             task["edited"] = True
@@ -351,12 +391,17 @@ async def advance(job, bot):
         if len(results) == len(tasks):
             note = f"План выполнен. Результатов в Telegram — {list(results.values()).count('sent')}."
         data = {"task": i, "result": status}
-        if any(t["kind"] == "pause" for t in tasks):
+        if any(t["kind"] == "pause" or t.get("delay") for t in tasks):
             data["at"] = time.time()
         return Outcome.done(data, note)
 
     if mode == "skip":
         return complete("skip", "Основной поиск дал результат, запасной не нужен.")
+    if task.get("delay"):
+        start = next(r["at"] for r in job.results if r["task"] == task["after"])
+        remain = min(args["until"], start + task["delay"]) - time.time()
+        if remain > 0:
+            return Outcome.wait("Совпадений пока нет. Жду времени повторной проверки.", delay=max(1, int(remain)))
     if kind == "pause":
         start = max((r["at"] for r in job.results if tasks[r["task"]]["stage"] < task["stage"]),
                     default=args["start"])
@@ -368,6 +413,8 @@ async def advance(job, bot):
     value = chosen or await _read(job, task, args)
     if isinstance(value, Outcome):
         if value.data.get("empty"):
+            if value.data.get("partial") and any(t.get("after") == i and t.get("conditional") for t in tasks):
+                return await goal_files.pause(job, i, bot, "Проверены не все папки. Проверь доступ и продолжи план.")
             if "deliver" in task and not any(t.get("after") == i for t in tasks):
                 return await goal_files.pause(job, i, bot, "Файл не найден. Следующие пункты пока не запускала.")
             return complete("empty", "Совпадений нет. Проверяю оставшиеся варианты.")
