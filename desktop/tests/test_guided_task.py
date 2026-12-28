@@ -11,6 +11,7 @@ from PIL import Image, ImageGrab
 from desktop.core import guided_task as gt
 from desktop.core.agent import Agent
 from desktop.core.control import registry
+from desktop.core.platform import guided_fields as fields
 from desktop.core.platform import guided_find as page
 from desktop.core.platform import guided_tabs as tabs
 from desktop.core.platform import guided_uia as gui
@@ -217,6 +218,60 @@ def test_choose_one_of_two_windows_then_search_without_screenshots(browser):
     browser.grab.assert_not_called()
     gt.control.execute.assert_not_called()
     assert not browser.sent
+
+
+@pytest.mark.parametrize("event", ["ok", "current", "deny", "switched", "pause", "disconnect", "password"])
+def test_local_fill_after_tab_choice_never_exposes_values(browser, monkeypatch, event):
+    edit = element(50004, "Поиск", CurrentHasKeyboardFocus=True)
+    edit.pattern.CurrentValue = ""
+    edit.pattern.SetValue.side_effect = lambda text: setattr(edit.pattern, "CurrentValue", text)
+    field = fields.Field((1,), (2,), "Поиск", "query", "textbox")
+    monkeypatch.setattr(fields, "_locate", lambda *_: (field, edit))
+    goal = "Найди вкладку «Расписание» и введи в поле «Поиск» текст «Зелёный чай»"
+    if event == "current":
+        browser.win = browser.destination._asdict()
+        goal = "На этой странице введи в поле «Поиск» текст «Зелёный чай»"
+
+    def approve(kind, arg):
+        if kind != "computer.fill":
+            return True
+        assert "Поиск" in arg and "Зелёный чай" in arg and "Chrome" in arg
+        if event == "switched":
+            browser.tab.pattern.CurrentIsSelected = False
+        if event == "pause":
+            monkeypatch.setitem(gt.safety.PAUSED, "on", True)
+        if event == "disconnect":
+            browser.link.on_disconnected()
+        if event == "password":
+            monkeypatch.setattr(gui, "has_password", lambda *_a, **_kw: True)
+        return event != "deny"
+
+    browser.agent.confirmations.ask.side_effect = approve
+    result = run(browser, goal=goal)
+    assert browser.agent.confirmations.ask.await_args.args[0] == "computer.fill"
+    if event in ("ok", "current"):
+        assert result["status"] == "done"
+        edit.pattern.SetValue.assert_called_once_with("Зелёный чай")
+    else:
+        assert result["status"] == "failed"
+        edit.pattern.SetValue.assert_not_called()
+    assert "Зелёный чай" not in str(result) + str(gt.safety.recent())
+    browser.grab.assert_not_called()
+    page.navigate.assert_not_called()
+    gt.control.execute.assert_not_called()
+    assert not browser.sent
+
+
+@pytest.mark.parametrize("goal", [
+    "На странице введи в поле «Логин» текст «Олег»",
+    "На этой странице в поле «Поиск» введи «стол» и нажми Enter",
+    "Найди вкладку «Планы» и введи в поле «Тема» «https://example.org»",
+])
+def test_invalid_local_form_never_falls_back_to_planner(pc, goal):
+    assert run(pc, goal=goal)["status"] == "failed"
+    pc.agent.confirmations.ask.assert_not_called()
+    pc.grab.assert_not_called()
+    assert not pc.sent
 
 
 @pytest.mark.parametrize("event", ["deny_scan", "denied", "invalid", "stale", "private", "window_changed", "closed",

@@ -9,7 +9,7 @@ from desktop.core import control
 from desktop.core import results as R
 from desktop.core.control import safety
 from desktop.core.control.registry import Ctx
-from desktop.core.platform import guided_find, guided_launch, guided_tabs, guided_uia, guided_windows
+from desktop.core.platform import guided_fields, guided_find, guided_launch, guided_tabs, guided_uia, guided_windows
 from desktop.core.platform.guided_uia import Stopped, Target
 from desktop.core.platform.guided_windows import Window
 from desktop.core.vision_capture import changed, fingerprint, is_black
@@ -375,12 +375,24 @@ class WindowTask:
                 self.window = current
                 self.tab_active = True
                 await asyncio.to_thread(self.verify)
+                if request.entry:
+                    return await self.fill_field(request.entry)
                 if request.search:
                     return await self.find_text(request.search)
                 return R.done("Нужная вкладка открыта и проверена на ПК.")
             previous = current
             await asyncio.sleep(.2)
         raise Stopped("не подтвердила выбор вкладки, проверь браузер")
+
+    async def fill_field(self, entry):
+        self.local_search = True
+        await asyncio.to_thread(self.verify)
+        field = await asyncio.to_thread(guided_fields.prepare, self.window, entry, self.verify)
+        name = f"«{self.window.title}» ({self.window.process})"
+        await self.approve("fill", f"«{field.name}» в окне {name} и ввести «{entry.text}»")
+        await asyncio.to_thread(guided_fields.fill, self.window, entry, field, self.verify)
+        await asyncio.to_thread(self.verify)
+        return R.done("Заполнила пустое поле и сверила текст. Кнопку отправки не нажимала.")
 
     async def find_text(self, search):
         self.local_search = True
@@ -401,15 +413,24 @@ class WindowTask:
 
     async def run(self, goal):
         tabs = guided_tabs.parse(goal)
-        search = None if tabs else guided_find.parse(goal)
-        if tabs or search:
+        entry = None if tabs else guided_fields.parse(goal)
+        search = None if tabs or entry else guided_find.parse(goal)
+        if tabs or search or entry:
             status = "failed"
+            action = "computer.tabs" if tabs else "computer.find"
+            if entry or (tabs and tabs.entry):
+                action = "computer.fill"
             try:
-                result = await self.find_tab(tabs) if tabs else await self.find_text(search)
+                if tabs:
+                    result = await self.find_tab(tabs)
+                elif entry:
+                    result = await self.fill_field(entry)
+                else:
+                    result = await self.find_text(search)
                 status = "done"
                 return result
             finally:
-                safety.journal("computer.tabs" if tabs else "computer.find", status)
+                safety.journal(action, status)
         self.pending = guided_windows.route(goal)
         first = self.pending[0] if self.pending and guided_windows.starts_with_app(goal) else None
         await asyncio.to_thread(self.guard)

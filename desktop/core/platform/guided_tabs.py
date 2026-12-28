@@ -4,13 +4,14 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from desktop.core.platform import guided_find, guided_uia, guided_windows, uia
+from desktop.core.platform import guided_fields, guided_find, guided_uia, guided_windows, uia
 from desktop.core.platform.guided_uia import Stopped
 
 _REQUEST = re.compile(
     r"^(?:(?:найди|покажи) (?:мне )?вкладку(?: браузера)?|(?:перейди на|выбери|открой) вкладку браузера)\b",
     re.I)
-_NEXT = re.compile(r"(?:,? (?:и|затем) |, )(?=(?:найди|покажи|выдели)\b)", re.I)
+_NEXT = re.compile(r"(?:,? (?:и|затем) |, )(?=(?:на ней )?"
+                   r"(?:найди|покажи|выдели|введи|впиши|заполни|в (?:пустое )?поле)\b)", re.I)
 _PRIVATE = re.compile(r"://|www\.|@|\b(?:incognito|приватн|инкогнито|inprivate)|[a-z0-9_-]{32}", re.I)
 _BROWSERS = {"chrome.exe": "Chrome", "msedge.exe": "Edge", "firefox.exe": "Firefox",
              "browser.exe": "Яндекс Браузер", "brave.exe": "Brave", "opera.exe": "Opera"}
@@ -20,6 +21,7 @@ _BROWSERS = {"chrome.exe": "Chrome", "msedge.exe": "Edge", "firefox.exe": "Firef
 class Request:
     title: str
     search: guided_find.Search | None
+    entry: guided_fields.Entry | None = None
 
 
 def parse(goal):
@@ -38,10 +40,13 @@ def parse(goal):
         raise Stopped("укажи от 2 до 100 символов названия вкладки без адреса")
     search = None
     if rest:
+        entry = guided_fields.parse(rest[0], after_tab=True)
+        if entry:
+            return Request(title.strip(), None, entry)
         query = re.sub(r"\bна ней\b", "на странице", rest[0], count=1, flags=re.I)
         search = guided_find.parse(query)
         if not search or search.destination:
-            raise Stopped("после выбора вкладки можно найти фразу на этой странице")
+            raise Stopped("после выбора вкладки можно найти фразу или заполнить пустое поле")
     return Request(title.strip(), search)
 
 
