@@ -12,7 +12,7 @@ from datetime import datetime
 
 import config
 from modules import proactive as policy
-from sakura_core import errands, job_devices, owner_memory, proactive
+from sakura_core import day_brief, errands, job_devices, owner_memory, proactive
 from sakura_core.chat_hooks import private_telegram_reply
 from sakura_core.job_delivery import receipt
 from sakura_core.job_requests import MOSCOW, Request
@@ -46,6 +46,8 @@ class Choice:
     session: str
     explicit: bool
     deadline: bool = False
+    signal: str = ""
+    stamp: str = ""
 
 
 _pending = {}
@@ -78,6 +80,19 @@ def _choice(profile, now):
     return None
 
 
+async def _pick(profile, now):
+    base = _choice(profile, now)
+    today = now.date().toordinal()
+    if (profile.paused or not profile.contextual or not period(now) or profile.habits.get(period(now))
+            or profile.quiet.get("day:context", 0) > today):
+        return base, None
+    day = await asyncio.to_thread(day_brief.collect, now, profile)
+    if not day.signal:
+        return base, None
+    return Choice(config.MASTER_ID, profile.revision, "day", today, "context", "", False,
+                  signal=day.signal, stamp=day.stamp), day
+
+
 def _buttons(token):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     return InlineKeyboardMarkup(inline_keyboard=[[
@@ -105,16 +120,24 @@ async def _offer(bot):
     global _retry_after
     if time.monotonic() < _retry_after:
         return
+    owner = config.MASTER_ID
     profile = await owner_memory.read()
     now = datetime.now(MOSCOW)
-    if not profile or not (choice := _choice(profile, now)):
+    if not profile or profile.paused or not period(now) or owner != config.MASTER_ID:
         return
-    stamp = key("routine", choice.owner, choice.day)
+    if not profile.contextual and not profile.choices(now):
+        return
+    stamp = key("routine", owner, now.date().toordinal())
     state = await asyncio.to_thread(policy.load_state)
-    if (stamp in state.get("receipts", {}) or _silent(state, choice.owner, now)
+    if (stamp in state.get("receipts", {}) or _silent(state, owner, now)
             or not await proactive.optional_allowed("habit")):
         return
-    if choice.deadline:
+    choice, _ = await _pick(profile, now)
+    if not choice or choice.owner != owner:
+        return
+    if choice.signal:
+        text = day_brief.PROMPTS[choice.signal]
+    elif choice.deadline:
         text = "У текущего проекта близкий или недавно прошедший срок. Показать заметки и оставшиеся шаги?"
     elif choice.explicit:
         text = f"Мастер, как ты и просил, напоминаю {PERIODS[choice.slot]}. {PROMPTS[choice.kind]}"
@@ -122,7 +145,9 @@ async def _offer(bot):
         text = f"Мастер, я заметила, что {PERIODS[choice.slot]} {LEARNED[choice.kind]}"
     token = secrets.token_hex(12)
     refreshed = await owner_memory.read()
-    if not refreshed or choice != _choice(refreshed, datetime.now(MOSCOW)):
+    if not refreshed or choice != (await _pick(refreshed, datetime.now(MOSCOW)))[0]:
+        return
+    if owner != config.MASTER_ID or owner_memory.blocked():
         return
     _retry_after = time.monotonic() + 1800
     message = await bot.send_message(choice.owner, text,
@@ -149,9 +174,10 @@ async def respond(call, bot):
     await call.answer()
     state = await asyncio.to_thread(policy.load_state)
     profile = await owner_memory.read()
+    current, day = await _pick(profile, datetime.now(MOSCOW)) if profile else (None, None)
     if (not profile or time.monotonic() >= expires or config.MASTER_ID != choice.owner
             or _silent(state, choice.owner, datetime.now(MOSCOW))
-            or choice != _choice(profile, datetime.now(MOSCOW))):
+            or choice != current or owner_memory.blocked()):
         if choice.owner == config.MASTER_ID:
             await bot.send_message(choice.owner, "Обстоятельства изменились. Ничего не запускала.")
         return
@@ -169,6 +195,12 @@ async def respond(call, bot):
                      else "Настройки изменились. Пауза не сохранена.")
         except owner_memory._DB_ERRORS:
             reply = "Не удалось сохранить паузу."
+    elif choice.signal:
+        fresh = await owner_memory.read()
+        if not fresh or fresh.revision != choice.revision or config.MASTER_ID != choice.owner:
+            return
+        reply = (owner_memory.checkpoint(profile) + "\n\n" + day.project
+                 if choice.signal == "project" else day.text)
     elif choice.kind == "project":
         reply = owner_memory.checkpoint(profile)
     elif choice.kind == "docs":

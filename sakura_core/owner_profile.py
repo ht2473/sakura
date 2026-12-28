@@ -60,6 +60,7 @@ class Profile:
     active: str = ""
     backlog: dict[str, list[str]] = field(default_factory=dict)
     due: dict[str, int] = field(default_factory=dict)
+    contextual: bool = False
 
     def __post_init__(self):
         slots = {f"{part}:{kind}" for part in PERIODS for kind in KINDS}
@@ -77,12 +78,13 @@ class Profile:
                        for name, day in self.due.items())):
             raise ValueError("Повреждён список шагов проекта")
         if (type(self.paused) is not bool or type(self.learning) is not bool
+                or type(self.contextual) is not bool
                 or not isinstance(self.revision, str)
                 or any(name != "" and not DEVICE.fullmatch(name) for name in (self.pc, self.phone))
                 or (self.app != "" and not safe(self.app, 60))
                 or len(self.docs) > 12 or any(not safe(k, 30) or not safe(v, 100) for k, v in self.docs.items())
                 or any(k not in PERIODS or v not in KINDS for k, v in self.habits.items())
-                or any(k not in slots or type(v) is not int for k, v in self.quiet.items())
+                or any(k not in slots | {"day:context"} or type(v) is not int for k, v in self.quiet.items())
                 or any(k not in slots or not isinstance(v, list) or len(v) > 15
                        or any(type(day) is not int for day in v) for k, v in self.days.items())):
             raise ValueError("Повреждён профиль владельца")

@@ -40,6 +40,7 @@ _HELP = """Личная память
 /mine step собрать данные — добавить шаг. /mine done собрать данные — отметить выполненным
 /mine due 2027-05-01 — срок и подсказки для выбранного проекта. /mine forget due — снять срок
 /mine why — почему предлагаются действия в это время
+/mine context on|off — подсказывать про пересечения занятий, сроки и проект
 /mine habit morning daily — предлагать сводку утром
 Время по Москве. morning 7–12, day 12–17, evening 17–22.
 Действия daily, health, docs, app, project. В каждом окне одна явная привычка.
@@ -176,7 +177,8 @@ async def observe(req: Request):
 
 def _show(profile):
     lines = ["Личная память " + ("на паузе." if profile.paused else "включена."),
-             "Учёт частоты " + ("включён." if profile.learning else "отключён.")]
+             "Учёт частоты " + ("включён." if profile.learning else "отключён."),
+             "Подсказки по плану дня " + ("включены." if profile.contextual else "отключены.")]
     lines.extend(f"{label} — {getattr(profile, slot)}" for slot, label in _NAMES.items() if getattr(profile, slot))
     online = {peer.device for action in devices.ACTIONS for peer in devices.candidates(action)
               if DEVICE.fullmatch(peer.device)}
@@ -191,6 +193,9 @@ def _show(profile):
             lines.append(f"{KINDS[kind].capitalize()} {PERIODS[part]} — дней с запросами: {count}")
     for slot, until in profile.quiet.items():
         if until > today:
+            if slot == "day:context":
+                lines.append(f"План дня — дней до следующей подсказки: {until - today}")
+                continue
             part, kind = slot.split(":")
             lines.append(f"{KINDS[kind].capitalize()} {PERIODS[part]} — дней до следующей подсказки: {until - today}")
     lines.extend(f"/mydoc {name} — {query}" for name, query in profile.docs.items())
@@ -227,10 +232,12 @@ def _why(profile):
         return _PRIVATE
     slot = period(now)
     choices = profile.choices(now)
-    if not choices:
+    if not choices and not profile.contextual:
         return ("Сейчас подходящих предложений нет. Учитываю время, паузы и сегодняшние действия. "
                 "Список настроек — /mine show.")
     lines = ["Сначала проверяю доступность устройства, режим тишины и дневной лимит."]
+    if profile.contextual:
+        lines.append("С 7 до 22 МСК сверяю занятия, сроки на сегодня и тему проекта. Явная привычка важнее.")
     for kind in choices:
         if profile.habits.get(slot) == kind:
             reason = "явная настройка для этого времени"
@@ -288,6 +295,10 @@ def _change(profile, command):
     lower = command.casefold()
     verb, _, value = command.partition(" ")
     verb = verb.casefold()
+    if lower == "context off":
+        profile.contextual = False
+        profile.quiet.pop("day:context", None)
+        return "Выключила подсказки по плану дня."
     if lower in ("pause", "resume"):
         profile.paused = lower == "pause"
         return "Приостановила личную память." if profile.paused else "Возобновила личную память."
@@ -297,6 +308,9 @@ def _change(profile, command):
         return "Остановила учёт частоты и удалила счётчики."
     if profile.paused and verb != "forget":
         return "Личная память на паузе. Для продолжения — /mine resume."
+    if lower == "context on":
+        profile.contextual = True
+        return "Включила подсказки по плану дня. Выключить — /mine context off."
     if verb == "project":
         name, _, topic = value.partition("=")
         name, topic = name.strip().casefold(), topic.strip()
@@ -430,7 +444,9 @@ async def _handle(command, *, key, trusted, private_chat):
         return _HELP if private_chat else _SHORT
     if lower == "clear" and not private_chat:
         return "Очистка доступна в личном чате по команде /mine clear."
-    if blocked() and lower not in ("pause", "clear", "stop"):
+    if lower == "context on" and not private_chat:
+        return "Включить подсказки можно в личном чате — /mine context on."
+    if blocked() and lower not in ("pause", "clear", "stop", "context off"):
         return _PRIVATE
     try:
         if lower == "clear":

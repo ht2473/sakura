@@ -50,13 +50,18 @@ def _safe(text):
 
 
 def _lessons(now):
+    return day_lessons(now) or []
+
+
+def day_lessons(now):
+    """None означает, что свободные промежутки по этим данным определять нельзя."""
     store = get_store()
     latest = store.fetched_at()
     if not latest or not query.covers(now.date(), store):
-        return []
+        return None
     stamp = latest.astimezone(MOSCOW) if latest.tzinfo else latest.replace(tzinfo=MOSCOW)
     if not timedelta() <= now - stamp <= timedelta(days=config.SCHEDULE_STALE_DAYS):
-        return []
+        return None
     return sorted(query.on(now.date(), store), key=lambda x: x.start)
 
 
