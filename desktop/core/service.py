@@ -1005,7 +1005,7 @@ class CoreService:
 
     async def cmd_confirm_answer(self, msg: dict):
         asker = getattr(self._agent, "confirmations", None)
-        if asker is None or not asker.answer(str(msg.get("id")), msg.get("yes") is True):
+        if asker is None or not asker.answer(str(msg.get("id")), msg.get("yes") is True, msg.get("choice")):
             raise ApiError("not_found", "запрос подтверждения уже закрыт")
         return {"ok": True}
 

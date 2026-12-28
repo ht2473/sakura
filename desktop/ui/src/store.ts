@@ -26,7 +26,10 @@ export interface Slice<T> {
 
 export interface ScenarioEvent { run_id: string; step: number; status: string; detail: string }
 
-export interface ConfirmRequest { id: string; action: string; label: string; ts: number; expires: number }
+export interface ConfirmRequest {
+  id: string; action: string; label: string; ts: number; expires: number;
+  options?: { name: string; context: string }[];
+}
 /** Задача агента браузера (событие ядра browser_task); done/fail/cancelled приходят уведомлением. */
 export interface BrowserTask { task_id: string; state: "running" | "paused"; text: string }
 
@@ -57,7 +60,7 @@ export interface AppState {
   /** «Готово» на паузе задачи в браузере. */
   resumeBrowser(taskId: string): Promise<void>;
   panic(on?: boolean): Promise<void>;
-  answerConfirm(id: string, yes: boolean): Promise<void>;
+  answerConfirm(id: string, yes: boolean, choice?: number): Promise<void>;
   /** «Отмена» в тосте выключения. */
   cancelPower(): Promise<void>;
   /** Последние уведомления (виджет «Уведомления»); в файл не пишутся. */
@@ -421,9 +424,10 @@ export function createAppStore(client: CoreClient) {
           // ядро недоступно — кнопка останется видимой
         }
       },
-      async answerConfirm(id, yes) {
+      async answerConfirm(id, yes, choice) {
         set({ confirms: get().confirms.filter((c) => c.id !== id) });
-        try { await client.call("confirm_answer", { id, yes }); } catch { /* запрос уже закрыт */ }
+        try { await client.call("confirm_answer", choice === undefined ? { id, yes } : { id, yes, choice }); }
+        catch { /* запрос уже закрыт */ }
       },
 
       async cancelPower() {

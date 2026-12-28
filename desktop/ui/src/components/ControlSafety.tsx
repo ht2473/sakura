@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { bridge } from "../bridge";
 import { useMediaClient } from "../media/MediaContext";
-import { errorText, useApp } from "../store";
+import { type ConfirmRequest, errorText, useApp } from "../store";
 
 export function ControlBanner() {
   const busy = useApp((s) => s.pcAction);
@@ -57,11 +57,41 @@ export function BrowserTaskBanner() {
   );
 }
 
+function TabChoice({ request }: { request: ConfirmRequest }) {
+  const [picked, setPicked] = useState<number>();
+  const answer = useApp((s) => s.answerConfirm);
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Выбор вкладки" className="fixed inset-0 z-50 grid place-items-center bg-black/60 backdrop-blur-sm">
+      <div className="stage-in liquid-glass flex max-h-[90vh] w-[min(94vw,480px)] flex-col rounded-card p-5 shadow-soft">
+        <h2 className="mb-2 text-base font-semibold text-ink">В какую вкладку перейти?</h2>
+        <p className="mb-3 text-sm text-ink-dim">{request.label}</p>
+        <div role="radiogroup" aria-label="Открытые вкладки" className="min-h-0 space-y-2 overflow-y-auto">
+          {request.options?.map((option, index) => (
+            <label key={index} className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 ${picked === index ? "border-accent bg-accent/10" : "border-line"}`}>
+              <input type="radio" name="tab-choice" className="mt-1 accent-accent" checked={picked === index} onChange={() => setPicked(index)} />
+              <span className="min-w-0 break-words">
+                <bdi className="block text-sm font-medium text-ink">{option.name}</bdi>
+                <bdi className="mt-1 block text-xs text-ink-dim">{option.context}</bdi>
+              </span>
+            </label>
+          ))}
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={() => void answer(request.id, false)} className="liquid-pill rounded-xl px-4 py-2 text-sm text-ink-dim hover:text-ink">Отмена</button>
+          <button type="button" disabled={picked === undefined} onClick={() => void answer(request.id, true, picked)}
+                  className="rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white disabled:opacity-40">Перейти к вкладке</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ConfirmDialog() {
   const confirms = useApp((s) => s.confirms);
   const answer = useApp((s) => s.answerConfirm);
   const c = confirms[0];
   if (!c) return null;
+  if (c.options) return <TabChoice key={c.id} request={c} />;
   return (
     <div role="dialog" aria-label="Разрешить действие?" className="fixed inset-0 z-50 grid place-items-center bg-black/60 backdrop-blur-sm">
       <div className="stage-in liquid-glass w-[420px] rounded-card p-5 shadow-soft">
@@ -123,7 +153,7 @@ export function ActionCenter() {
               {confirms.map((c) => (
                 <div key={c.id} className="flex items-center gap-2 py-1 text-ink">
                   <span className="flex-1 break-words">{c.label}</span>
-                  <button type="button" onClick={() => void answer(c.id, true)} className="underline">Да</button>
+                  {!c.options && <button type="button" onClick={() => void answer(c.id, true)} className="underline">Да</button>}
                   <button type="button" onClick={() => void answer(c.id, false)} className="text-ink-dim underline">Нет</button>
                 </div>
               ))}

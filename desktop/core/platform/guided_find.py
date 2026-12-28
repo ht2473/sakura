@@ -97,19 +97,62 @@ def _document(window):
     return doc, pattern
 
 
-def _find(pattern, search, guard):
-    remaining = pattern.DocumentRange.Clone()
-    for number in range(abs(search.index)):
-        guard()
-        match = remaining.FindText(search.text, search.index == -1, True)
-        if not match:
-            return None
-        # Начало следующего поиска с конца совпадения. Не учитываем перекрытия.
-        if remaining.CompareEndpoints(0, match, 1) >= 0:
-            raise Stopped("приложение не подтвердило границы совпадения")
-        if number + 1 < abs(search.index):
+def _ranges(window, doc, pattern, reverse, guard):
+    from desktop.core.platform.windows import BROWSER_EXES
+
+    if window.process in BROWSER_EXES and window.process != "firefox.exe":
+        # У Chromium смещения DocumentRange.FindText после границы абзаца могут
+        # указывать на соседний текст. Ищем в отдельных диапазонах Text.
+        blocks = doc.FindAll(4, uia.client().CreatePropertyCondition(30003, 50020))
+        count = blocks.Length
+        if count > 1500:
+            raise Stopped("слишком много фрагментов текста на странице")
+        if count:
+            for i in range(count):
+                if i % 40 == 0:
+                    guard()
+                block = blocks.GetElement(count - i - 1 if reverse else i)
+                if block.CurrentIsPassword:
+                    raise Stopped("нельзя искать в защищённом фрагменте")
+                yield pattern.RangeFromChild(block), block
+            return
+    yield pattern.DocumentRange.Clone(), None
+
+
+def _find(window, doc, pattern, search, guard):
+    left = abs(search.index)
+    reverse = search.index == -1
+    for remaining, block in _ranges(window, doc, pattern, reverse, guard):
+        while left:
+            if block is None:
+                guard()
+            match = remaining.FindText(search.text, reverse, True)
+            if not match:
+                break
+            if remaining.CompareEndpoints(0, match, 1) >= 0:
+                raise Stopped("приложение не подтвердило границы совпадения")
+            left -= 1
+            if not left:
+                return match, block
             remaining.MoveEndpointByRange(0, match, 1)
-    return match
+    return None, None
+
+
+def _selected(pattern, hit, block, text):
+    selection = pattern.GetSelection()
+    if selection.Length != 1:
+        return False
+    actual = selection.GetElement(0)
+    if actual.Compare(hit):
+        return True
+    # В Chromium конец строки и начало следующей могут обозначать одну границу.
+    # Сверяем начало, всю геометрию и отсутствие лишнего текста в выделении.
+    if block is None or actual.CompareEndpoints(0, hit, 0) != 0:
+        return False
+    enclosing = actual.GetEnclosingElement()
+    return (enclosing and not enclosing.CurrentIsPassword
+            and actual.GetBoundingRectangles() == hit.GetBoundingRectangles()
+            and actual.GetText(len(text.encode("utf-16-le")) // 2 + 1) == text)
 
 
 def _visible(doc, match):
@@ -140,7 +183,7 @@ def _read(window, search, guard, *, visible=False, selected=False):
             doc, pattern = page
             if search.select and not pattern.SupportedTextSelection:
                 raise Stopped("здесь нельзя выделить текст, попробуй поиск без выделения")
-            hit = _find(pattern, search, guard)
+            hit, block = _find(window, doc, pattern, search, guard)
             if not hit:
                 reason = "не нашла запрошенное совпадение в доступном тексте документа"
                 continue
@@ -148,20 +191,19 @@ def _read(window, search, guard, *, visible=False, selected=False):
             if not enclosing or enclosing.CurrentIsPassword:
                 raise Stopped("нельзя проверить безопасность найденной области")
             # Не читаем соседний текст или весь документ. UIA считает длину в единицах UTF-16.
-            if hit.GetText(len(search.text.encode("utf-16-le")) // 2).casefold() != search.text.casefold():
+            text = hit.GetText(len(search.text.encode("utf-16-le")) // 2)
+            if text.casefold() != search.text.casefold():
                 reason = "найденный фрагмент изменился"
                 continue
             shown = _visible(doc, hit)
             if visible and not shown:
                 reason = "не подтвердила видимость совпадения после прокрутки"
                 continue
-            if selected:
-                selection = pattern.GetSelection()
-                if selection.Length != 1 or not selection.GetElement(0).Compare(hit):
-                    reason = "приложение не подтвердило выделение нужного фрагмента"
-                    continue
+            if selected and not _selected(pattern, hit, block, text):
+                reason = "приложение не подтвердило выделение нужного фрагмента"
+                continue
             guard()
-            return hit, shown
+            return hit, shown, block
         except Stopped:
             raise
         except Exception:  # noqa: BLE001 — провайдер заменил элементы или не отдал диапазон
@@ -171,10 +213,16 @@ def _read(window, search, guard, *, visible=False, selected=False):
 
 def navigate(window, search, guard):
     try:
-        hit, shown = _read(window, search, guard)
+        hit, shown, block = _read(window, search, guard)
         if not shown:
-            hit.ScrollIntoView(True)
-            hit, _ = _read(window, search, guard, visible=True)
+            item = (uia._pattern(block, 10017, uia._gen().IUIAutomationScrollItemPattern)
+                    if block is not None else None)
+            guard()
+            if item:
+                item.ScrollIntoView()
+            else:
+                hit.ScrollIntoView(True)
+            hit, _, _ = _read(window, search, guard, visible=True)
         if search.select:
             hit.Select()
             _read(window, search, guard, visible=True, selected=True)

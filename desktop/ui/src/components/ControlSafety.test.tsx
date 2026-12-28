@@ -61,3 +61,18 @@ test("центр действий: последние действия без с
   expect(screen.getByText(/Доступно обновление: 2/)).toBeTruthy();
   expect(screen.getAllByText("Завершить процесс 42").length).toBeGreaterThan(0);
 });
+
+test("переход требует выбора конкретной вкладки, уходит только индекс", async () => {
+  const { c } = setup();
+  act(() => c.push({
+    type: "confirm_request", id: "c3", action: "computer.choose_tab", label: "Выбери вкладку", ts: 1, expires: 61,
+    options: [{ name: "План", context: "Chrome · окно 1" }, { name: "План", context: "Chrome · окно 2" }],
+  }));
+  const submit = screen.getByRole("button", { name: "Перейти к вкладке" });
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  expect(screen.queryByText("Да, выполнить")).toBeNull();
+  fireEvent.click(screen.getAllByRole("radio")[1]!);
+  fireEvent.click(submit);
+  await act(async () => {});
+  expect(c.calls.find((x) => x.type === "confirm_answer")?.payload).toEqual({ id: "c3", yes: true, choice: 1 });
+});

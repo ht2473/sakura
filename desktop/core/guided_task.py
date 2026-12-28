@@ -9,7 +9,7 @@ from desktop.core import control
 from desktop.core import results as R
 from desktop.core.control import safety
 from desktop.core.control.registry import Ctx
-from desktop.core.platform import guided_find, guided_launch, guided_uia, guided_windows
+from desktop.core.platform import guided_find, guided_launch, guided_tabs, guided_uia, guided_windows
 from desktop.core.platform.guided_uia import Stopped, Target
 from desktop.core.platform.guided_windows import Window
 from desktop.core.vision_capture import changed, fingerprint, is_black
@@ -76,6 +76,8 @@ class WindowTask:
         self.transitions = set()
         self.launched = {}
         self.local_search = False
+        self.tab_choice = None
+        self.tab_active = False
 
     def check(self):
         if self.cancelled or safety.PAUSED["on"] or time.monotonic() >= self.deadline:
@@ -128,7 +130,8 @@ class WindowTask:
         self.check()
         if not self.pending or label != self.pending[0].label:
             raise Stopped("этот переход не предусмотрен в поручении владельца")
-        candidate = guided_windows.find(self.pending[0].selector)
+        candidate = (guided_tabs.bound_window(self.tab_choice) if self.tab_choice
+                     else guided_windows.find(self.pending[0].selector))
         self.check_window(candidate)
         if not candidate.title.strip() or len(candidate.title) > 180 or len(candidate.process) > 80:
             raise Stopped("не удалось однозначно показать заголовок окна для подтверждения")
@@ -136,6 +139,8 @@ class WindowTask:
                    else guided_uia.has_password(candidate.hwnd))
         if private:
             raise Stopped("в целевом окне есть защищённое поле")
+        if self.tab_choice:
+            guided_tabs.validate_choice(self.tab_choice)
         self.check()
         return candidate
 
@@ -257,6 +262,8 @@ class WindowTask:
             self.guard()
             if guided_uia.has_password(self.window.hwnd, include_hidden=True):
                 raise Stopped("в документе есть защищённое поле, поиск остановлен")
+            if self.tab_active and not guided_tabs.selected(self.tab_choice, self.window):
+                raise Stopped("активная вкладка изменилась, поиск остановлен")
             self.guard()
             return
         if changed(self.last_frame, self.frame()[1]):
@@ -321,6 +328,9 @@ class WindowTask:
         asker = getattr(self.agent, "confirmations", None)
         if not asker or not await asker.ask("computer." + kind, arg):
             raise Stopped("шаг не подтверждён на ПК")
+        await self.return_to_source()
+
+    async def return_to_source(self):
         # A local confirmation dialog can temporarily take focus.
         for _ in range(40):
             self.check()
@@ -330,6 +340,47 @@ class WindowTask:
                 return
             await asyncio.sleep(.2)
         raise Stopped("исходное окно не в фокусе")
+
+    def observe_tab(self):
+        self.check()
+        current = Window.from_info(self.vision._foreground())
+        self.check_window(current)
+        if guided_tabs.selected(self.tab_choice, current):
+            return current
+        if current != self.window:
+            raise Stopped("переключение привело в другую вкладку")
+        return None
+
+    async def find_tab(self, request):
+        self.local_search = True
+        await asyncio.to_thread(self.verify)
+        await self.approve("tabs", request.title)
+        tabs = await asyncio.to_thread(guided_tabs.search, request.title, self.verify, self.check_privacy)
+        index = await self.agent.confirmations.choose_tab([tab.option() for tab in tabs])
+        if type(index) is not int or not 0 <= index < len(tabs):
+            raise Stopped("выбор вкладки отменён или устарел")
+        await self.return_to_source()
+        choice = self.tab_choice = tabs[index]
+        self.check_privacy(choice.name, choice.window.process)
+        if choice.window != self.window:
+            self.pending = [guided_windows.Destination("tab", ("title", choice.window.title))]
+            await self.switch("tab")
+        await asyncio.to_thread(self.verify)
+        await asyncio.to_thread(guided_tabs.select, choice, self.verify)
+        # У выбранной вкладки должен стабилизироваться заголовок именно того же окна.
+        previous = None
+        for _ in range(12):
+            current = await asyncio.to_thread(self.observe_tab)
+            if current and current == previous:
+                self.window = current
+                self.tab_active = True
+                await asyncio.to_thread(self.verify)
+                if request.search:
+                    return await self.find_text(request.search)
+                return R.done("Нужная вкладка открыта и проверена на ПК.")
+            previous = current
+            await asyncio.sleep(.2)
+        raise Stopped("не подтвердила выбор вкладки, проверь браузер")
 
     async def find_text(self, search):
         self.local_search = True
@@ -343,20 +394,22 @@ class WindowTask:
             raise Stopped("не удалось показать заголовок документа для подтверждения")
         name = f"«{self.window.title}» ({self.window.process})"
         await self.approve("find", f"{search.description} в окне {name}")
+        await asyncio.to_thread(self.verify)
         result = await asyncio.to_thread(guided_find.navigate, self.window, search, self.verify)
         await asyncio.to_thread(self.verify)
         return R.done(result)
 
     async def run(self, goal):
-        search = guided_find.parse(goal)
-        if search:
+        tabs = guided_tabs.parse(goal)
+        search = None if tabs else guided_find.parse(goal)
+        if tabs or search:
             status = "failed"
             try:
-                result = await self.find_text(search)
+                result = await self.find_tab(tabs) if tabs else await self.find_text(search)
                 status = "done"
                 return result
             finally:
-                safety.journal("computer.find", status)
+                safety.journal("computer.tabs" if tabs else "computer.find", status)
         self.pending = guided_windows.route(goal)
         first = self.pending[0] if self.pending and guided_windows.starts_with_app(goal) else None
         await asyncio.to_thread(self.guard)

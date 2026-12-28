@@ -12,6 +12,7 @@ from desktop.core import guided_task as gt
 from desktop.core.agent import Agent
 from desktop.core.control import registry
 from desktop.core.platform import guided_find as page
+from desktop.core.platform import guided_tabs as tabs
 from desktop.core.platform import guided_uia as gui
 from desktop.core.platform import guided_windows as windows
 from desktop.core.platform import uia
@@ -172,6 +173,106 @@ def test_local_find_never_launches_missing_app(missing):
     gt.guided_launch.start.assert_not_called()
     missing.grab.assert_not_called()
     assert not missing.sent
+
+
+TAB_GOAL = "Найди вкладку «Расписание» и найди и выдели на ней второе совпадение «экономика»"
+
+
+@pytest.fixture
+def browser(apps, monkeypatch):
+    apps.destination = windows.Window(6, "chrome.exe", "Главная — Chrome", 79)
+    other = windows.Window(8, "firefox.exe", "Справка — Firefox", 92)
+    apps.match = tabs.Tab(apps.destination, "Расписание — Курс", (6, 12), 2)
+    apps.tab = element(50019, apps.match.name)
+    apps.agent.confirmations.choose_tab = AsyncMock(return_value=1)
+    monkeypatch.setattr(tabs, "_windows", lambda: [other, apps.destination])
+    monkeypatch.setattr(tabs, "_browser", lambda hwnd: apps.destination)
+
+    def entries(window):
+        if window == other:
+            return [(tabs.Tab(other, "Расписание — Библиотека", (8, 11), 3), element(50019, "Библиотека"))]
+        return [(apps.match, apps.tab)]
+
+    def select():
+        apps.tab.pattern.CurrentIsSelected = True
+        apps.win["title"] = apps.match.name + " — Chrome"
+
+    apps.tab.pattern.Select.side_effect = select
+    monkeypatch.setattr(tabs, "_tabs", entries)
+    monkeypatch.setattr(page, "navigate", Mock(return_value="Выделение проверено"))
+    return apps
+
+
+def test_choose_one_of_two_windows_then_search_without_screenshots(browser):
+    result = run(browser, goal=TAB_GOAL)
+    assert result["status"] == "done"
+    assert browser.win["hwnd"] == 6
+    choices = browser.agent.confirmations.choose_tab.await_args.args[0]
+    assert len(choices) == 2 and "Chrome" in choices[1]["context"]
+    assert [a.args[0] for a in browser.agent.confirmations.ask.await_args_list] == [
+        "computer.tabs", "computer.find_switch", "computer.find"]
+    browser.tab.pattern.Select.assert_called_once()
+    assert page.navigate.call_args.args[1] == page.Search("экономика", 2, True)
+    assert "Расписание" not in str(result) + str(gt.safety.recent())
+    browser.grab.assert_not_called()
+    gt.control.execute.assert_not_called()
+    assert not browser.sent
+
+
+@pytest.mark.parametrize("event", ["deny_scan", "denied", "invalid", "stale", "private", "window_changed", "closed",
+                                   "wrong_title", "unselected", "different_tab", "pause", "disconnect"])
+def test_no_tab_or_page_action_after_stale_choice(browser, monkeypatch, event):
+    def choose(_):
+        if event == "denied":
+            return None
+        if event == "invalid":
+            return True
+        if event == "stale":
+            browser.match = tabs.Tab(browser.destination, "Расписание — Другое", (6, 38), 2)
+        if event == "private":
+            monkeypatch.setattr(browser.agent.vision, "private_list", lambda: ["Курс"])
+        if event == "window_changed":
+            browser.destination = browser.destination._replace(pid=81)
+        if event == "closed":
+            monkeypatch.setattr(tabs, "_tabs", lambda window: [])
+        if event == "pause":
+            monkeypatch.setitem(gt.safety.PAUSED, "on", True)
+        if event == "disconnect":
+            browser.link.on_disconnected()
+        return 1
+
+    def approve(kind, arg):
+        if kind == "computer.find" and event == "different_tab":
+            browser.tab.pattern.CurrentIsSelected = False
+        return event != "deny_scan"
+
+    if event == "wrong_title":
+        browser.tab.pattern.Select.side_effect = lambda: browser.win.update(title="Другой раздел")
+    if event == "unselected":
+        browser.tab.pattern.Select.side_effect = lambda: browser.win.update(title=browser.match.name)
+    browser.agent.confirmations.ask.side_effect = approve
+    browser.agent.confirmations.choose_tab.side_effect = choose
+    result = run(browser, goal=TAB_GOAL)
+    assert result["status"] == "failed"
+    if event not in ("wrong_title", "unselected", "different_tab"):
+        browser.tab.pattern.Select.assert_not_called()
+    if event == "deny_scan":
+        browser.agent.confirmations.choose_tab.assert_not_called()
+    page.navigate.assert_not_called()
+    browser.grab.assert_not_called()
+    assert not browser.sent
+
+
+def test_selected_tab_no_repeat(browser):
+    browser.tab.pattern.CurrentIsSelected = True
+    browser.destination = browser.destination._replace(title=browser.match.name + " — Chrome")
+    browser.match = tabs.Tab(browser.destination, browser.match.name, browser.match.runtime_id, 2)
+    browser.win = browser.destination._asdict()
+    assert run(browser, goal="Покажи вкладку Расписание")["status"] == "done"
+    browser.tab.pattern.Select.assert_not_called()
+    windows.activate.assert_not_called()
+    page.navigate.assert_not_called()
+    assert not browser.sent
 
 
 @pytest.mark.parametrize("reason", ["disabled", "insecure", "private", "password", "terminal", "guest",

@@ -125,3 +125,58 @@ def test_no_replay_after_failure(doc, error):
     with pytest.raises(page.Stopped):
         page.navigate(WINDOW, page.Search("срок", 1, True), doc.guard)
     assert doc.hit.Select.call_count + doc.hit.ScrollIntoView.call_count == 1
+
+
+CHROME = guided_windows.Window(7, "chrome.exe", "Document", 123)
+
+
+@pytest.fixture
+def chromium(doc):
+    a, b = [Mock(CurrentIsPassword=False) for _ in range(2)]
+    doc.element.FindAll = Mock(return_value=NS(Length=2, GetElement=[a, b].__getitem__))
+    first = Mock()
+    first.FindText.side_effect = [first.hit, None] * 3
+    first.CompareEndpoints.return_value = -4
+    doc.pattern.RangeFromChild.side_effect = {a: first, b: doc.remaining}.__getitem__
+    doc.a, doc.b, doc.first = a, b, first
+    doc.item = Mock()
+    uia._pattern.side_effect = lambda el, *_: doc.item if el is b else doc.pattern
+    return doc
+
+
+def test_chromium_scrolls_to_second_text_block_and_checks_selection(chromium):
+    doc = chromium
+    doc.hit.GetBoundingRectangles.side_effect = [(), (65, 50, 20, 10), (65, 50, 20, 10)]
+    page.navigate(CHROME, page.Search("срок", 2, True), doc.guard)
+    doc.item.ScrollIntoView.assert_called_once_with()
+    doc.hit.ScrollIntoView.assert_not_called()
+    doc.hit.Select.assert_called_once()
+    doc.first.hit.Select.assert_not_called()
+    doc.pattern.DocumentRange.Clone.assert_not_called()
+    assert doc.pattern.RangeFromChild.call_args_list == [call(doc.a), call(doc.b)] * 3
+
+
+@pytest.mark.parametrize("error", ["other_start", "extra_text", "other_rect", "protected", None])
+def test_chromium_equivalent_end_of_line_requires_exact_selection(chromium, error):
+    doc = chromium
+    selected = doc.selected.GetElement.return_value
+    selected.Compare.return_value = False
+    selected.CompareEndpoints.return_value = int(error == "other_start")
+    selected.GetText.return_value = "Сроки" if error == "extra_text" else "Срок"
+    selected.GetBoundingRectangles.return_value = (65, 50, 20, 10) if error != "other_rect" else ()
+    selected.GetEnclosingElement.return_value.CurrentIsPassword = error == "protected"
+    query = page.Search("срок", -1, True)
+    if error:
+        with pytest.raises(page.Stopped, match="подтвердило выделение"):
+            page.navigate(CHROME, query, doc.guard)
+    else:
+        assert "выделила" in page.navigate(CHROME, query, doc.guard)
+    doc.hit.Select.assert_called_once()
+    doc.first.FindText.assert_not_called()
+
+
+def test_chromium_rejects_protected_text_blocks(chromium):
+    chromium.a.CurrentIsPassword = True
+    with pytest.raises(page.Stopped, match="защищённом"):
+        page.navigate(CHROME, page.Search("срок", 1, True), chromium.guard)
+    chromium.pattern.RangeFromChild.assert_not_called()
