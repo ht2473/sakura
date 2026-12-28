@@ -9,7 +9,7 @@ from desktop.core import control
 from desktop.core import results as R
 from desktop.core.control import safety
 from desktop.core.control.registry import Ctx
-from desktop.core.platform import guided_uia, guided_windows
+from desktop.core.platform import guided_launch, guided_uia, guided_windows
 from desktop.core.platform.guided_uia import Stopped, Target
 from desktop.core.platform.guided_windows import Window
 from desktop.core.vision_capture import changed, fingerprint, is_black
@@ -21,6 +21,7 @@ MAX_SWITCHES = 4
 BLOCKED = {"cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "regedit.exe",
            "mmc.exe", "taskmgr.exe", "conhost.exe", "wt.exe", "wezterm-gui.exe",
            "powershell_ise.exe", "mintty.exe", "putty.exe", "code.exe", "devenv.exe",
+           "searchhost.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe",
            "pycharm64.exe", "wsl.exe", "bash.exe", "python.exe", "pythonw.exe"}
 SENSITIVE = re.compile(
     r"\b(?:удал|оплат|купить|отправ|подтверд|парол|плат[её]ж|разреш|запуст|установ|"
@@ -73,6 +74,7 @@ class WindowTask:
         self.step_error = None
         self.pending = []
         self.transitions = set()
+        self.launched = {}
 
     def check(self):
         if self.cancelled or safety.PAUSED["on"] or time.monotonic() >= self.deadline:
@@ -85,12 +87,20 @@ class WindowTask:
         if not self.vision or self.vision.settings.get("computer_control_allowed") is not True:
             raise Stopped("управление отключено на ПК")
 
-    def check_window(self, window):
-        title, process = window.title, window.process
+    def check_privacy(self, title, process):
         if (process.lower() in BLOCKED or PRIVATE.search(title) or SYSTEM_DIALOG.fullmatch(title.strip())
                 or not title.isprintable() or not process.isprintable()
                 or is_private(title, process, self.vision.private_list()) or safety.blocked_window(title, process)):
             raise Stopped("защищённое окно или поле")
+
+    def check_window(self, window):
+        process = window.process
+        self.check_privacy(window.title, process)
+        if process in self.launched:
+            child, path = self.launched[process]
+            if window.pid != child.pid:
+                raise Stopped("окно принадлежит другому процессу, продолжать не буду")
+            guided_launch.check_process(child, path)
 
     def guard(self):
         from desktop.core.platform import uia
@@ -115,42 +125,95 @@ class WindowTask:
 
     def destination(self, label):
         self.check()
-        if not self.pending or label != self.pending[0][0]:
+        if not self.pending or label != self.pending[0].label:
             raise Stopped("этот переход не предусмотрен в поручении владельца")
-        candidate = guided_windows.find(self.pending[0][1])
+        candidate = guided_windows.find(self.pending[0].selector)
         self.check_window(candidate)
         if not candidate.title.strip() or len(candidate.title) > 180 or len(candidate.process) > 80:
             raise Stopped("не удалось однозначно показать заголовок окна для подтверждения")
-        if candidate.hwnd == self.window.hwnd:
-            raise Stopped("это окно уже активно")
-        if guided_uia.has_password(candidate.hwnd):
+        private = (guided_uia.has_password(candidate.hwnd, include_hidden=True) if guided_windows.minimized(candidate)
+                   else guided_uia.has_password(candidate.hwnd))
+        if private:
             raise Stopped("в целевом окне есть защищённое поле")
         self.check()
         return candidate
 
-    def activate(self, label, candidate):
+    def activate(self, label, candidate, restore):
         self.verify()
-        if self.destination(label) != candidate:
+        if self.destination(label) != candidate or guided_windows.minimized(candidate) != restore:
             raise Stopped("целевое окно изменилось после подтверждения")
         self.guard()
-        guided_windows.activate(self.window, candidate, self.check)
+        operation = guided_windows.restore if restore else guided_windows.activate
+        operation(self.window, candidate, self.check)
+
+    async def launch(self, step):
+        field, exe = step.selector
+        if not step.launch or field != "process":
+            raise Stopped("нет нужного окна, для запуска явно попроси «открой» и назови программу")
+        if exe in self.launched:
+            raise Stopped("эту программу уже запускала, проверь её вручную")
+        self.check_privacy(step.label, exe)
+        path = await asyncio.to_thread(guided_launch.prepare, exe)
+        await asyncio.to_thread(self.guard)
+        await self.approve("launch", f"«{step.label}» ({path})")
+
+        def verify():
+            self.verify()
+            self.check_privacy(step.label, exe)
+            self.guard()
+
+        child = await asyncio.to_thread(guided_launch.start, exe, path, verify)
+        self.launched[exe] = child, path
+        previous = None
+        for _ in range(50):
+            self.check()
+            await asyncio.to_thread(guided_launch.check_process, child, path)
+            active = Window.from_info(await asyncio.to_thread(self.vision._foreground))
+            if active != self.window and (active.pid != child.pid or active.process != exe):
+                raise Stopped("при запуске фокус перешёл в другое приложение")
+            try:
+                candidate = await asyncio.to_thread(self.destination, step.label)
+            except guided_windows.MissingWindow:
+                candidate = None
+            # Не принимать заставку приложения за готовое основное окно.
+            if candidate and candidate == previous and active in (self.window, candidate):
+                return candidate
+            previous = candidate
+            await asyncio.sleep(.2)
+        raise Stopped("программа запущена, но не нашла стабильное окно, проверь его вручную")
 
     async def switch(self, label):
         if len(self.transitions) >= MAX_SWITCHES:
             raise Stopped("исчерпан лимит переходов между окнами")
         await asyncio.to_thread(self.verify)
-        candidate = await asyncio.to_thread(self.destination, label)
+        launched = False
+        try:
+            candidate = await asyncio.to_thread(self.destination, label)
+        except guided_windows.MissingWindow:
+            candidate = await self.launch(self.pending[0])
+            launched = True
+        if candidate.hwnd == self.window.hwnd:
+            raise Stopped("это окно уже активно")
         pair = self.window, candidate
         if pair in self.transitions:
             raise Stopped("повтор перехода между окнами")
-        await asyncio.to_thread(self.guard)
-        await self.approve("switch", f"«{candidate.title}» ({candidate.process})")
-        await asyncio.to_thread(self.activate, label, candidate)
+        name = f"«{candidate.title}» ({candidate.process})"
+        active = Window.from_info(await asyncio.to_thread(self.vision._foreground))
+        if launched and active == candidate:
+            # Новая программа сама заняла передний план. До отдельного согласия снимков нет.
+            self.window = candidate
+            await asyncio.to_thread(self.guard)
+            await self.approve("opened", name)
+        else:
+            await asyncio.to_thread(self.guard)
+            restore = await asyncio.to_thread(guided_windows.minimized, candidate)
+            await self.approve("restore" if restore else "switch", name)
+            await asyncio.to_thread(self.activate, label, candidate, restore)
         # Windows иногда запрещает перевод фокуса. Не эмулируем Alt+Tab и не повторяем команду.
         for _ in range(40):
             self.check()
             active = Window.from_info(await asyncio.to_thread(self.vision._foreground))
-            if active == candidate:
+            if active == candidate and not await asyncio.to_thread(guided_windows.minimized, candidate):
                 if await asyncio.to_thread(self.destination, label) != candidate:
                     raise Stopped("цель изменилась во время перехода")
                 self.window = candidate
@@ -258,6 +321,7 @@ class WindowTask:
 
     async def run(self, goal):
         self.pending = guided_windows.route(goal)
+        first = self.pending[0] if self.pending and guided_windows.starts_with_app(goal) else None
         await asyncio.to_thread(self.guard)
         await self.approve("start", f"{goal}» в окне «{self.window.title[:100]} ({self.window.process})")
         history = []
@@ -272,11 +336,11 @@ class WindowTask:
                     raise Stopped("нет видимого изменения после шага")
             self.check()
             payload = {"type": "computer_step", "goal": goal, "history": list(history), "screenshot": image}
-            while self.pending and self.window.matches(self.pending[0][1]):
+            while self.pending and self.window.matches(self.pending[0].selector):
                 self.pending.pop(0)
             if self.pending:
                 # На каждом шаге доступен только следующий переход из цели владельца.
-                payload["switch_targets"] = [self.pending[0][0]]
+                payload["switch_targets"] = [self.pending[0].label]
             reply = await self.link.request(payload, timeout=18)
             self.check()
             if not isinstance(reply, dict):
@@ -297,6 +361,8 @@ class WindowTask:
             if len(history) == MAX_STEPS - 1:
                 raise Stopped("лимит шагов, цель не подтверждена")
             command, arg = plan(action)
+            if self.pending and self.pending[0] is first and command != "window.focus":
+                raise Stopped("сначала нужно перейти в запрошенное приложение")
             self.verified = None
             if command == "window.focus":
                 status = "failed"

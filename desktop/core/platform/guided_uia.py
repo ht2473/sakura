@@ -9,9 +9,13 @@ from desktop.core.platform import uia
 
 # UIA_ControlTypePropertyId. Не разрешаем Invoke у произвольных Custom/Document.
 ROLES = {50000: "button", 50002: "check", 50004: "edit", 50005: "link",
-         50007: "item", 50011: "menu", 50019: "tab"}
+         50007: "item", 50011: "menu", 50013: "radio", 50019: "tab", 50024: "tree"}
 LABELS = {"button": "Кнопка", "link": "Ссылка", "tab": "Вкладка", "item": "Пункт списка",
+          "tree": "Выбрать узел дерева", "expand": "Раскрыть узел", "collapse": "Свернуть узел",
+          "radio": "Выбрать вариант",
           "menu": "Пункт меню", "edit": "Поле", "check": "Включить флажок", "uncheck": "Снять флажок"}
+SELECTION = {"tab", "item", "radio", "tree"}
+TREE_STATE = {"expand": 1, "collapse": 0}
 
 
 class Stopped(Exception):
@@ -41,13 +45,15 @@ class Target:
         return f"{LABELS[self.role]} «{self.name}»"
 
 
-def has_password(hwnd):
+def has_password(hwnd, *, include_hidden=False):
     """Защита кадра и при фокусе в другом поле формы авторизации."""
     try:
         client = uia.client()
-        visible = client.CreatePropertyCondition(30022, False)  # IsOffscreen
         password = client.CreatePropertyCondition(30019, True)  # IsPassword
-        return bool(client.ElementFromHandle(hwnd).FindFirst(4, client.CreateAndCondition(visible, password)))
+        if not include_hidden:
+            visible = client.CreatePropertyCondition(30022, False)  # IsOffscreen
+            password = client.CreateAndCondition(visible, password)
+        return bool(client.ElementFromHandle(hwnd).FindFirst(4, password))
     except Exception:  # noqa: BLE001 — даже при ошибке COM не снимаем окно
         raise Stopped("не удалось проверить окно на наличие защищённых полей") from None
 
@@ -70,7 +76,7 @@ def _match(el, target):
     if el.CurrentIsOffscreen or el.CurrentIsPassword:
         return None
     role = ROLES.get(el.CurrentControlType)
-    wanted = "check" if target.role == "uncheck" else target.role
+    wanted = {"uncheck": "check", "expand": "tree", "collapse": "tree"}.get(target.role, target.role)
     if not role or (wanted and role != wanted):
         return None
     name = el.CurrentName or ""
@@ -100,6 +106,8 @@ def _unique(hwnd, target):
     actual, el = found
     if not target.role and actual.role in ("edit", "check"):
         raise Stopped("для поля укажи ввод текста, для флажка — включить или снять")
+    if not target.role and actual.role in ("radio", "tree"):
+        raise Stopped("для переключателя или узла дерева укажи роль и нужное действие")
     if not el.CurrentIsEnabled:
         raise Stopped("элемент сейчас недоступен")
     return found
@@ -113,7 +121,9 @@ def _pattern(el, role):
             raise Stopped("поле только для чтения")
     elif role in ("check", "uncheck"):
         pattern = uia._pattern(el, uia._TOGGLE, g.IUIAutomationTogglePattern)
-    elif role in ("tab", "item"):
+    elif role in TREE_STATE:
+        pattern = uia._pattern(el, 10005, g.IUIAutomationExpandCollapsePattern)
+    elif role in SELECTION:
         pattern = uia._pattern(el, uia._SELECTION_ITEM, g.IUIAutomationSelectionItemPattern)
     else:
         pattern = uia._pattern(el, uia._INVOKE, g.IUIAutomationInvokePattern)
@@ -168,6 +178,9 @@ def _verified(hwnd, target, guard, text):
             elif target.role in ("check", "uncheck"):
                 if pat.CurrentToggleState == int(target.role == "check"):
                     return "флажок включён" if target.role == "check" else "флажок снят"
+            elif target.role in TREE_STATE:
+                if pat.CurrentExpandCollapseState == TREE_STATE[target.role]:
+                    return "узел раскрыт" if target.role == "expand" else "узел свёрнут"
             elif pat.CurrentIsSelected:
                 return "выбор проверен"
         except Stopped:
@@ -191,14 +204,24 @@ def perform(hwnd, target, guard, text=None):
             raise Stopped("неопределённое состояние флажка, нужен ручной выбор")
         if state == int(role == "check"):
             raise Stopped("флажок уже в нужном состоянии, переключение не выполняла")
-    if role in ("tab", "item") and pat.CurrentIsSelected:
+    if role in TREE_STATE:
+        state = pat.CurrentExpandCollapseState
+        if state not in (0, 1):
+            raise Stopped("не удалось определить состояние ветки дерева")
+        if state == TREE_STATE[role]:
+            raise Stopped("узел дерева уже в нужном состоянии")
+    if role in SELECTION and pat.CurrentIsSelected:
         raise Stopped("этот элемент уже выбран, повторный выбор не выполняла")
     guard()
     try:
         if role == "edit":
             pat.SetValue(text)
-        elif role in ("tab", "item"):
+        elif role in SELECTION:
             pat.Select()
+        elif role == "expand":
+            pat.Expand()
+        elif role == "collapse":
+            pat.Collapse()
         elif role in ("check", "uncheck"):
             pat.Toggle()
         else:

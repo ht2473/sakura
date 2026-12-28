@@ -40,7 +40,7 @@ def pc(monkeypatch):
     scene.grab = Mock(side_effect=lambda *, window: Image.new("RGB", (450, 320), scene.color))
     monkeypatch.setattr(ImageGrab, "grab", scene.grab)
     monkeypatch.setattr(uia, "focused_is_password", lambda: scene.password)
-    monkeypatch.setattr(gui, "has_password", lambda hwnd: False)
+    monkeypatch.setattr(gui, "has_password", lambda hwnd, **kw: False)
     scene.elements = [element(50004, "Поиск"), element(50000, "Справка")]
     monkeypatch.setattr(gui, "_elements", lambda hwnd: iter(scene.elements))
     monkeypatch.setattr(uia, "_gen", Mock())
@@ -188,7 +188,7 @@ def test_scroll_uses_windows_amounts_and_guard(monkeypatch, direction, amounts):
     pattern.Scroll.assert_called_once()
 
 
-@pytest.mark.parametrize("role,code", [("tab", 50019), ("item", 50007)])
+@pytest.mark.parametrize("role,code", [("tab", 50019), ("item", 50007), ("tree", 50024), ("radio", 50013)])
 def test_select_unique_role_after_rebuild(pc, monkeypatch, role, code):
     monkeypatch.setattr(gt.control, "execute", registry.execute)
     original = element(code, "Вид")
@@ -436,6 +436,7 @@ def apps(pc, monkeypatch):
 
     monkeypatch.setattr(windows, "find", Mock(side_effect=find))
     monkeypatch.setattr(windows, "activate", Mock(side_effect=activate))
+    monkeypatch.setattr(windows, "minimized", lambda window: False)
     return pc
 
 
@@ -592,3 +593,162 @@ def test_select_unique_windows_by_process_or_exact_title(monkeypatch):
     monkeypatch.setattr(windows, "_describe", Mock(side_effect=[items[1], OSError()]))
     with pytest.raises(gt.Stopped, match="список окон"):
         windows.find(("process", "notepad.exe"))
+
+
+@pytest.mark.parametrize("role,start,end", [("expand", 0, 1), ("collapse", 1, 0)])
+def test_tree_navigation_is_verified(pc, monkeypatch, role, start, end):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    node = element(50024, "Разделы")
+    pc.elements = [node]
+    node.pattern.CurrentExpandCollapseState = start
+    change = node.pattern.Expand if role == "expand" else node.pattern.Collapse
+    change.side_effect = lambda: setattr(node.pattern, "CurrentExpandCollapseState", end)
+    pc.actions = [dict(type="click", target=f"[{role}] Разделы"), dict(type="done")]
+    assert run(pc)["status"] == "done"
+    change.assert_called_once()
+    node.pattern.Select.assert_not_called()
+    assert pc.sent[1]["history"][0]["result"] == ("узел раскрыт" if end else "узел свёрнут")
+
+
+@pytest.mark.parametrize("initial", [1, 2, 3])
+def test_no_blind_tree_action(pc, monkeypatch, initial):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    node = element(50024, "Дом")
+    pc.elements = [node]
+    node.pattern.CurrentExpandCollapseState = initial
+    pc.actions = [dict(type="click", target="[expand] Дом")]
+    assert run(pc)["status"] == "failed"
+    node.pattern.Expand.assert_not_called()
+
+
+@pytest.mark.parametrize("event", ["ok", "denied", "password", "changed", "still_minimized"])
+def test_restore_needs_distinct_approval_and_verified_state(apps, monkeypatch, event):
+    apps.minimized = True
+    monkeypatch.setattr(windows, "minimized", lambda window: apps.minimized and window.hwnd == 6)
+    monkeypatch.setattr(gui, "has_password", lambda hwnd, **kw: event == "password" and kw.get("include_hidden"))
+
+    def restore(source, dest, check):
+        check()
+        apps.minimized = event == "still_minimized"
+        apps.win = dest._asdict()
+
+    def approve(kind, arg):
+        if kind == "computer.restore":
+            if event == "changed":
+                apps.minimized = False
+            return event != "denied"
+        return True
+
+    monkeypatch.setattr(windows, "restore", Mock(side_effect=restore))
+    apps.agent.confirmations.ask.side_effect = approve
+    apps.actions = [SWITCH, {"type": "done"}]
+    result = run(apps, goal="Восстанови Блокнот")
+    assert result["status"] == ("done" if event == "ok" else "failed")
+    assert windows.restore.call_count == int(event in ("ok", "still_minimized"))
+    assert len(apps.sent) == (2 if event == "ok" else 1)
+    assert apps.agent.confirmations.ask.await_args.args[0] == (
+        "computer.start" if event == "password" else "computer.restore")
+    windows.activate.assert_not_called()
+
+
+@pytest.fixture
+def missing(apps, monkeypatch):
+    apps.child = None
+    apps.focus = True
+    apps.path = r"C:\Windows\System32\notepad.exe"
+
+    def find(selector):
+        if not apps.child:
+            raise windows.MissingWindow("нет окна")
+        return apps.destination
+
+    def start(exe, expected, verify):
+        assert exe == "notepad.exe" and expected == apps.path
+        verify()
+        apps.child = NS(pid=79)
+        if apps.focus:
+            apps.win = apps.destination._asdict()
+        return apps.child
+
+    windows.find.side_effect = find
+    monkeypatch.setattr(gt.guided_launch, "prepare", Mock(return_value=apps.path))
+    monkeypatch.setattr(gt.guided_launch, "start", Mock(side_effect=start))
+    monkeypatch.setattr(gt.guided_launch, "check_process", Mock())
+    return apps
+
+
+@pytest.mark.parametrize("focus", [True, False])
+def test_launch_then_confirm_new_window_and_continue(missing, focus, monkeypatch):
+    monkeypatch.setattr(gt.control, "execute", registry.execute)
+    missing.focus = focus
+    missing.actions = [SWITCH, dict(type="click", target="[radio] Портрет"), dict(type="done")]
+    radio = element(50013, "Портрет")
+    radio.pattern.Select.side_effect = lambda: setattr(radio.pattern, "CurrentIsSelected", True)
+    missing.elements = [radio]
+    assert run(missing, goal="Запусти Блокнот и выбери вариант «Портрет»")["status"] == "done"
+    assert [a.args[0] for a in missing.agent.confirmations.ask.await_args_list] == [
+        "computer.start", "computer.launch", "computer.opened" if focus else "computer.switch", "computer.element"]
+    gt.guided_launch.start.assert_called_once()
+    gt.guided_launch.check_process.assert_called_with(missing.child, missing.path)
+    radio.pattern.Select.assert_called_once()
+    assert missing.path not in str(missing.sent)
+    assert missing.destination.title not in str(missing.sent)
+
+
+@pytest.mark.parametrize("goal", [
+    "Перейди в Блокнот", "Найди в Блокноте", "Восстанови Блокнот", "Не запускай Блокнот",
+    "Введи «открой Блокнот»", "Введи в поле поиска открой Блокнот", "Запусти Блокнот.exe",
+    "Открой окно «Блокнот»", "Открой Word",
+])
+def test_no_launch_by_inference(missing, goal):
+    missing.actions = [SWITCH]
+    assert run(missing, goal=goal)["status"] == "failed"
+    gt.guided_launch.prepare.assert_not_called()
+    gt.guided_launch.start.assert_not_called()
+
+
+def test_model_cannot_use_source_app_instead_of_launch(missing):
+    missing.actions = [dict(type="click", target="Справка")]
+    assert "сначала нужно перейти" in run(missing, goal="Открой Блокнот и выбери Справка")["detail"]
+    gt.control.execute.assert_not_called()
+    gt.guided_launch.start.assert_not_called()
+
+
+@pytest.mark.parametrize("event", [
+    "denied", "rejected_capture", "pause", "stale", "blocked", "password", "different_pid", "other_focus",
+    "wrong_exe", "ambiguous", "insecure",
+])
+def test_no_capture_after_untrusted_launch(missing, monkeypatch, event):
+    def approve(kind, arg):
+        if kind == "computer.launch":
+            if event == "stale":
+                missing.color = "black"
+            if event == "pause":
+                monkeypatch.setitem(gt.safety.PAUSED, "on", True)
+            if event == "insecure":
+                missing.agent.transport.state["secure"] = False
+            return event != "denied"
+        if kind == "computer.opened":
+            return event != "rejected_capture"
+        return True
+
+    if event == "ambiguous":
+        windows.find.side_effect = gt.Stopped("несколько окон")
+    if event == "wrong_exe":
+        gt.guided_launch.check_process.side_effect = gt.Stopped("другой файл")
+    if event == "password":
+        monkeypatch.setattr(gui, "has_password", lambda hwnd: hwnd == 6)
+    if event == "blocked":
+        monkeypatch.setattr(missing.agent.vision, "private_list", lambda: ["notepad.exe"])
+    if event == "different_pid":
+        missing.destination = missing.destination._replace(pid=177)
+        missing.focus = False
+    if event == "other_focus":
+        missing.destination = missing.destination._replace(process="reader.exe")
+    missing.agent.confirmations.ask.side_effect = approve
+    missing.actions = [SWITCH]
+    assert run(missing, goal="Открой Блокнот")["status"] == "failed"
+    assert all(call.kwargs["window"] == 5 for call in missing.grab.call_args_list)
+    assert len(missing.sent) == 1
+    assert missing.child is None if event in (
+        "denied", "pause", "stale", "blocked", "ambiguous", "insecure") else missing.child is not None

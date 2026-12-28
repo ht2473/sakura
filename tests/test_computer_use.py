@@ -193,3 +193,14 @@ def test_invalid_destinations_never_reach_model(on, model, targets):
     result = _step(goal="Перейди в Блокнот", switch_targets=targets)
     assert result["type"] == "error" and result["code"] == "bad_request"
     assert "prompt" not in model
+
+
+def test_launch_is_decided_only_on_pc(on, model):
+    task = {"goal": "Открой Блокнот", "switch_targets": ["Блокнот"]}
+    model["answer"] = '{"type":"launch","target":"Блокнот"}'
+    assert _step(**task)["action"]["type"] == "fail"
+    model["answer"] = '{"type":"switch","target":"Блокнот","text":"--args"}'
+    assert _step(**task)["action"]["type"] == "fail"
+    model["answer"] = '{"type":"switch","target":"Блокнот"}'
+    assert _step(**task)["action"]["type"] == "switch"
+    assert "ПК сам проверяет" in model["prompt"]

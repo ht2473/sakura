@@ -21,8 +21,20 @@ APPS = {
 }
 _PROCESS = {alias: exe for exe, aliases in APPS.items() for alias in aliases}
 _APPLICATION = re.compile(
-    r"\b(?:в|во|открой|переключись на|перейди к) +(" + "|".join(map(re.escape, _PROCESS)) + r")\b", re.I)
+    r"\b(в|во|открой|запусти|восстанови|разверни|переключись на|перейди к) +(?:приложение +)?("
+    + "|".join(map(re.escape, _PROCESS)) + r")\b(?!\.\w|[/:\\-])", re.I)
 _QUOTED = re.compile(r'(?P<window>\b(?:окно|окне|окну) +)?(?:«([^«»]+)»|"([^"]+)"|„([^„“]+)“)', re.I)
+_BOUNDARY = re.compile(r"(?:^|[,.;!?]|(?:^|\s)(?:затем|потом|далее|после этого|теперь|пожалуйста|и))[\s:—–-]*$", re.I)
+
+
+class MissingWindow(Stopped):
+    """Поиск завершён, совпадений нет. Ошибка проверки никогда не означает отсутствие окна."""
+
+
+class Destination(NamedTuple):
+    label: str
+    selector: tuple[str, str]
+    launch: bool = False
 
 
 class Window(NamedTuple):
@@ -50,13 +62,20 @@ def route(goal):
     for match in _QUOTED.finditer(goal):
         if match["window"] and len(match[0]) <= 160:
             title = match[2] or match[3] or match[4]
-            targets.append((match.start(), match[0], ("title", title)))
+            targets.append((match.start(), Destination(match[0], ("title", title))))
     remaining = _QUOTED.sub(lambda m: "·" * len(m[0]), goal)
     if any(c in remaining for c in '"«»„“'):
         return []
     for match in _APPLICATION.finditer(remaining):
-        targets.append((match.start(), match[1], ("process", _PROCESS[match[1].casefold()])))
-    return [(label, selector) for _, label, selector in sorted(targets)]
+        launch = (match[1].casefold() in ("открой", "запусти")
+                  and bool(_BOUNDARY.search(remaining[:match.start()])))
+        targets.append((match.start(), Destination(match[2], ("process", _PROCESS[match[2].casefold()]), launch)))
+    return [destination for _, destination in sorted(targets)]
+
+
+def starts_with_app(goal):
+    match = _APPLICATION.match(goal.lstrip(" :—–-"))
+    return bool(match and match[1].casefold() in ("открой", "запусти", "восстанови", "разверни"))
 
 
 def _visible(hwnd):
@@ -64,7 +83,7 @@ def _visible(hwnd):
 
     if not (win32gui.IsWindowVisible(hwnd) and win32gui.IsWindowEnabled(hwnd)):
         return False
-    if win32gui.IsIconic(hwnd) or win32gui.GetWindow(hwnd, 4):  # GW_OWNER
+    if win32gui.GetWindow(hwnd, 4):  # GW_OWNER. Свёрнутое окно тоже учитываем при поиске дублей.
         return False
     # Другие виртуальные рабочие столы и окна, скрытые оболочкой.
     cloaked = ctypes.c_uint()
@@ -114,17 +133,37 @@ def find(selector):
     if len(matches) > 1:
         raise Stopped("нашла несколько окон, укажи точный заголовок нужного окна")
     if not matches:
-        raise Stopped("не нашла такое видимое окно, открой его и проверь заголовок")
+        raise MissingWindow("не нашла такое окно, открой его и проверь заголовок")
     return matches[0]
+
+
+def minimized(window):
+    from desktop.core.platform.windows import win32gui
+
+    return bool(win32gui.IsIconic(window.hwnd))
+
+
+def _validate_pair(source, target, restore):
+    from desktop.core.platform.windows import win32gui
+
+    if (not _visible(target.hwnd) or minimized(target) != restore or _describe(target.hwnd) != target
+            or _describe(source.hwnd) != source or win32gui.GetForegroundWindow() != source.hwnd):
+        raise Stopped("окна изменились перед переходом")
+
+
+def restore(source, target, check):
+    from desktop.core.platform.windows import win32gui
+
+    _validate_pair(source, target, True)
+    check()
+    win32gui.ShowWindow(target.hwnd, 9)  # SW_RESTORE, проверка результата по фокусу и IsIconic
 
 
 def activate(source, target, check):
     """Одна попытка штатной активации. Если Windows запретит её, фокус может вернуть владелец."""
     from desktop.core.platform.windows import win32gui
 
-    if (not _visible(target.hwnd) or _describe(target.hwnd) != target
-            or _describe(source.hwnd) != source or win32gui.GetForegroundWindow() != source.hwnd):
-        raise Stopped("окна изменились перед переходом")
+    _validate_pair(source, target, False)
     check()
     try:
         win32gui.SetForegroundWindow(target.hwnd)
