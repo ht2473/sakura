@@ -15,7 +15,13 @@ internal object PhoneSteps {
   data class Target(val app: AppStep.App, val key: String, val intent: Intent)
   private val main = Handler(Looper.getMainLooper())
   @Volatile private var generation = 0L
-  var service: SakuraStepService? = null
+  @Volatile var service: SakuraStepService? = null
+
+  fun configured(ctx: Context): Boolean {
+    if (Build.VERSION.SDK_INT < 33 || service?.ready() != true) return false
+    val allowed = grants(ctx)
+    return allowed.isNotEmpty() && AppStep.App.values().any { installed(ctx, it)?.key in allowed }
+  }
 
   private fun prefs(ctx: Context) = ctx.getSharedPreferences("sakura_single_step", Context.MODE_PRIVATE)
   fun grants(ctx: Context) = prefs(ctx).getStringSet("allowed", null).orEmpty()

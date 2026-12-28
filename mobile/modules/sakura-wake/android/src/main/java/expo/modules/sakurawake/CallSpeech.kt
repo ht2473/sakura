@@ -12,9 +12,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.RecognitionListener
-import android.speech.RecognitionSupport
-import android.speech.RecognitionSupportCallback
-import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.view.HapticFeedbackConstants
 import android.widget.Button
@@ -138,6 +135,16 @@ internal class CallSpeech(
     start()
   }
 
+  /** Explicit combined button, freshly verified choice and a new recognizer for the separate code. */
+  fun startAfterChoice(request: PhoneRequest, pickedAt: Long) {
+    if (started || closed || !enabledBeforeOpen || !valid() ||
+        request.action != "phone.dial" || !CallChoice.wholeName(contact, request.arg) ||
+        PhoneQuick.alias(activity, request) != null || !PhoneQuick.listenOnPrompt(activity, contact) ||
+        SystemClock.elapsedRealtime() - pickedAt !in CallTurn.QUIET_MS until CallConsent.TTL) return
+    automatic = true
+    start()
+  }
+
   private fun valid() = !closed && epoch == PhoneQuick.contactEpoch && focused() && PhoneQuick.trusts(activity, contact) &&
     (!automatic || PhoneQuick.listenOnPrompt(activity, contact)) &&
     (turn?.challenge?.short != true || (PhoneQuick.listenOnPrompt(activity, contact) &&
@@ -162,30 +169,19 @@ internal class CallSpeech(
     status.text = "Проверяю локальную русскую модель…"
     handler.postDelayed(watchdog, 200)
     handler.postDelayed({ cancel() }, CallChallenge.TTL)
-    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-      .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-      .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-      .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-      .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
     try {
       val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
       engine = recognizer
       recognizer.setRecognitionListener(Listener(recognizer))
-      recognizer.checkRecognitionSupport(intent, activity.mainExecutor, object : RecognitionSupportCallback {
-        override fun onSupportResult(support: RecognitionSupport) {
-          if (engine !== recognizer) return
-          if (!valid() || support.installedOnDeviceLanguages.none {
-              it.equals("ru-RU", true) || it.equals("ru", true)
-            }) {
-            cancel()
-            status.text = "Нет доступной локальной модели русского языка."
-            return
-          }
-          prepareTurn(recognizer, intent)
+      CallInput.prepare(activity, recognizer) { intent ->
+        if (engine !== recognizer) return@prepare
+        if (intent == null) {
+          cancel()
+          status.text = "Нет доступной локальной модели русского языка."
+          return@prepare
         }
-        override fun onError(error: Int) { if (engine === recognizer) cancel() }
-      })
+        prepareTurn(recognizer, intent)
+      }
     } catch (_: RuntimeException) { cancel() }
   }
 

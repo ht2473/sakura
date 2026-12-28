@@ -97,7 +97,7 @@ internal class PhoneRoute private constructor(val preview: String, val links: Li
     private val modes = mapOf("walking" to "Пешком", "driving" to "На машине",
       "transit" to "На общественном транспорте", "bicycling" to "На велосипеде")
 
-    private fun point(value: String) = value.length in 1..160 && value.trim() == value &&
+    fun point(value: String) = value.length in 1..160 && value.trim() == value &&
       !value.contains("://") && !PhoneRequest.sensitive.containsMatchIn(value) &&
       value.any(Char::isLetterOrDigit) && value.none { it in "*|@" || it.isISOControl() || it.category == CharCategory.FORMAT ||
         it.category == CharCategory.LINE_SEPARATOR || it.category == CharCategory.PARAGRAPH_SEPARATOR }

@@ -17,13 +17,20 @@ class PhoneRequestTest {
     assertNull(parse(msg("", "phone.check", "bad")))
     for (text in listOf(" ", "\n", "READ_CONTACTS", "*")) assertNull(parse(msg(text, "phone.check")))
     assertNull(parse(msg("", "phone.app")))
-    val diagnostics = PhoneActions.diagnostics(false, true, false)
-    assertEquals(setOf("folder", "notifications", "calls", "handoff"), diagnostics.keySet())
+    val diagnostics = PhoneActions.diagnostics(false, true, false, calendar = true, maps = false,
+      browser = true, ui = false, voice = true)
+    assertEquals(setOf("folder", "notifications", "calls", "handoff", "calendar", "maps", "browser", "ui", "voice"),
+      diagnostics.keySet())
     assertTrue(diagnostics.keySet().all { diagnostics.get(it) is Boolean })
     assertFalse(diagnostics.getBoolean("folder"))
     assertTrue(diagnostics.getBoolean("notifications"))
     assertFalse(diagnostics.getBoolean("calls"))
     assertTrue(diagnostics.getBoolean("handoff"))
+    assertTrue(diagnostics.getBoolean("calendar"))
+    assertFalse(diagnostics.getBoolean("maps"))
+    assertTrue(diagnostics.getBoolean("browser"))
+    assertFalse(diagnostics.getBoolean("ui"))
+    assertTrue(diagnostics.getBoolean("voice"))
   }
 
   @Test fun onlyTypedAndSupportedJobCommands() {

@@ -7,8 +7,10 @@ import java.util.Locale
 /** Only explicit server and local opt-ins can bypass the notification for low-risk actions. */
 internal data class PhoneRequest(
   val id: String, val action: String, val arg: String, val session: Int, val created: Long,
-  val quick: Boolean = false, val event: CalendarDraft? = null
+  val quick: Boolean = false, val event: CalendarDraft? = null, val attachment: AttachmentApp? = null
 ) {
+  val isFile get() = action == "phone.file" || (action == "phone.sendfile" && attachment != null)
+
   fun current(session: Int, now: Long) =
     this.session == session && now - created in 0L until TTL_MS
 
@@ -28,7 +30,9 @@ internal data class PhoneRequest(
       "phone.mail" to "Выбрать почтовое приложение",
       "phone.route" to "Посмотреть маршрут",
       "phone.event" to "Выбрать календарь",
+      "phone.event_place" to "Проверить место и время встречи",
       "phone.file" to "Найти или выбрать документ",
+      "phone.sendfile" to "Проверить документ и приложение",
       "phone.volume" to "Настроить громкость",
       "phone.media" to "Управление воспроизведением",
       "phone.settings" to "Открыть настройки телефона",
@@ -36,6 +40,11 @@ internal data class PhoneRequest(
       "phone.calendar" to "Открыть календарь"
     )
     val features = titles.keys + "phone.check"
+    fun supported(action: String, sdk: Int) = when (action) {
+      "phone.ui" -> sdk >= 33
+      "phone.event", "phone.event_place" -> sdk >= 26
+      else -> action in features
+    }
     val settings = mapOf("wifi" to "Wi-Fi", "bluetooth" to "Bluetooth",
       "notifications" to "Уведомления", "sound" to "Звук", "battery" to "Батарея",
       "storage" to "Хранилище", "apps" to "Приложения", "display" to "Экран", "location" to "Местоположение")
@@ -96,8 +105,12 @@ internal data class PhoneRequest(
       if (action == "phone.ui") return AppStep.parse(raw)?.let { PhoneRequest(id, action, raw, session, now) }
       if (action == "phone.mail") return MailDraft.parse(raw)?.let { PhoneRequest(id, action, raw, session, now) }
       if (action == "phone.route") return PhoneRoute.parse(raw)?.let { PhoneRequest(id, action, raw, session, now) }
-      if (action == "phone.event") return CalendarDraft.parse(raw)?.let {
-        PhoneRequest(id, action, raw, session, now, event = it)
+      if (action == "phone.sendfile") return AttachmentApp.parse(raw)?.let { (app, query) ->
+        PhoneRequest(id, action, query, session, now, attachment = app)
+      }
+      if (action == "phone.event" || action == "phone.event_place") {
+        val event = CalendarDraft.parse(raw, withPlace = action == "phone.event_place") ?: return null
+        return PhoneRequest(id, action, raw, session, now, event = event)
       }
       if (raw.length !in 1..581) return null
       val arg = raw.trim()

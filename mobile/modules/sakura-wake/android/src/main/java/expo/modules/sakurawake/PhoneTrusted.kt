@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.ContactsContract.CommonDataKinds.Phone
+import android.speech.SpeechRecognizer
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -24,6 +25,7 @@ import java.util.concurrent.TimeUnit
 /** Local shortcuts only bring up the regular confirmation on an already visible Sakura screen. */
 internal object PhoneTrusted {
   const val EXTRA_PROMPT = "sakura.confirm_contact"
+  const val EXTRA_CHOICES = "sakura.choose_contact"
   val fields = arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER, Phone._ID, Phone.CONTACT_ID, Phone.TYPE)
 
   fun parse(cursor: Cursor): PhoneContact? = with(cursor) {
@@ -38,8 +40,40 @@ internal object PhoneTrusted {
 
   fun allowed(ctx: Context) = configured(ctx) && PhoneQuick.unlocked(ctx)
 
+  /** Configuration only. No Contacts query, recording, model download or disclosure of which row. */
+  fun voiceReady(ctx: Context) = configured(ctx) && PhoneQuick.voices(ctx).isNotEmpty() &&
+    voiceProblem(ctx) == null
+
+  fun voiceProblem(ctx: Context): String? = when {
+    Build.VERSION.SDK_INT < 33 -> "Для локального распознавания нужен Android 13 или новее."
+    ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
+      "Для голоса разрешите Сакуре доступ к микрофону в настройках Android."
+    !runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx) }.getOrDefault(false) ->
+      "На телефоне нет локального распознавателя речи."
+    else -> null
+  }
+
   /** Do not request call-log or phone-state access just to guard against a busy audio route. */
   fun audioFree(ctx: Context) = ctx.getSystemService(AudioManager::class.java)?.mode == AudioManager.MODE_NORMAL
+
+  fun audioProblem(ctx: Context): String? {
+    val audio = ctx.getSystemService(AudioManager::class.java)
+    return when {
+      audio == null || audio.mode != AudioManager.MODE_NORMAL -> "Звуковой канал занят разговором или звонком."
+      audio.isMusicActive || SakuraTtsPlayer.isSpeaking() -> "Остановите музыку и озвучку."
+      PhoneQuick.wakeListening?.invoke() == true -> "Приостановите ожидание голосовой команды."
+      else -> null
+    }
+  }
+
+  /** Recheck a candidate selected by speech, including a row not saved as a shortcut. */
+  fun readRow(ctx: Context, contact: PhoneContact): PhoneContact? {
+    if (!allowed(ctx)) return null
+    return ctx.contentResolver.query(Phone.CONTENT_URI, fields, "${Phone._ID} = ?",
+      arrayOf(contact.rowId.toString()), null)?.use {
+      if (it.count == 1 && it.moveToFirst()) parse(it) else null
+    }
+  }
 
   /** Read only opted-in phone rows. No cached names or numbers, no lookup while locked. */
   private fun current(ctx: Context, keys: Set<String>, signal: CancellationSignal? = null): Map<String, PhoneContact> {
@@ -86,18 +120,24 @@ internal object PhoneTrusted {
     val main = Handler(Looper.getMainLooper())
     val timeout = Runnable { signal.cancel() }
     main.postDelayed(timeout, 800)
-    val contact = try {
-      current(ctx, if (alias == null) keys else setOf(alias), signal).values.singleOrNull {
+    val contacts = try {
+      current(ctx, if (alias == null) keys else setOf(alias), signal).values.filter {
         it.matchesPrompt(req, keys, SystemClock.elapsedRealtime(), alias)
       }
-    } finally { main.removeCallbacks(timeout) } ?: return false
+    } finally { main.removeCallbacks(timeout) }
+    val one = contacts.singleOrNull()
+    if (one == null && (alias != null || CallChoice.create(contacts)?.allowPrompt(req, keys) != true))
+      return false
     return onMain {
+      val currentKeys = PhoneQuick.prompts(ctx)
       if (signal.isCanceled || host() !== activity || !SakuraNativeTransport.isPhoneRequestActive(req) ||
           !allowed(ctx) || PhoneQuick.alias(ctx, req) != alias ||
-          !contact.matchesPrompt(req, PhoneQuick.prompts(ctx), SystemClock.elapsedRealtime(), alias))
+          contacts.any { !it.matchesPrompt(req, currentKeys, SystemClock.elapsedRealtime(), alias) })
         return@onMain false
-      activity.startActivity(Intent(activity, PhoneActionActivity::class.java).setAction(req.id)
-        .putExtra(EXTRA_PROMPT, contact.promptKey()))
+      val screen = Intent(activity, PhoneActionActivity::class.java).setAction(req.id)
+      if (one != null) screen.putExtra(EXTRA_PROMPT, one.promptKey())
+      else screen.putStringArrayListExtra(EXTRA_CHOICES, ArrayList(contacts.map { it.promptKey() }))
+      activity.startActivity(screen)
       true
     }
   }

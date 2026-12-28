@@ -8,6 +8,35 @@ class CalendarDraftTest {
   private val zone = "America/New_York"
   private val sample = "2027-01-20\n15:30\n45\nВстреча"
 
+  @Test fun meetingPlaceIsShownOnlyWithMatchingCapabilityAndExplicitAddress() {
+    val address = "Мира, 10"
+    val cmd = JSONObject().put("action", "phone.event_place").put("arg", "$sample\n$address")
+      .put("type", "command").put("id", "job_place").put("allow_quick", true)
+    val req = PhoneRequest.parse(cmd, 2, 1)!!
+    val handoff = PhoneHandoff.from(req)
+    assertFalse(req.quick)
+    assertEquals(listOf(PhoneHandoff.Mode.EVENT), handoff.modes())
+    assertEquals(address, handoff.event!!.place)
+    assertTrue(handoff.text.contains(address))
+    assertNull(PhoneRequest.parse(cmd.put("action", "phone.event"), 2, 1))
+    assertNull(PhoneRequest.parse(cmd.put("action", "phone.event_place").put("arg", sample), 2, 1))
+    assertNull(CalendarDraft.parse(sample)!!.place)
+    for (place in listOf("", " ", "*", "Мира|1", "Мира\n1", "Мира\u202e1", "секрет", "https://a", "a@b", "я".repeat(161)))
+      assertNull(CalendarDraft.parse("$sample\n$place", zone, true))
+    assertNotNull(CalendarDraft.parse(sample + "\n" + "я".repeat(160), zone, true))
+  }
+
+  @Test fun unsupportedActionsAreNotAdvertisedOrAccepted() {
+    for (action in listOf("phone.event", "phone.event_place")) {
+      assertTrue(action in PhoneRequest.features)
+      assertFalse(PhoneRequest.supported(action, 25))
+      assertTrue(PhoneRequest.supported(action, 26))
+    }
+    assertFalse(PhoneRequest.supported("phone.ui", 32))
+    assertTrue(PhoneRequest.supported("phone.ui", 33))
+    assertFalse(PhoneRequest.supported("phone.arbitrary", 35))
+  }
+
   @Test fun onlyDraftMayBeOpenedAndRepeatedJobCannotBeConsumedAgain() {
     val cmd = JSONObject().put("action", "phone.event").put("arg", sample).put("type", "command")
       .put("id", "job_event").put("allow_quick", true)

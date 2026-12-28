@@ -778,9 +778,7 @@ object SakuraNativeTransport {
     registerSentAtMs = SystemClock.elapsedRealtime()
     val features = JSONArray().put("voice.playback").put("notifications")
     if (cfg.hasNoiseKeys) PhoneRequest.features.forEach {
-      if (it != "phone.ui" || android.os.Build.VERSION.SDK_INT >= 33) {
-        if (it != "phone.event" || android.os.Build.VERSION.SDK_INT >= 26) features.put(it)
-      }
+      if (PhoneRequest.supported(it, android.os.Build.VERSION.SDK_INT)) features.put(it)
     }
     val payload = JSONObject()
       .put("type", "register")

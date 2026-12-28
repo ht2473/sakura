@@ -26,7 +26,7 @@ internal object PhoneHandoff {
       "phone.share" -> listOf(Mode.SHARE)
       "phone.note" -> listOf(Mode.NOTE)
       "phone.mail" -> listOf(Mode.MAIL)
-      "phone.event" -> listOf(Mode.EVENT)
+      "phone.event", "phone.event_place" -> listOf(Mode.EVENT)
       else -> emptyList()
     }
 
@@ -49,6 +49,7 @@ internal object PhoneHandoff {
       Mode.EVENT -> Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI).apply {
         val item = checkNotNull(event)
         putExtra(CalendarContract.Events.TITLE, item.title)
+        item.place?.let { putExtra(CalendarContract.Events.EVENT_LOCATION, it) }
         putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, item.start)
         putExtra(CalendarContract.EXTRA_EVENT_END_TIME, item.end)
       }
@@ -75,18 +76,19 @@ internal object PhoneHandoff {
     "phone.note" -> Request(req.action, "*", req.arg)
     "phone.mail" -> checkNotNull(MailDraft.parse(req.arg)).let { Request(req.action, "*", it.preview, it) }
     "phone.route" -> checkNotNull(PhoneRoute.parse(req.arg)).let { Request(req.action, "*", it.preview, links = it.links) }
-    "phone.event" -> checkNotNull(req.event).let { Request(req.action, "*", it.preview, event = it) }
+    "phone.event", "phone.event_place" -> checkNotNull(req.event).let { Request(req.action, "*", it.preview, event = it) }
     "phone.search", "phone.share" ->
       Request(req.action, req.arg.substringBefore('\n').trim(), req.arg.substringAfter('\n').trim())
     else -> error("Not an application request")
   }
 
   private fun resolve(ctx: Context, req: Request, mode: Mode, pkgFilter: String? = null,
-                      link: PhoneLink? = null): List<Target> {
+                      link: PhoneLink? = null, mime: String? = null): List<Target> {
     val pm = ctx.packageManager
     val intent = when (mode) {
       Mode.MAIL -> Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
       Mode.EVENT -> Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+      Mode.SHARE -> Intent(Intent.ACTION_SEND).setType(mime ?: "text/plain")
       else -> req.intent(mode, link)
     }
     intent.setPackage(pkgFilter)
@@ -98,6 +100,7 @@ internal object PhoneHandoff {
     return pm.queryIntentActivities(intent, flags).mapNotNull { item ->
       val info = item.activityInfo
       val pkg = info.packageName
+      if (pkgFilter != null && pkgFilter != pkg) return@mapNotNull null
       if (link != null && !link.accepts(pkg, info.name)) return@mapNotNull null
       if (!info.exported || !info.enabled || !info.applicationInfo.enabled || pkg == ctx.packageName ||
           (info.permission != null && ctx.checkSelfPermission(info.permission) != PackageManager.PERMISSION_GRANTED))
@@ -110,6 +113,23 @@ internal object PhoneHandoff {
       if (app.firstInstallTime <= 0 || app.lastUpdateTime <= 0) return@mapNotNull null
       Target(label, ComponentName(pkg, info.name), mode, app.firstInstallTime, app.lastUpdateTime, link)
     }.distinctBy { it.component.packageName }
+  }
+
+  /** Resolve with a type alone. No document or URI is attached until the owner confirms the target. */
+  fun attachments(ctx: Context, app: AttachmentApp, mime: String): List<Target> {
+    if (mime !in PhoneTools.supported) return emptyList()
+    val probe = Request("phone.sendfile", "*", "")
+    return app.packages.flatMap { resolve(ctx, probe, Mode.SHARE, it, mime = mime) }
+  }
+
+  fun calendarAvailable(ctx: Context) =
+    resolve(ctx, Request("phone.event", "*", ""), Mode.EVENT).isNotEmpty()
+
+  fun searchAvailable(ctx: Context, app: String): Boolean {
+    val probe = Request("phone.search", app, "1")
+    return probe.links.orEmpty().any { link ->
+      !link.browserFallback && resolve(ctx, probe, Mode.RESULTS, link.pkg, link).isNotEmpty()
+    }
   }
 
   fun choices(ctx: Context, req: Request): List<Target> {

@@ -14,7 +14,6 @@ import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.MediaStore
-import android.speech.SpeechRecognizer
 import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import android.view.WindowManager
@@ -30,8 +29,10 @@ class PhoneActionActivity : Activity() {
   private var checkingCall = false
   private val contactEpoch = PhoneQuick.contactEpoch
   private var quickContact: String? = null
+  private var quickChoices: List<String>? = null
   private var aliasContact: String? = null
   private var callSpeech: CallSpeech? = null
+  private var callPicker: CallPicker? = null
   private var searchDocumentText = false
   @Volatile private var checkingDocuments = false
   private var folderReader: PhoneFolder.Reader? = null
@@ -51,8 +52,9 @@ class PhoneActionActivity : Activity() {
       PhoneRequest.TTL_MS - (SystemClock.elapsedRealtime() - request.created))
     val arg = request.arg
     when (request.action) {
-      "phone.file" -> fileOptions()
-      "phone.search", "phone.note", "phone.share", "phone.mail", "phone.route", "phone.event" -> chooseHandoff()
+      "phone.file", "phone.sendfile" -> fileOptions()
+      "phone.search", "phone.note", "phone.share", "phone.mail", "phone.route",
+      "phone.event", "phone.event_place" -> chooseHandoff()
       "phone.ui" -> prepareAppStep()
       "phone.app" -> chooseApp(arg)
       "phone.settings" -> confirm("Открыть настройки · ${PhoneRequest.settings.getValue(arg)}?") {
@@ -94,7 +96,9 @@ class PhoneActionActivity : Activity() {
       }
       "phone.dial" -> {
         quickContact = intent.getStringExtra(PhoneTrusted.EXTRA_PROMPT)
-        if (quickContact != null && !PhoneTrusted.allowed(this)) return close("Разрешения на звонки изменились")
+        quickChoices = intent.getStringArrayListExtra(PhoneTrusted.EXTRA_CHOICES)
+        if ((quickContact != null || quickChoices != null) && !PhoneTrusted.allowed(this))
+          return close("Разрешения на звонки изменились")
         val number = PhoneRequest.number(arg)
         if (number != null) confirmNumber(number)
         else if (contactsAllowed()) searchContacts()
@@ -110,6 +114,7 @@ class PhoneActionActivity : Activity() {
   }
 
   override fun onPause() {
+    callPicker?.stop()
     callSpeech?.cancel()
     if (checkingDocuments) {
       checkingDocuments = false
@@ -121,12 +126,13 @@ class PhoneActionActivity : Activity() {
       finish()
     }
     // Never initiate a call from a now-background Activity after a slow Contacts lookup.
-    if ((checkingCall || quickContact != null || aliasContact != null) && !isFinishing) finish()
+    if ((checkingCall || quickContact != null || quickChoices != null || aliasContact != null) && !isFinishing) finish()
     window.decorView.removeCallbacks(sessionCheck)
     super.onPause()
   }
 
   override fun onDestroy() {
+    callPicker?.stop()
     callSpeech?.cancel()
     window.decorView.removeCallbacks(expire)
     dialog?.dismiss()
@@ -224,7 +230,7 @@ class PhoneActionActivity : Activity() {
               if (task.action == "phone.route") "Сервис карт получит адреса. Проверьте маршрут перед началом поездки."
               else "Запрос получит выбранный поисковый сервис. Он может остаться в истории."
             }
-            PhoneHandoff.Mode.EVENT -> "Проверьте время, часовой пояс и выберите календарь. Сохранение вручную."
+            PhoneHandoff.Mode.EVENT -> "Проверьте данные встречи, часовой пояс и выберите календарь. Сохранение вручную."
             PhoneHandoff.Mode.MANUAL -> "Приложение не поддерживает внешний поиск. Запрос придётся ввести вручную."
             PhoneHandoff.Mode.WEB -> "Приложение передаст запрос поисковой системе в интернете."
             PhoneHandoff.Mode.SHARE -> "Приложение получит текст. Получателя и отправку проверьте в нём."
@@ -282,11 +288,11 @@ class PhoneActionActivity : Activity() {
   override fun onActivityResult(code: Int, result: Int, data: Intent?) {
     super.onActivityResult(code, result, data)
     if (!active()) return
-    if (code == FOLDER && request.action == "phone.file") {
+    if (code == FOLDER && request.isFile) {
       if (result == RESULT_OK) return fileOptions()
       return manualOptions()
     }
-    if (code == DOCUMENTS && request.action == "phone.file") {
+    if (code == DOCUMENTS && request.isFile) {
       if (result != RESULT_OK || data == null) return finish()
       return chooseDocument(data)
     }
@@ -306,12 +312,14 @@ class PhoneActionActivity : Activity() {
     if (number != null) confirmNumber(number) else close("У контакта нет подходящего номера")
   }
 
+  private fun fileTitle(title: String) = request.attachment?.let { title + "\n" + it.title } ?: title
+
   private fun fileOptions() {
     val folder = PhoneFolder.selection(this) ?: return manualOptions()
     if (!PhoneFolder.available(this, folder)) return folderUnavailable()
     val browse = request.arg == "*"
     val title = if (browse) "Недавние документы" else "Поиск · «${request.arg}»"
-    val builder = prompt(title + "\n" + folder.root)
+    val builder = prompt(fileTitle(title) + "\n" + folder.root)
     val items = if (browse) arrayOf("Недавние в папке", "Выбрать вручную")
       else arrayOf("В папке по имени и дате", "В папке по имени, дате и тексту", "Выбрать вручную")
     dialog = builder.setItems(items) { _, i ->
@@ -326,7 +334,7 @@ class PhoneActionActivity : Activity() {
     if (!active()) return
     if (request.arg == "*") return confirm("Выбор документов",
       "Выберите до 20 документов для просмотра или отправки.") { pickDocuments() }
-    dialog = prompt("Поиск по запросу «${request.arg}»")
+    dialog = prompt(fileTitle("Поиск по запросу «${request.arg}»"))
       .setMessage("Выберите до 20 документов. Поиск по содержимому выполняется на телефоне. " +
         "Для поиска без ручного выбора подключите папку в настройках Сакуры.")
       .setPositiveButton("Имена") { _, _ -> pickDocuments() }
@@ -399,6 +407,11 @@ class PhoneActionActivity : Activity() {
     if (rows.isNotEmpty()) builder.setItems(rows.toTypedArray()) { _, i ->
       if (!active()) return@setItems
       val file = result.hits[i].entry
+      if (request.attachment != null) {
+        return@setItems prepareAttachment(folder.root + "/" + rows[i], file.name, file.mime) { ready ->
+          readFolder(folder, "Проверяю документ…", { it.recheck(file) }, ready)
+        }
+      }
       fun open(share: Boolean) {
         readFolder(folder, "Проверяю документ…", { it.recheck(file) }) {
           launch(PhoneTools.openDocument(it, share))
@@ -425,6 +438,12 @@ class PhoneActionActivity : Activity() {
     if (clip != null && clip.itemCount > 20) return close("Выберите до 20 документов")
     val uris = if (clip == null) listOfNotNull(data.data)
     else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+    readDocuments(uris, request.arg, searchDocumentText, ::showDocuments)
+  }
+
+  private fun readDocuments(uris: List<Uri>, query: String, withText: Boolean,
+                            ready: (List<PhoneTools.Document>) -> Unit) {
+    if (!active() || checkingDocuments) return
     dialog = prompt("Проверяю документы…").showPrivate()
     checkingDocuments = true
     Thread({
@@ -432,33 +451,76 @@ class PhoneActionActivity : Activity() {
         SakuraNativeTransport.isPhoneRequestActive(request)
       val docs = uris.distinct().mapNotNull { uri ->
         if (!reading()) return@Thread
-        runCatching { PhoneTools.document(this, uri, request.arg, searchDocumentText, ::reading) }.getOrNull()
+        runCatching { PhoneTools.document(this, uri, query, withText, ::reading,
+          attachment = request.attachment != null) }.getOrNull()
       }.sortedBy { it.match }
       runOnUiThread {
         checkingDocuments = false
         if (!active()) return@runOnUiThread
         dialog?.dismiss()
-        if (docs.isEmpty()) return@runOnUiThread close("Нет доступных документов")
-        val labels = docs.map {
-          val size = it.size?.let { bytes -> android.text.format.Formatter.formatFileSize(this, bytes) } ?: "—"
-          val status = when {
-            request.arg == "*" -> ""
-            it.match == PhoneDocumentText.Match.NAME -> " · название"
-            it.match == PhoneDocumentText.Match.CONTENT -> " · текст"
-            it.match == PhoneDocumentText.Match.UNCHECKED -> " · текст не проверен"
-            else -> " · без совпадения"
-          }
-          "${it.name}\n$size$status"
-        }
-        dialog = prompt("Выберите документ").setItems(labels.toTypedArray()) { _, i ->
-          if (!active()) return@setItems
-          val file = docs[i]
-          dialog = prompt("Действие с документом").setMessage(labels[i])
-            .setPositiveButton("Открыть") { _, _ -> launch(PhoneTools.openDocument(file, false)) }
-            .setNeutralButton("Поделиться") { _, _ -> launch(PhoneTools.openDocument(file, true)) }.showPrivate()
-        }.showPrivate()
+        ready(docs)
       }
     }, "SakuraDocuments").start()
+  }
+
+  private fun showDocuments(docs: List<PhoneTools.Document>) {
+    if (docs.isEmpty()) return close("Нет доступных документов. Проверьте формат и право чтения.")
+    val labels = docs.map {
+      val size = it.size?.let { bytes -> android.text.format.Formatter.formatFileSize(this, bytes) } ?: "—"
+      val status = when {
+        request.arg == "*" -> ""
+        it.match == PhoneDocumentText.Match.NAME -> " · название"
+        it.match == PhoneDocumentText.Match.CONTENT -> " · текст"
+        it.match == PhoneDocumentText.Match.UNCHECKED -> " · текст не проверен"
+        else -> " · без совпадения"
+      }
+      "${it.name}\n$size$status"
+    }
+    dialog = prompt("Выберите документ").setItems(labels.toTypedArray()) { _, i ->
+      if (!active()) return@setItems
+      val file = docs[i]
+      if (request.attachment != null) {
+        return@setItems prepareAttachment(labels[i], file.name, file.mime) { ready ->
+          readDocuments(listOf(file.uri), "*", false) { verified ->
+            val current = verified.singleOrNull()
+            if (current == null || current.copy(match = file.match) != file)
+              close("Документ изменился или недоступен. Повторите поиск.")
+            else ready(current)
+          }
+        }
+      }
+      dialog = prompt("Действие с документом").setMessage(labels[i])
+        .setPositiveButton("Открыть") { _, _ -> launch(PhoneTools.openDocument(file, false)) }
+        .setNeutralButton("Поделиться") { _, _ -> launch(PhoneTools.openDocument(file, true)) }.showPrivate()
+    }.showPrivate()
+  }
+
+  private fun prepareAttachment(label: String, name: String, mime: String,
+                                verify: ((PhoneTools.Document) -> Unit) -> Unit) {
+    val app = request.attachment ?: return finish()
+    if (!active()) return
+    if (!AttachmentApp.validDocument(name, mime)) return close("Проверьте расширение и тип документа")
+    fun preview(selected: PhoneHandoff.Target?) {
+      val destination = if (selected == null) app.title else "${selected.label}\n${selected.component.packageName}"
+      val detail = "$destination\n\n$label\n$mime\n\nПриложение получит право прочитать этот документ " +
+        "и сможет сохранить копию. Получателя и отправку выберите вручную."
+      dialog = prompt("Подготовить вложение?").setMessage(detail).setPositiveButton("Продолжить") { _, _ ->
+        if (!active()) return@setPositiveButton
+        verify { file ->
+          if (!active() || !PhoneFolder.unlocked(this)) return@verify finish()
+          val intent = runCatching { PhoneTools.attachmentIntent(this, file, app, selected) }.getOrNull()
+            ?: return@verify close("Приложение или право доступа изменилось. Повторите запрос.")
+          if (!PhoneQuick.claim(this, request.id)) return@verify close("Повторная передача отменена")
+          launch(intent)
+        }
+      }.showPrivate()
+    }
+    if (app == AttachmentApp.CHOOSER) return preview(null)
+    val targets = runCatching { PhoneHandoff.attachments(this, app, mime) }.getOrDefault(emptyList())
+    if (targets.isEmpty()) return close("${app.title} недоступно для этого формата. Выберите другое приложение новым запросом.")
+    if (targets.size == 1) return preview(targets.single())
+    val rows = targets.map { "${it.label}\n${it.component.packageName}" }
+    dialog = prompt("Выберите приложение").setItems(rows.toTypedArray()) { _, i -> preview(targets[i]) }.showPrivate()
   }
 
   private fun pickPhotos() {
@@ -521,6 +583,7 @@ class PhoneActionActivity : Activity() {
     // An explicit alias identifies one opted-in phone row, not all names with the same spelling.
     // Never redirect a stale alias to someone else by falling back to an address book search.
     val alias = PhoneQuick.alias(this, request)
+    if (alias != null && quickChoices != null) return close("Обращения изменились. Повторите запрос.")
     if (alias != null) {
       aliasContact = alias
       Thread({
@@ -556,6 +619,11 @@ class PhoneActionActivity : Activity() {
         if (!active()) return@runOnUiThread
         dialog?.dismiss()
         val shortcut = quickContact
+        val group = quickChoices
+        if (group != null && (!ok || !PhoneTrusted.allowed(this) || contactEpoch != PhoneQuick.contactEpoch ||
+            group.size !in 2..6 || !PhoneQuick.prompts(this).containsAll(group) ||
+            !found.values.map { it.promptKey() }.containsAll(group)))
+          return@runOnUiThread close("Контакты или разрешения изменились. Повторите запрос.")
         if (PhoneQuick.alias(this, request) != null)
           return@runOnUiThread close("Обращения изменились. Повторите запрос.")
         if (shortcut != null && (!ok || !PhoneTrusted.allowed(this) || shortcut !in PhoneQuick.prompts(this) ||
@@ -576,6 +644,13 @@ class PhoneActionActivity : Activity() {
               selectedContact(one)
               return@runOnUiThread
             }
+            val selection = if (PhoneTrusted.allowed(this)) CallChoice.create(choices) else null
+            if (selection != null) {
+              val picker = CallPicker(this, request, selection, contactEpoch, ::active, ::selectedContact)
+              callPicker = picker
+              dialog = picker.show()
+              return@runOnUiThread
+            }
             val rows = choices.map {
               val star = if (it.promptKey() in favorites) "★ " else ""
               "$star${it.name}\n${it.number}"
@@ -592,10 +667,10 @@ class PhoneActionActivity : Activity() {
   private fun callAllowed() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && contactsAllowed() &&
     checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
 
-  private fun selectedContact(contact: PhoneContact) {
+  private fun selectedContact(contact: PhoneContact, withCode: Boolean = false, pickedAt: Long? = null) {
     if (!active()) return
     val number = contact.directTarget(contact, SakuraNativeTransport.directCallsAllowed(), callAllowed())
-      ?: return dial(contact.number)
+      ?: return if (pickedAt == null) dial(contact.number) else finish()
     val alias = if (aliasContact != null) "По обращению «${request.arg}»\n" else ""
     val builder = prompt(if (quickContact == null) "Позвонить из Сакуры?" else "Позвонить доверенному контакту?")
       .setMessage("$alias${contact.name}\n$number\n\nВозможна плата по тарифу оператора.")
@@ -615,9 +690,7 @@ class PhoneActionActivity : Activity() {
         else callSpeech?.refresh()
       }
     })
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
-        runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && PhoneTrusted.voiceProblem(this) == null) {
       val speech = CallSpeech(this, contact, contactEpoch, focused = {
         !checkingCall && active() && PhoneTrusted.allowed(this) &&
           dialog?.window?.decorView?.hasWindowFocus() == true
@@ -638,12 +711,13 @@ class PhoneActionActivity : Activity() {
     button.filterTouchesWhenObscured = true
     // Keep this exact window visible and cancellable during the second Contacts lookup.
     button.setOnClickListener { call(contact) }
-    if (quickContact != null || aliasContact != null) {
+    if (quickContact != null || aliasContact != null || pickedAt != null) {
       button.isEnabled = false
       button.postDelayed({
         if (!checkingCall && confirmation.isShowing && active()) {
           button.isEnabled = true
           if (quickContact != null) callSpeech?.startOnPrompt(request)
+          else if (withCode && pickedAt != null) callSpeech?.startAfterChoice(request, pickedAt)
         }
       }, 650)
     }
@@ -673,12 +747,7 @@ class PhoneActionActivity : Activity() {
       }
     }, 200)
     Thread({
-      val current = runCatching {
-        contentResolver.query(Phone.CONTENT_URI, PhoneTrusted.fields, "${Phone._ID} = ?",
-          arrayOf(contact.rowId.toString()), null)?.use {
-          if (it.count == 1 && it.moveToFirst()) PhoneTrusted.parse(it) else null
-        }
-      }.getOrNull()
+      val current = runCatching { PhoneTrusted.readRow(this, contact) }.getOrNull()
       runOnUiThread {
         if (!currentConsent()) return@runOnUiThread finish()
         val number = contact.directTarget(current, SakuraNativeTransport.directCallsAllowed(), callAllowed())
@@ -716,6 +785,14 @@ class PhoneActionActivity : Activity() {
     if (!active()) return
     try {
       startActivity(intent)
+      val reminder = when (request.action) {
+        "phone.sendfile" -> "Запрос передан Android. Проверьте вложение и получателя."
+        "phone.event", "phone.event_place" -> "Запрос передан Android. Проверьте и сохраните событие."
+        "phone.mail", "phone.share", "phone.message" -> "Проверьте текст и получателя. Отправка вручную."
+        "phone.route" -> "Запрос передан Android. Проверьте маршрут."
+        else -> null
+      }
+      if (reminder != null) Toast.makeText(this, reminder, Toast.LENGTH_LONG).show()
       finish()
     } catch (_: RuntimeException) {
       close("Нет доступного приложения для этого действия")

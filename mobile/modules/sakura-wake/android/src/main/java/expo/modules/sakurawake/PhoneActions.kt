@@ -22,8 +22,9 @@ internal object PhoneActions {
   fun take(id: String) = inbox.take(id)
 
   fun receive(context: Context, msg: JSONObject, gen: Int, device: String, enabled: Boolean): JSONObject {
-    val event = msg.optString("action") == "phone.event"
-    val req = if (event && Build.VERSION.SDK_INT < 26) null
+    val action = msg.optString("action")
+    val event = action == "phone.event" || action == "phone.event_place"
+    val req = if (!PhoneRequest.supported(action, Build.VERSION.SDK_INT)) null
       else PhoneRequest.parse(msg, gen, SystemClock.elapsedRealtime())
     val result = JSONObject().put("type", "command_result").put("device_id", device)
       .put("id", msg.optString("id").take(124)).put("action", msg.optString("action"))
@@ -31,18 +32,28 @@ internal object PhoneActions {
       result.put("ok", ok).put("effect", effect)
         .put("status", if (ok) "done" else "failed").put("detail", detail)
     if (req == null) return answer(false, if (event)
-      "Проверьте дату и время события с учётом часового пояса телефона. Нужен Android 8 или новее."
+      "Проверьте данные события и время в часовом поясе телефона. Нужен Android 8 или новее."
       else "Проверьте параметры команды для телефона.")
     if (req.action == "phone.check") {
       if (!SakuraNativeTransport.phoneCheckAllowed(req) || !inbox.offer(req) || inbox.take(req.id) != req)
         return answer(false, "Проверка телефона недоступна.")
-      val folder = runCatching {
+      fun available(probe: () -> Boolean) = runCatching(probe).getOrDefault(false)
+      val folder = available {
         PhoneFolder.selection(context)?.let { PhoneFolder.available(context, it) } == true
-      }.getOrDefault(false)
-      val notifications = enabled && runCatching { notificationsAllowed(context, create = false) }.getOrDefault(false)
-      val calls = runCatching { PhoneTrusted.configured(context) }.getOrDefault(false)
+      }
+      val status = diagnostics(
+        folder = folder,
+        notifications = enabled && available { notificationsAllowed(context, create = false) },
+        calls = available { PhoneTrusted.configured(context) },
+        calendar = Build.VERSION.SDK_INT >= 26 && available { PhoneHandoff.calendarAvailable(context) },
+        maps = available { PhoneHandoff.searchAvailable(context, "Google Maps") } ||
+          available { PhoneHandoff.searchAvailable(context, "Яндекс Карты") },
+        browser = available { PhoneHandoff.searchAvailable(context, "Браузер") },
+        ui = available { PhoneSteps.configured(context) },
+        voice = available { PhoneTrusted.voiceReady(context) }
+      )
       if (!SakuraNativeTransport.phoneCheckAllowed(req)) return answer(false, "Изменилось подключение телефона.")
-      result.put("diagnostics", diagnostics(folder, notifications, calls))
+      result.put("diagnostics", status)
       return answer(true, "Настройки телефона проверены.", "checked")
     }
     if (!enabled) return answer(false, "Включите уведомления в Сакуре на телефоне.")
@@ -77,15 +88,18 @@ internal object PhoneActions {
       "phone.message" -> "Запрос на телефоне. Откройте уведомление и проверьте черновик. SMS ещё не отправлено."
       "phone.mail" -> "Выберите почтовое приложение на телефоне. Письмо ещё не отправлено."
       "phone.route" -> "Выберите приложение на телефоне и проверьте маршрут."
-      "phone.event" -> "Проверьте время в календаре на телефоне. Событие ещё не сохранено."
+      "phone.event", "phone.event_place" -> "Проверьте событие в календаре на телефоне. Оно ещё не сохранено."
+      "phone.sendfile" -> "Выберите документ и подтвердите приложение на телефоне. Файл ещё не отправлен."
       "phone.photo" -> "Откройте уведомление на телефоне и выберите до 20 фото для проверки даты съёмки."
       else -> "Запрос на телефоне. Откройте уведомление и проверьте действие."
     })
   }
 
-  internal fun diagnostics(folder: Boolean, notifications: Boolean, calls: Boolean) = JSONObject()
+  internal fun diagnostics(folder: Boolean, notifications: Boolean, calls: Boolean,
+                           calendar: Boolean, maps: Boolean, browser: Boolean, ui: Boolean, voice: Boolean) = JSONObject()
     .put("folder", folder).put("notifications", notifications).put("calls", calls)
     .put("handoff", PhoneRequest.features.containsAll(listOf("phone.note", "phone.share", "phone.search")))
+    .put("calendar", calendar).put("maps", maps).put("browser", browser).put("ui", ui).put("voice", voice)
 
   private fun notificationsAllowed(context: Context, create: Boolean = true): Boolean {
     if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false

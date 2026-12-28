@@ -21,8 +21,9 @@ log = logging.getLogger("sakura.owner_memory")
 _DB_ERRORS = (sqlite3.Error, OSError, TypeError, ValueError, AttributeError, OverflowError)
 _PC = {"search", "semantic", "watch_doc", "process", "pc.health", "pc.pair", "on_pc"}
 _PHONE = {"phone.app", "phone.calendar", "phone.dial", "phone.photo", "phone.timer", "phone.alarm",
+          "phone.event_place",
           "phone.search", "phone.share", "phone.note", "phone.ui", "phone.mail", "phone.route", "phone.event",
-          "phone.volume", "phone.settings", "phone.media", "phone.file", "phone.navigate"}
+          "phone.volume", "phone.settings", "phone.media", "phone.file", "phone.navigate", "phone.sendfile"}
 _COUNTS = {"daily": "daily", "pc.health": "health", "search": "docs", "phone.app": "app", "where": "project"}
 _NAMES = {"pc": "ПК", "phone": "Телефон", "app": "Приложение"}
 _PRIVATE = "Личная память приостановлена настройками приватности."

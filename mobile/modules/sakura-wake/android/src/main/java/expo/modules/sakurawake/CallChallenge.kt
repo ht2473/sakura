@@ -24,19 +24,19 @@ internal class CallChallenge(val code: String, private val issued: Long, val sho
     val words = results.single().trim().trimEnd('.', '!').lowercase().split(Regex("\\s+"))
     val required = prefix.lowercase().split(" ")
     if (words.take(required.size) != required) return false
-    val digits = words.drop(required.size).joinToString("") { word ->
+    return digits(words.drop(required.size)) == code
+  }
+
+  companion object {
+    const val TTL = 15_000L
+    private val numbers = listOf("ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять")
+    fun digits(words: List<String>) = words.joinToString("") { word ->
       when {
         word in numbers -> numbers.indexOf(word).toString()
         word.all { it in '0'..'9' } -> word
         else -> "?"
       }
     }
-    return digits == code
-  }
-
-  companion object {
-    const val TTL = 15_000L
-    private val numbers = listOf("ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять")
     fun create(now: Long, short: Boolean = false, exclude: String? = null): CallChallenge {
       val random = SecureRandom()
       var value: String

@@ -64,3 +64,37 @@ def test_calendar_draft_stays_in_phone_local_time():
     assert for_history(text) == "Запрос к телефону"
     assert parse("/phone_event @ph 2028-02-29 23:15 45 | Встреча") == Request("phone.event", payload, "ph")
     assert "phone.event" in job_devices.ACTIONS & errands.PHONES.keys() & owner_memory._PHONE
+
+
+def test_calendar_place_is_a_separate_capability():
+    cmd = "/phone_event @ph 2027-01-20 15:30 45 | Встреча | "
+    req = Request("phone.event_place", "2027-01-20\n15:30\n45\nВстреча\nМира, 10", "ph")
+    assert parse(cmd + "Мира, 10") == req
+    assert parse("Создай событие на телефоне 2027-01-20 в 15:30 на 45 минут Встреча, место Мира, 10").arg == req.arg
+    assert req.action in job_devices.ACTIONS & errands.PHONES.keys() & owner_memory._PHONE
+    for bad in ["*", "а" * 161, "", "http://example.org", "пароль", "x | y"]:
+        assert parse(cmd + bad).action == "jobs_help"
+        assert for_history(cmd + bad) == "Запрос к телефону"
+
+
+@pytest.mark.parametrize(("text", "app"), [
+    ("Найди на телефоне файл отчёт 2025 и подготовь в Телеграме", "Telegram"),
+    ("/phone_sendfile Gmail | отчёт 2025", "Gmail"),
+    ("/phone_sendfile * | отчёт 2025", "*"),
+    ("/phone_sendfile WhatsApp | отчёт 2025", "WhatsApp"),
+])
+def test_local_file_handoff_no_recipient(text, app):
+    assert errands.match(text) == Request("phone.sendfile", app + "\nотчёт 2025")
+    assert "phone.sendfile" in job_devices.ACTIONS & errands.PHONES.keys() & owner_memory._PHONE
+    assert for_history(text) == "Запрос к телефону"
+    assert parse("/phone_sendfile @ph Outlook | файл").target == "ph"
+
+
+@pytest.mark.parametrize("text", [
+    "/phone_sendfile @ph Telegram | пароль", "/phone_sendfile Telegram | документ | Иван",
+    "/phone_sendfile Telegram | ../документ", "/phone_sendfile Telegram | " + "я" * 181,
+    "найди на телефоне файл отчёт и подготовь в Банк", "/phone_sendfile Telegram | a\nb",
+])
+def test_bad_handoff_is_private(text):
+    assert parse(text).action == "jobs_help"
+    assert for_history(text) == "Запрос к телефону"

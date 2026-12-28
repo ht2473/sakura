@@ -14,9 +14,9 @@ from modules.ws_auth import is_master_device
 
 FETCH = {"documents.fetch", "documents.fetch_part"}
 ACTIONS = FETCH | {"documents.search", "documents.semantic", "phone.dial", "phone.navigate", "pc.health", "pc.pair",
-                   "pc.check", "phone.check", "documents.recent",
+                   "pc.check", "phone.check", "documents.recent", "phone.event_place",
                    "phone.search", "phone.share", "phone.note", "phone.ui", "phone.mail", "phone.route", "phone.event",
-                   "phone.alarm", "phone.message", "phone.photo", "process.check", "phone.app",
+                   "phone.alarm", "phone.message", "phone.photo", "process.check", "phone.app", "phone.sendfile",
                    "phone.volume", "phone.media", "phone.settings", "phone.timer", "phone.file", "phone.calendar"}
 CHUNK_SIZE = 512 * 1024
 MAX_FILE = 8 * 1024**2

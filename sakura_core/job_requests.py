@@ -42,6 +42,10 @@ PHONE_TEXT = re.compile(r"^(?:/phone_(?:search|share|note)\b|создай зам
 PHONE_UI = re.compile(r"^(?:/phone_ui\b|на телефоне в (?:youtube|ют[ую]бе?|википедии|wikipedia)\b)", re.IGNORECASE)
 PHONE_ROUTE = re.compile(r"^(?:/phone_route\b|(?:построй|покажи|проложи) маршрут на телефоне\b)", re.IGNORECASE)
 PHONE_EVENT = re.compile(r"^(?:/phone_event\b|(?:создай|добавь) событие на телефоне\b)", re.IGNORECASE)
+PHONE_SENDFILE = re.compile(r"^(?:/phone_sendfile\b|найди на телефоне файл .+? и подготовь в\b)", re.IGNORECASE)
+_SHARE_APPS = {"telegram": "Telegram", "телеграм": "Telegram", "телеграме": "Telegram",
+               "whatsapp": "WhatsApp", "ватсап": "WhatsApp", "ватсапе": "WhatsApp",
+               "gmail": "Gmail", "outlook": "Outlook", "*": "*"}
 _TRAVEL = {"пешком": "walking", "на машине": "driving", "на велосипеде": "bicycling",
            "на транспорте": "transit", "на общественном транспорте": "transit"}
 _APPS = {"ютубе": "YouTube", "ютюбе": "YouTube", "youtube": "YouTube",
@@ -58,16 +62,36 @@ PROGRAMS = {"ворд": "winword", "word": "winword", "эксель": "excel", "
             "яндекс браузер": "browser", "powerpoint": "powerpnt"}
 
 
+def _sendfile(s):
+    target = ""
+    if m := re.fullmatch(r"/phone_sendfile(?: @" + DEVICE + r")? ([^|]+)\|([^|]+)", s, re.IGNORECASE):
+        target, app, query = m[1] or "", m[2], m[3]
+    elif m := re.fullmatch(r"найди на телефоне файл (.+?) и подготовь в (.+)", s, re.IGNORECASE):
+        query, app = m[1], m[2].rstrip(".!")
+    else:
+        return Request("jobs_help")
+    app = _SHARE_APPS.get(app.strip().casefold())
+    query = query.strip()
+    if (not app or len(query.encode("utf-16-le")) > 360 or not any(c.isalnum() for c in query)
+            or _SENSITIVE.search(query) or any(c in query for c in "/\\|@")):
+        return Request("jobs_help")
+    return Request("phone.sendfile", app + "\n" + query, target)
+
+
 def _event(s):
     day_time = r"((?:19|20)[0-9]{2}-[0-9]{2}-[0-9]{2}) (?:в )?([01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) "
     target = ""
+    place = ""
     if m := re.fullmatch(r"/phone_event(?: @" + DEVICE + r")? " + day_time
                          + r"([1-9][0-9]{0,3}) *\| *(.+)", s, re.IGNORECASE):
         target = m[1] or ""
         day, clock, duration, title = m.groups()[1:]
+        title, sep, place = title.partition("|")
     elif m := re.fullmatch(r"(?:создай|добавь) событие на телефоне " + day_time
                            + r"на ([1-9][0-9]{0,3}) минут[уы]?[,:]? (.+)", s, re.IGNORECASE):
         day, clock, duration, title = m.groups()
+        parts = re.split(r"(, место )", title, maxsplit=1, flags=re.IGNORECASE)
+        title, sep, place = parts if len(parts) == 3 else (title, "", "")
     else:
         return Request("jobs_help")
     try:
@@ -78,7 +102,18 @@ def _event(s):
     if (int(duration) > 1440 or not title or len(title.encode("utf-16-le")) > 200
             or "|" in title or _SENSITIVE.search(title)):
         return Request("jobs_help")
-    return Request("phone.event", f"{day}\n{clock}\n{duration}\n{title}", target)
+    data = f"{day}\n{clock}\n{duration}\n{title}"
+    if sep:
+        place = place.strip()
+        if not _point(place):
+            return Request("jobs_help")
+        return Request("phone.event_place", data + "\n" + place, target)
+    return Request("phone.event", data, target)
+
+
+def _point(point):
+    return (len(point.encode("utf-16-le")) <= 320 and any(c.isalnum() for c in point)
+            and not any(c in point for c in "*|@") and "://" not in point and not _SENSITIVE.search(point))
 
 
 def _route(s):
@@ -98,8 +133,7 @@ def _route(s):
     if mode not in _TRAVEL.values():
         return Request("jobs_help")
     for point in (end,) if start == "*" else (start, end):
-        if (len(point.encode("utf-16-le")) > 320 or not any(c.isalnum() for c in point)
-                or any(c in point for c in "*|@") or "://" in point or _SENSITIVE.search(point)):
+        if not _point(point):
             return Request("jobs_help")
     return Request("phone.route", f"{mode}\n{start}\n{end}", target)
 
@@ -258,7 +292,8 @@ def for_history(text):
     if CROSS.match(clean):
         return "Поиск на устройствах"
     if (PHONE_COMMAND.match(text.strip()) or PHONE_TEXT.match(clean) or PHONE_UI.match(clean)
-            or PHONE_ROUTE.match(clean) or PHONE_EVENT.match(clean) or _APP_SEARCH.match(clean)):
+            or PHONE_ROUTE.match(clean) or PHONE_EVENT.match(clean) or PHONE_SENDFILE.match(clean)
+            or _APP_SEARCH.match(clean)):
         return "Запрос к телефону"
     if SEMANTIC.match(clean):
         return "Поиск файла на ПК"
@@ -318,7 +353,9 @@ def parse(text: str, now=None):
     if PHONE_ROUTE.match(s):
         return _route(s) if len(text) <= 420 and s.isprintable() else Request("jobs_help")
     if PHONE_EVENT.match(s):
-        return _event(s) if len(text) <= 220 and s.isprintable() else Request("jobs_help")
+        return _event(s) if len(text) <= 390 and s.isprintable() else Request("jobs_help")
+    if PHONE_SENDFILE.match(s):
+        return _sendfile(s) if len(text) <= 300 and s.isprintable() else Request("jobs_help")
     if m := _APP_SEARCH.match(s):
         query = s[m.end():].lstrip(" ,:")
         if (len(text) > 250 or not s.isprintable() or not query or s[m.end()] not in " :,"

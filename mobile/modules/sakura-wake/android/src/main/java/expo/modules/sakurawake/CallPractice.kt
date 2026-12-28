@@ -1,12 +1,9 @@
 package expo.modules.sakurawake
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
-import android.speech.SpeechRecognizer
 import android.view.WindowManager
 import android.widget.Toast
 
@@ -27,18 +24,12 @@ internal object CallPractice {
   }
 
   private fun problem(host: Activity, contact: PhoneContact): String? {
+    PhoneTrusted.voiceProblem(host)?.let { return it }
+    PhoneTrusted.audioProblem(host)?.let { return it }
     val audio = host.getSystemService(AudioManager::class.java)
     return when {
-      Build.VERSION.SDK_INT < 33 -> "Для локального распознавания нужен Android 13 или новее."
       !PhoneQuick.trusts(host, contact) -> "Включите голосовое подтверждение на экране с этим номером."
-      host.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
-        "Разрешите Сакуре доступ к микрофону в настройках Android."
-      !runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(host) }.getOrDefault(false) ->
-        "На телефоне нет локального распознавателя речи."
-      !PhoneTrusted.audioFree(host) -> "Звуковой канал занят разговором или звонком."
-      audio == null || audio.isMusicActive || SakuraTtsPlayer.isSpeaking() -> "Остановите музыку и озвучку."
-      PhoneQuick.wakeListening?.invoke() == true -> "Приостановите ожидание голосовой команды."
-      contact.promptKey() in PhoneQuick.announcements(host) && audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 ->
+      contact.promptKey() in PhoneQuick.announcements(host) && audio?.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 ->
         "Для озвучки кода включите звук мультимедиа."
       else -> null
     }

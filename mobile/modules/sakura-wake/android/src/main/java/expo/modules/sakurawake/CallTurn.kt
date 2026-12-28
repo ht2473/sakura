@@ -41,8 +41,9 @@ internal class CallTurn(val challenge: CallChallenge, val spoken: Boolean, val s
     phase = Phase.CLOSED
     if (challenge.accept(options, now, allowed)) return Result.ACCEPT
     if (!allowed) return Result.REJECT
-    return when (options.singleOrNull()?.trim()?.trimEnd('.', '!')?.lowercase()) {
-      "отмена", "отмени", "отмени звонок", "не звони", "не набирай", "стоп" -> Result.DISMISS
+    val answer = options.singleOrNull()?.trim()?.trimEnd('.', '!')?.lowercase()
+    if (answer in cancellation) return Result.DISMISS
+    return when (answer) {
       "повтори", "повтори код", "ещё раз", "еще раз" -> if (second) Result.REJECT else Result.REPEAT
       else -> Result.REJECT
     }
@@ -56,6 +57,7 @@ internal class CallTurn(val challenge: CallChallenge, val spoken: Boolean, val s
 
   companion object {
     const val QUIET_MS = 650L
+    val cancellation = setOf("отмена", "отмени", "отмени звонок", "не звони", "не набирай", "стоп")
   }
 }
 
