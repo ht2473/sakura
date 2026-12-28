@@ -1,5 +1,6 @@
 """Переходы между этапами, проверка фактов и правки через команды владельца."""
 import asyncio
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -14,6 +15,7 @@ from sakura_core import (
     owner_memory,
     preparation,
 )
+from sakura_core.autonomy import Queue
 from sakura_core.job_requests import for_history, parse
 from sakura_core.schedule.parse import Lesson
 from tests import test_owner_autonomy, test_owner_memory
@@ -154,6 +156,60 @@ def test_silence_prevents_context_reading(env, monkeypatch):
     monkeypatch.setattr(day_brief, "collect", lambda *_: pytest.fail("unnecessary access to tasks"))
     assert not asyncio.run(owner_habits.suggest(env.bot))
     env.bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize("event", ["ok", "completed", "mute", "changed", "off", "missed", "late_click"])
+def test_context_focus_window_is_rechecked_after_restart(env, monkeypatch, tmp_path, event):
+    _, items = facts(monkeypatch)
+    monkeypatch.setattr(owner_habits.datetime, "fromtimestamp", datetime.fromtimestamp, raising=False)
+    path = tmp_path / "focus.db"
+    monkeypatch.setattr(errands, "queue", lambda: Queue(path, clock=lambda: env.now.timestamp()))
+    command(env, "/mine context on")
+
+    async def run():
+        assert await owner_habits.suggest(env.bot)
+        markup = env.bot.send_message.await_args.kwargs["reply_markup"]
+        button = markup.inline_keyboard[1][0]
+        assert "08:45" in button.text
+        env.call.data = button.callback_data
+        env.now = NOW + timedelta(minutes=6 if event == "late_click" else 1)
+        await owner_memory.callback(env.call, env.bot)
+        await owner_memory.callback(env.call, env.bot)
+        jobs = await errands.queue().list(config.MASTER_ID)
+        if event == "late_click":
+            assert jobs == []
+            return
+        assert len(jobs) == 1 and "расчёты" not in repr(jobs)
+        env.now = NOW + timedelta(minutes=10 if event == "missed" else 5)
+        if event == "completed":
+            items[0]["done"] = True
+        if event == "mute":
+            owner_habits.policy.save_state({"muted_by_owner": True})
+        if event == "changed":
+            items[0]["due_time"] = "12:00"
+        if event == "off":
+            await owner_memory.telegram(env.message, "/mine context off", env.bot)
+        execute = lambda job, step: errands.execute(job, step, env.bot)
+        env.bot.send_message.reset_mock()
+        job = await errands.queue().tick(execute)
+        assert job.status == "done"
+        if event == "ok":
+            env.bot.send_message.assert_awaited_once()
+            assert "расчёты" in env.bot.send_message.await_args.args[1]
+        else:
+            assert job.results == ({"skipped": True},)
+            env.bot.send_message.assert_not_awaited()
+        assert await errands.queue().tick(execute) is None
+
+    asyncio.run(run())
+
+
+def test_schedule_multiple_deadlines_around_classes(monkeypatch):
+    _, items = facts(monkeypatch, "10:00")
+    items.append({"text": "Подготовить главы", "due_date": str(NOW.date()), "due_time": "12:30"})
+    items.append({"text": "Дополнить список", "due_date": str(NOW.date()), "due_time": "13:45"})
+    brief = day_brief.collect(NOW)
+    assert "08:45–09:10" in brief.text and "09:15–09:40" in brief.text and "11:45–12:10" in brief.text
 
 
 def test_overlap_project_and_incomplete_day(env, monkeypatch):

@@ -13,6 +13,7 @@ from datetime import datetime
 import config
 from modules import proactive as policy
 from sakura_core import day_brief, errands, job_devices, owner_memory, proactive
+from sakura_core.autonomy import Outcome, Step
 from sakura_core.chat_hooks import private_telegram_reply
 from sakura_core.job_delivery import receipt
 from sakura_core.job_requests import MOSCOW, Request
@@ -93,12 +94,15 @@ async def _pick(profile, now):
                   signal=day.signal, stamp=day.stamp), day
 
 
-def _buttons(token):
+def _buttons(token, focus=None):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-    return InlineKeyboardMarkup(inline_keyboard=[[
+    rows = [[
         InlineKeyboardButton(text="Да", callback_data=f"mine:{token}:go"),
         InlineKeyboardButton(text="Отложить на неделю", callback_data=f"mine:{token}:later"),
-    ]])
+    ]]
+    if focus:
+        rows.append([InlineKeyboardButton(text=f"Напомни в {focus:%H:%M} МСК", callback_data=f"mine:{token}:focus")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _silent(state, owner, now):
@@ -132,7 +136,7 @@ async def _offer(bot):
     if (stamp in state.get("receipts", {}) or _silent(state, owner, now)
             or not await proactive.optional_allowed("habit")):
         return
-    choice, _ = await _pick(profile, now)
+    choice, day = await _pick(profile, now)
     if not choice or choice.owner != owner:
         return
     if choice.signal:
@@ -150,12 +154,15 @@ async def _offer(bot):
     if owner != config.MASTER_ID or owner_memory.blocked():
         return
     _retry_after = time.monotonic() + 1800
+    focus = day.focus if day and choice.signal != "overlap" else None
+    if focus:
+        text += " Могу напомнить в начале свободных 25 минут."
     message = await bot.send_message(choice.owner, text,
-                                     parse_mode=None, reply_markup=_buttons(token))
+                                     parse_mode=None, reply_markup=_buttons(token, focus))
     if not receipt(message) or choice.owner != config.MASTER_ID:
         return
     _pending.clear()
-    _pending[token] = (choice, message.message_id, time.monotonic() + 900)
+    _pending[token] = (choice, message.message_id, time.monotonic() + 900, now, focus)
     await asyncio.to_thread(policy.mark_sent, "habit", receipt=stamp)
     return True
 
@@ -164,13 +171,13 @@ async def respond(call, bot):
     if not errands.private(call.message, call.from_user):
         await call.answer()
         return
-    match = re.fullmatch(r"mine:([0-9a-f]{24}):(go|later)", call.data)
+    match = re.fullmatch(r"mine:([0-9a-f]{24}):(go|later|focus)", call.data)
     entry = _pending.get(match[1]) if match else None
     if not entry or entry[1] != call.message.message_id or time.monotonic() >= entry[2]:
         await call.answer("Предложение устарело.")
         return
     token, action = match.groups()
-    choice, _, expires = _pending.pop(token)
+    choice, _, expires, anchor, focus = _pending.pop(token)
     await call.answer()
     state = await asyncio.to_thread(policy.load_state)
     profile = await owner_memory.read()
@@ -181,7 +188,20 @@ async def respond(call, bot):
         if choice.owner == config.MASTER_ID:
             await bot.send_message(choice.owner, "Обстоятельства изменились. Ничего не запускала.")
         return
-    if action == "later":
+    if action == "focus":
+        if not focus or not day or datetime.now(MOSCOW) >= focus:
+            reply = "Это окно уже недоступно. Запроси /plan план дня."
+        else:
+            args = {"anchor": anchor.timestamp(), "at": focus.timestamp(), "stamp": choice.stamp,
+                    "revision": choice.revision}
+            try:
+                job = await errands.queue().submit(choice.owner, "Время для подготовки",
+                                                   [Step("goal.focus", args)], run_at=focus.timestamp(),
+                                                   key="focus:" + token)
+                reply = f"Напомню в {focus:%H:%M} МСК, если план сохранится. Отмена — /job cancel {job.id}."
+            except owner_memory._DB_ERRORS:
+                reply = "Не удалось поставить напоминание. Проверь /jobs."
+    elif action == "later":
         def postpone(current):
             if current.revision != choice.revision or owner_memory.blocked():
                 return False
@@ -214,3 +234,27 @@ async def respond(call, bot):
         reply, _ = await errands.handle(req, key="habit:" + token)
     with private_telegram_reply():
         await bot.send_message(choice.owner, reply, parse_mode=None)
+
+
+async def remind(job, args, bot):
+    """Без повторной отправки и без сохранения названий занятий и задач в очереди."""
+    from sakura_core.job_search import _active
+
+    skipped = Outcome.done({"skipped": True}, "Обстоятельства изменились, напоминание пропущено.")
+    now = datetime.now(MOSCOW)
+    anchor = datetime.fromtimestamp(args["anchor"], MOSCOW)
+    if not 0 <= now.timestamp() - args["at"] < 180 or now.date() != anchor.date():
+        return skipped
+    profile = await owner_memory.read()
+    if (not profile or profile.paused or not profile.contextual or profile.revision != args["revision"]
+            or profile.quiet.get("day:context", 0) > now.date().toordinal()):
+        return skipped
+    day = await asyncio.to_thread(day_brief.collect, now, profile, anchor=anchor)
+    state = await asyncio.to_thread(policy.load_state)
+    fresh = await owner_memory.read()
+    if (not day.focus or day.focus.timestamp() != args["at"] or day.stamp != args["stamp"]
+            or not fresh or fresh != profile or _silent(state, config.MASTER_ID, now) or not await _active(job)):
+        return skipped
+    with private_telegram_reply():
+        return await errands._send(bot, f"Время для подготовки по расписанию. {day.subject}\n"
+                                   + day_brief._window(day.focus))

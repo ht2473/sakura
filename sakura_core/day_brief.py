@@ -14,6 +14,7 @@ PROMPTS = {
     "deadline": "Срок задачи приходится на занятие. Показать план дня и время для подготовки?",
     "overlap": "Два занятия пересекаются. Показать время и план дня?",
     "project": "Нашла в сегодняшнем плане совпадение с темой проекта. Сверим его со следующим шагом?",
+    "prepare": "До срока задачи меньше двух часов. Показать свободное время для подготовки?",
 }
 
 
@@ -23,9 +24,11 @@ class Brief:
     project: str
     signal: str
     stamp: str
+    focus: datetime | None = None
+    subject: str = ""
 
 
-def _window(now, limit, intervals):
+def _slot(now, limit, intervals):
     """Первые 25 минут с запасом в пять минут у границ занятий и срока."""
     margin = timedelta(minutes=5)
     span = timedelta(minutes=25)
@@ -35,7 +38,13 @@ def _window(now, limit, intervals):
             break
         cursor = max(cursor, end + margin)
     if cursor + span <= limit - margin:
-        return f"По расписанию можно выделить {cursor:%H:%M}–{cursor + span:%H:%M}."
+        return cursor
+    return None
+
+
+def _window(cursor):
+    if cursor:
+        return f"По расписанию можно выделить {cursor:%H:%M}–{cursor + timedelta(minutes=25):%H:%M}."
     return "До срока не вижу в расписании 25 минут с запасом на подготовку."
 
 
@@ -46,7 +55,7 @@ def _title(value):
     return "название скрыто"
 
 
-def collect(now, profile=None):
+def collect(now, profile=None, *, anchor=None):
     try:
         rows = preparation.day_lessons(now)
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
@@ -55,6 +64,10 @@ def collect(now, profile=None):
         items = read_collection(tasks.TASKS_FILE, list)
     except (OSError, ValueError, sqlite3.Error):
         items = None
+    # При проверке напоминания используем свежие данные на текущий момент,
+    # но планируем от времени показа, иначе окно сдвигается на каждом тике.
+    if anchor and anchor.date() == now.date() and anchor <= now:
+        now = anchor
     lines = [f"Сегодня, {now:%d.%m} (МСК)"]
     if rows is None:
         lines.append("Нет свежего расписания. Свободные промежутки не определяю.")
@@ -90,7 +103,7 @@ def collect(now, profile=None):
         if due < now:
             line += " (срок прошёл)"
         else:
-            deadlines.append(due)
+            deadlines.append((due, line))
             if topic & preparation._words(name) and name != "название скрыто":
                 related.append((due, line))
             if item.get("due_time") and any(a <= due < b for a, b in intervals):
@@ -100,9 +113,18 @@ def collect(now, profile=None):
         lines.append(f"Срок в {conflict:%H:%M} попадает на занятие.")
     if overlap:
         lines.append(overlap)
-    limit = min(deadlines, default=None)
-    if rows is not None and limit:
-        lines.append(_window(now, limit, intervals))
+    focus = None
+    subject = ""
+    if rows is not None and deadlines:
+        cursor = now
+        lines.append("Подготовка по порядку сроков")
+        for due, line in sorted(deadlines)[:3]:
+            start = _slot(cursor, due, intervals)
+            lines.append(f"{line}. {_window(start)}")
+            if start:
+                cursor = start + timedelta(minutes=25)
+                if not focus and "название скрыто" not in line and (not conflict or due == conflict):
+                    focus, subject = start, line
     events.sort()
     lines.extend(line for _, line in events[:16])
     if len(events) > 16:
@@ -114,9 +136,17 @@ def collect(now, profile=None):
     if not related:
         project.append("В доступных данных совпадений не нашла.")
     if rows is not None and related:
-        project.append(_window(now, min(related)[0], intervals))
+        target, line = min(related)
+        project_slot = _slot(now, target, intervals)
+        project.append(_window(project_slot))
+        if not conflict and not overlap:
+            focus, subject = project_slot, line
     if rows is None or items is None:
         project.append("Часть данных недоступна.")
     signal = "deadline" if conflict else "overlap" if overlap else "project" if related else ""
+    if focus and focus + timedelta(minutes=25) > now.replace(hour=22, minute=0, second=0, microsecond=0):
+        focus = None
+    if not signal and focus and min(deadlines)[0] <= now + timedelta(hours=2):
+        signal = "prepare"
     return Brief("\n".join(lines), "\n".join(project), signal,
-                 preparation.key(events, rows is None, items is None, signal))
+                 preparation.key(events, rows is None, items is None, signal), focus, subject)

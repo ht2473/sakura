@@ -469,6 +469,9 @@ async def execute(job, step, bot):
         return Outcome.wait("Поручения приостановлены настройками приватности", delay=60)
     if step.action == "report":
         return await _report(job, step.args, bot)
+    if step.action == "goal.focus":
+        from sakura_core.owner_habits import remind
+        return await remind(job, step.args, bot)
     if step.action == "goal.advance":
         from sakura_core.goal_plan import advance
         with private_telegram_reply():
