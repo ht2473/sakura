@@ -82,7 +82,7 @@ class Outcome:
         return cls("unknown", note=note)
 
     def validate(self):
-        if self.status not in {"done", "waiting", "failed", "unknown", "retry"}:
+        if self.status not in {"done", "waiting", "failed", "unknown", "retry", "paused"}:
             raise ValueError("Неизвестный результат")
         _check_data(self.data)
         if not isinstance(self.note, str) or len(self.note.encode()) > 4096:

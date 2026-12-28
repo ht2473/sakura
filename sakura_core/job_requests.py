@@ -33,6 +33,8 @@ SETTINGS = {"вайфай": "wifi", "wi-fi": "wifi", "wifi": "wifi", "блюту
             "хранилища": "storage", "приложений": "apps", "экрана": "display", "геолокации": "location"}
 SEMANTIC = re.compile(r"^(?:/semantic\b|(?:найди|поищи) (?:мне )?(?:на пк )?по смыслу\b)", re.IGNORECASE)
 GOAL = re.compile(r"^(?:/plan\b|составь и выполни план\b|подготовь меня к\b)", re.IGNORECASE)
+_CHAIN = re.compile(r"^(?:найди (?:файл|документ|таблицу|презентацию) |дождись (?:файла|документа) )"
+                    r".+?[,; ]+(?:(?:и|а) )?(?:затем|потом|после этого) ", re.IGNORECASE)
 CROSS = re.compile(r"^(/find_everywhere|найди везде|поищи везде|/refine_everywhere|уточни поиск везде|"
                    r"/everywhere_status|статус поиска везде)\b", re.IGNORECASE)
 PHONE_TEXT = re.compile(r"^(?:/phone_(?:search|share|note)\b|создай заметку на телефоне\b|"
@@ -193,7 +195,7 @@ def for_history(text):
     clean = re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)
     if clean.casefold().startswith("/devices_check"):
         return "Проверка устройств"
-    if GOAL.match(clean) or clean.casefold().startswith("/plan_edit"):
+    if GOAL.match(clean) or _CHAIN.match(clean[:640]) or clean.casefold().startswith("/plan_edit"):
         return "План поручения"
     if CROSS.match(clean):
         return "Поиск на устройствах"
@@ -226,6 +228,8 @@ def parse(text: str, now=None):
         if s.isprintable() and (edit := re.fullmatch(r"/plan_edit ([1-9]\d{0,11} (?:[1-9]|1[0-6]) .{1,180})", s, re.IGNORECASE)):
             return Request("goal_edit", edit[1])
         return Request("jobs_help")
+    if _CHAIN.match(s[:640]):
+        return Request("goal", s) if len(text) <= 640 and s.isprintable() else Request("jobs_help")
     if m := GOAL.match(s):
         if not s.isprintable() or len(text) > 640:
             return Request("jobs_help")

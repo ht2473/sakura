@@ -37,6 +37,8 @@ _prepared: dict[tuple[str, int], Found] = {}
 
 
 def clear():
+    from sakura_core import goal_files
+    goal_files.clear()
     _last.clear()
     _prepared.clear()
 
@@ -269,10 +271,6 @@ async def _active(job):
 
 
 async def finish(job, args, settings, bot):
-    from aiogram.types import BufferedInputFile
-
-    from sakura_core import errands
-
     _expire()
     found = _prepared.pop((job.owner, job.id), None)
     if not found or any(not devices.current(p) for p in found.peers):
@@ -291,10 +289,23 @@ async def finish(job, args, settings, bot):
         else:
             reason = "Для этой выдачи требуется выбор владельца."
         return await present(args, found, bot, reason, job=job)
-    peer, (item,) = found.groups[0]
     pdf = settings["format"] == "pdf"
+
+    async def review(result, reason):
+        return await present(args, result, bot, reason, job=job)
+
+    return await transfer(job, args, found, scope, grant, pdf, bot, review)
+
+
+async def transfer(job, args, found, scope, grant, pdf, bot, review, *, selected=False):
+    """Единая проверка чтения, разрешения и квитанции для одиночной выдачи и плана."""
+    from aiogram.types import BufferedInputFile
+
+    from sakura_core import errands
+
+    peer, (item,) = found.groups[0]
     if pdf and not delivery.convertible(item):
-        return await present(args, found, bot, "Текстовый PDF для этого формата или размера недоступен.", job=job)
+        return await review(found, "Текстовый PDF для этого формата или размера недоступен.")
 
     def valid():
         return (not errands.blocked() and job.owner == str(config.MASTER_ID)
@@ -302,13 +313,14 @@ async def finish(job, args, settings, bot):
                 and {p.session for p in _peers(args)} == {p.session for p in found.peers})
 
     async def permitted():
-        return (valid() and await _active(job) and (await owner_permissions.grants()).get(scope) == grant
+        return (valid() and await _active(job)
+                and (selected or (grant and (await owner_permissions.grants()).get(scope) == grant))
                 and valid())
 
     if not await permitted():
         if not valid():
             return Outcome.fail("Изменились условия поиска. Повтори запрос.")
-        return await present(args, found, bot, "Разрешение изменилось. Нужен ручной выбор.", job=job)
+        return await review(found, "Разрешение изменилось. Нужен ручной выбор.")
     name = item["name"]
     try:
         async with asyncio.timeout(65):
@@ -322,7 +334,7 @@ async def finish(job, args, settings, bot):
         fresh = await scan(args, job=job)
         if isinstance(fresh, Outcome):
             return Outcome.fail("Не удалось повторно проверить файл. Повтори поиск.")
-        return await present(args, fresh, bot, "Не удалось проверить или обработать файл. Обновила список.", job=job)
+        return await review(fresh, "Не удалось проверить или обработать файл. Обновила список.")
     if not await permitted():
         if not await _active(job):
             return Outcome.wait("Передача приостановлена до отправки файла.", delay=5)

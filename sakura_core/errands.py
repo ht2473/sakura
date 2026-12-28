@@ -26,6 +26,7 @@ HELP = """Поручения · время московское
 /plan @pc занятие — сроки и поиск по теме ближайшего занятия сегодня
 /plan @pc найди смету или договор, сводка, нагрузка — независимые шаги
 /plan @pc на 8 часов дождись файла План.docx, затем план дня в PDF
+/plan @pc найди смету, затем пришли её мне в PDF, потом напомни про расчёты
 /plan_edit 5 2 смета за май — уточнить поиск в пункте 2 плана №5 на паузе
 /autonomy — отдельные разрешения на выдачу файлов и действия Android
 /mine — личные команды и привычки
@@ -371,7 +372,10 @@ async def callback(call, bot):
                                        reply_markup=delivery.keyboard(rows) if rows else None)
         return
     rows = []
-    if m := re.fullmatch(r"file:([0-9a-f]{24}):(raw|pdf|compare|merge|ocr)", command):
+    if command.startswith("pick:"):
+        from sakura_core import goal_files
+        reply = await goal_files.accept(queue(), command[5:], call.message.message_id)
+    elif m := re.fullmatch(r"file:([0-9a-f]{24}):(raw|pdf|compare|merge|ocr)", command):
         if blocked():
             reply = "Передача файлов приостановлена."
         else:

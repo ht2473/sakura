@@ -9,10 +9,12 @@ from datetime import datetime
 import config
 from sakura_core import (
     day_brief,
+    goal_files,
     job_delivery,
     job_devices,
     job_search,
     owner_memory,
+    owner_permissions,
     preparation,
 )
 from sakura_core.autonomy import Outcome, Step
@@ -37,6 +39,11 @@ _HELP = "Пример — /plan @pc найди смету или договор,
 _THEN = re.compile(r"\s*[,;]?\s+(?:(?:а|и)\s+)?(?:затем|потом|после этого)\s+", re.IGNORECASE)
 _TIMER = re.compile(r"(?:подожди|через) (\d{1,3}|[а-яё]+(?: [а-яё]+){0,2}) минут[уы]?(?:[,;]?\s+(.+))?", re.IGNORECASE)
 _FILE = re.compile(r'[^\\/:*?"<>|@\n]{1,140}\.([a-z0-9]{2,5})', re.IGNORECASE)
+_DELIVER = re.compile(
+    r"(?:пришли|скинь|отправь) (?:мне(?: (?:его|её|ее|файл|документ))?|(?:его|её|ее|файл|документ) мне)"
+    r"(?: в (?:telegram|телеграм|телегу))?( в (?:pdf|пдф))?[.!]?", re.IGNORECASE,
+)
+_AND_SEND = re.compile(r"((?:найди|дождись) .+?)(?:,? и |, )((?:пришли|скинь|отправь) .+)", re.IGNORECASE)
 
 
 def _stage(text):
@@ -98,7 +105,25 @@ def _group(text):
 def _tasks(text):
     tasks = []
     stage = 0
+    # Выдача всегда относится к единственному поиску предыдущего этапа.
+    # Не превращаем текст напоминания или имя файла в новое действие.
+    groups = []
     for group in _THEN.split(text):
+        if pair := _AND_SEND.fullmatch(group):
+            if not _DELIVER.fullmatch(pair[2]):
+                raise ValueError("Можно отправить файл только в твой личный Telegram.")
+            groups.extend(pair.groups())
+        else:
+            groups.append(group)
+    for group in groups:
+        if send := _DELIVER.fullmatch(group):
+            previous = [task for task in tasks if task["stage"] == stage - 1]
+            if (not previous or any(t["kind"] not in ("search", "alternate", "wait_file") or "deliver" in t
+                                    for t in previous) or sum("after" not in t for t in previous) != 1):
+                raise ValueError("Перед выдачей укажи один поиск или ожидание файла.")
+            for task in previous:
+                task["deliver"] = "pdf" if send[1] else "raw"
+            continue
         if timer := _TIMER.fullmatch(group):
             minutes = digits_in(timer[1])
             if not re.fullmatch(r"[1-9]\d{0,2}", minutes):
@@ -149,6 +174,8 @@ async def build(req):
     start = req.run_at or time.time()
     args = {"tasks": tasks, "device": target, "start": start, "until": start + duration,
             "revision": revision}
+    if any("deliver" in t for t in tasks):
+        args["rights"] = {k: v for k, v in (await owner_permissions.grants()).items() if k in {"send", "match"}}
     return [Step("goal.advance", args if i == 0 else {}) for i in range(len(tasks))]
 
 
@@ -159,6 +186,8 @@ def progress(job):
     for i, task in enumerate(tasks):
         if i not in done:
             label = f"{i + 1}. " + _LABEL[task["kind"]] + (" PDF" if task.get("pdf") else "")
+            if "deliver" in task:
+                label += " и выдача " + ("PDF" if task["deliver"] == "pdf" else "файла")
             parts.setdefault(task.get("stage", 0), []).append(label)
     return "Осталось — " + " → ".join(", ".join(labels) for labels in parts.values())
 
@@ -185,6 +214,9 @@ async def revise(queue, owner, command):
         if len(parsed) != 1:
             return False
         task["query"] = parsed[0]["query"]
+        if "deliver" in task:
+            task.pop("picked", None)
+            task["edited"] = True
         return True
 
     if await queue.revise(owner, int(number), update):
@@ -325,9 +357,12 @@ async def advance(job, bot):
         if remain > 0:
             return Outcome.wait("Жду назначенного времени следующего шага.", delay=max(1, int(remain)))
         return complete("timer", "Таймер завершён.")
-    value = await _read(job, task, args)
+    chosen = goal_files.selected(job, i) if task.get("picked") else None
+    value = chosen or await _read(job, task, args)
     if isinstance(value, Outcome):
         if value.data.get("empty"):
+            if "deliver" in task and not any(t.get("after") == i for t in tasks):
+                return await goal_files.pause(job, i, bot, "Файл не найден. Следующие пункты пока не запускала.")
             return complete("empty", "Совпадений нет. Проверяю оставшиеся варианты.")
         if value.status == "unknown":
             # Команду на доставку ещё не отправляли. Неподтверждённое чтение можно повторить.
@@ -357,6 +392,11 @@ async def advance(job, bot):
     if isinstance(value, job_search.Found):
         if any(not job_devices.current(p) for p in value.peers):
             return Outcome.wait("Изменилось подключение ПК, обновлю список.")
+        if "deliver" in task:
+            result = await goal_files.deliver(job, i, bot, value, picked=chosen is not None)
+            if result.status == "done":
+                return complete("sent", "Файл доставлен в личный Telegram. Продолжаю план.")
+            return result
         text, buttons = job_delivery.options(value.groups, value.partial)
         if value.diagnosis:
             text = value.diagnosis + "\n" + text
