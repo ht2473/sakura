@@ -113,6 +113,7 @@ interface SakuraWakeNative {
   requestIgnoreBatteryOptimizations(): boolean;
   configurePhoneActions(): boolean;
   configurePhoneFolder(): boolean;
+  configurePhoneSteps(): boolean;
   configureTrustedCalls(): boolean;
   isBackgroundServiceRunning(): boolean;
   setKeepScreenAwake(keepAwake: boolean): boolean;
@@ -357,6 +358,14 @@ export function isIgnoringBatteryOptimizations(): boolean {
 export function configureTrustedCalls(): boolean {
   try {
     return Boolean(nativeWake?.configureTrustedCalls?.());
+  } catch {
+    return false;
+  }
+}
+
+export function configurePhoneSteps(): boolean {
+  try {
+    return Boolean(nativeWake?.configurePhoneSteps?.());
   } catch {
     return false;
   }

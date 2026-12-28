@@ -22,10 +22,16 @@ internal data class PhoneContact(
   fun promptKey() = "$rowId:${voiceKey()}"
 
   /** A shortcut is only allowed to display a confirmation, never to place the call. */
-  fun matchesPrompt(req: PhoneRequest, allowed: Set<String>, now: Long): Boolean =
+  fun matchesPrompt(req: PhoneRequest, allowed: Set<String>, now: Long, alias: String? = null): Boolean =
     req.action == "phone.dial" && now - req.created in 0L until 5000L &&
       PhoneRequest.number(req.arg) == null && directTarget(this, true, true) != null &&
-      promptKey() in allowed && PhoneRequest.contactFilter(req.arg)(name)
+      promptKey() in allowed && (alias?.let { it == promptKey() } ?: PhoneRequest.contactFilter(req.arg)(name))
+
+  /** An ordinary contact prefix may suggest a number but cannot open the microphone. */
+  fun mayStartVoice(req: PhoneRequest, allowed: Set<String>, now: Long, alias: String?,
+                    beforeOpen: Boolean, stillEnabled: Boolean): Boolean =
+    beforeOpen && stillEnabled && matchesPrompt(req, allowed, now, alias) &&
+      (alias != null || name.equals(req.arg, ignoreCase = true))
 
   fun directTarget(current: PhoneContact?, enabled: Boolean, permission: Boolean): String? {
     if (!enabled || !permission || !mobile || current != this || rowId <= 0 || contactId <= 0) return null

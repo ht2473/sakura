@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.Toast
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -58,6 +59,11 @@ internal object PhoneTrusted {
     return try { task.get(500, TimeUnit.MILLISECONDS) } finally { task.cancel(false) }
   }
 
+  fun selected(ctx: Context, key: String): PhoneContact? {
+    if (key.isEmpty() || key !in PhoneQuick.prompts(ctx)) return null
+    return current(ctx, setOf(key))[key]
+  }
+
   private fun host() = PhoneQuick.foreground?.invoke()?.takeIf {
     !it.isDestroyed && !it.isFinishing && it.hasWindowFocus() && SakuraNativeTransport.phoneUiActive()
   }
@@ -68,19 +74,22 @@ internal object PhoneTrusted {
         !SakuraNativeTransport.isPhoneRequestActive(req) || Looper.myLooper() == Looper.getMainLooper()) return false
     val keys = PhoneQuick.prompts(ctx)
     if (keys.isEmpty()) return false
+    val alias = PhoneQuick.alias(ctx, req)
+    if (alias != null && alias !in keys) return false
     val activity = onMain(::host) ?: return false
     val signal = CancellationSignal()
     val main = Handler(Looper.getMainLooper())
     val timeout = Runnable { signal.cancel() }
     main.postDelayed(timeout, 800)
     val contact = try {
-      current(ctx, keys, signal).values.singleOrNull {
-        it.matchesPrompt(req, keys, SystemClock.elapsedRealtime())
+      current(ctx, if (alias == null) keys else setOf(alias), signal).values.singleOrNull {
+        it.matchesPrompt(req, keys, SystemClock.elapsedRealtime(), alias)
       }
     } finally { main.removeCallbacks(timeout) } ?: return false
     return onMain {
       if (signal.isCanceled || host() !== activity || !SakuraNativeTransport.isPhoneRequestActive(req) ||
-          !allowed(ctx) || !contact.matchesPrompt(req, PhoneQuick.prompts(ctx), SystemClock.elapsedRealtime()))
+          !allowed(ctx) || PhoneQuick.alias(ctx, req) != alias ||
+          !contact.matchesPrompt(req, PhoneQuick.prompts(ctx), SystemClock.elapsedRealtime(), alias))
         return@onMain false
       activity.startActivity(Intent(activity, PhoneActionActivity::class.java).setAction(req.id)
         .putExtra(EXTRA_PROMPT, contact.promptKey()))
@@ -92,40 +101,64 @@ internal object PhoneTrusted {
     if (host == null || host.isDestroyed || host.isFinishing || !PhoneQuick.unlocked(host)) return false
     val prompts = PhoneQuick.prompts(host)
     val voices = PhoneQuick.voices(host)
-    val keys = prompts.toList() + voices.toList()
+    val listeners = PhoneQuick.listeners(host)
+    val epoch = PhoneQuick.contactEpoch
+    val keys = prompts.toList() + voices.toList() + listeners.toList()
     Thread({
       val contacts = runCatching { current(host, keys.toSet()) }.getOrDefault(emptyMap())
       host.runOnUiThread {
         if (host.isFinishing || host.isDestroyed || !host.hasWindowFocus() || !PhoneQuick.unlocked(host) ||
-            PhoneQuick.prompts(host) != prompts || PhoneQuick.voices(host) != voices) return@runOnUiThread
+            PhoneQuick.prompts(host) != prompts || PhoneQuick.voices(host) != voices ||
+            PhoneQuick.listeners(host) != listeners || epoch != PhoneQuick.contactEpoch) return@runOnUiThread
         val builder = AlertDialog.Builder(host).setTitle("Доверенные контакты")
           .setNegativeButton("Закрыть", null)
           .setNeutralButton("Сбросить всё") { _, _ ->
             PhoneQuick.forgetContacts(host)
             Toast.makeText(host, "Разрешения контактов сброшены", Toast.LENGTH_SHORT).show()
           }
+        val eligible = prompts.mapNotNull(contacts::get)
+        val edit = Button(host).apply {
+          text = "Обращения для звонков"
+          filterTouchesWhenObscured = true
+        }
+        if (eligible.isNotEmpty()) builder.setView(edit)
         if (keys.isEmpty()) {
           builder.setMessage("Включите звонки из Сакуры и запросите звонок по имени. На экране с номером отметьте " +
             "быстрое подтверждение и нажмите «Отмена». Сакура запомнит выбор без звонка.")
         } else {
           val rows = keys.mapIndexed { i, key ->
             val contact = contacts[key] ?: contacts.values.firstOrNull { it.voiceKey() == key }
-            val kind = if (i < prompts.size) "Быстрый экран" else "Голос"
+            val kind = when {
+              i < prompts.size -> "Быстрый экран"
+              i < prompts.size + voices.size -> "Голос"
+              else -> "Сразу слушать код"
+            }
             if (contact == null) kind + " · запись №" + (i + 1) + " недоступна"
             else kind + " · " + contact.name + "\n" + contact.number
           }
           val checked = BooleanArray(keys.size) { true }
-          builder.setMultiChoiceItems(rows.toTypedArray(), checked) { _, i, on -> checked[i] = on }
+          builder.setMultiChoiceItems(rows.toTypedArray(), checked) { _, i, on ->
+            checked[i] = on
+            edit.isEnabled = checked.all { it }
+          }
             .setPositiveButton("Сохранить") { _, _ ->
               val removed = keys.indices.filterNot { checked[it] }
               PhoneQuick.removeContacts(host,
                 removed.filter { it < prompts.size }.map { keys[it] }.toSet(),
-                removed.filter { it >= prompts.size }.map { keys[it] }.toSet())
+                removed.filter { it - prompts.size in voices.indices }.map { keys[it] }.toSet(),
+                removed.filter { it >= prompts.size + voices.size }.map { keys[it] }.toSet())
             }
         }
         builder.create().apply {
           window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
           window?.decorView?.filterTouchesWhenObscured = true
+          edit.setOnClickListener {
+            if (window?.decorView?.hasWindowFocus() == true && PhoneTrusted.allowed(host) &&
+                epoch == PhoneQuick.contactEpoch) {
+              dismiss()
+              ContactAliasEditor.choose(host, eligible, epoch)
+            }
+          }
           show()
         }
       }

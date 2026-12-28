@@ -1,0 +1,8 @@
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+  android:packageNames="com.google.android.youtube,org.wikipedia"
+  android:accessibilityEventTypes="typeWindowStateChanged"
+  android:accessibilityFeedbackType="feedbackGeneric"
+  android:accessibilityFlags="flagReportViewIds|flagRequestAccessibilityButton"
+  android:canRetrieveWindowContent="true"
+  android:isAccessibilityTool="false"
+  android:description="@string/sakura_step_description" />

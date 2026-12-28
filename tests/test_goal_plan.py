@@ -157,6 +157,10 @@ def test_next_lesson_uses_only_fresh_safe_unique_topic(scenario, monkeypatch, ev
     ("/phone_search Telegram | встреча", "search", "Telegram\nвстреча"),
     ("/phone_share Два  слова.", "share", "*\nДва  слова."),
     ("/phone_note Отчёт", "note", "Отчёт"),
+    ("/phone_ui YouTube | tab | Главная", "ui", "YouTube\ntab\nГлавная"),
+    ("На телефоне в Ютюбе найди путешествия", "ui", "YouTube\nsearch\nпутешествия"),
+    ("На телефоне в Википедии прокрути вниз", "ui", "Wikipedia\ndown"),
+    ("На телефоне в Ютубе выбери вкладку Shorts", "ui", "YouTube\ntab\nShorts"),
 ])
 def test_local_phone_text_is_not_logged_or_auto_confirmed(text, action, arg):
     req = parse(text)
@@ -171,3 +175,25 @@ def test_local_phone_text_is_not_logged_or_auto_confirmed(text, action, arg):
 def test_invalid_phone_text(text):
     assert parse(text).action == "jobs_help"
     assert for_history(text) == "Запрос к телефону"
+
+
+@pytest.mark.parametrize("bad", [
+    "YouTube | tab | Аккаунт", "Wikipedia | tab | Shorts", "Банк | down", "YouTube | up | а",
+    "YouTube | search | код", "YouTube | search | тест 1234", "YouTube | search | https://example.com",
+    "YouTube | search | пароль", "YouTube | search | " + "д" * 101, "YouTube | click | OK",
+])
+def test_ui_rejects_bad_target_and_private_data(bad):
+    text = "/phone_ui @phone " + bad
+    assert parse(text).action == "jobs_help"
+    assert for_history(text) == "Запрос к телефону"
+
+
+def test_phone_ui_uses_selected_device_without_quick_permission(monkeypatch):
+    req = parse("/phone_ui @phone Википедия | search | восход")
+    assert req == Request("phone.ui", "Wikipedia\nsearch\nвосход", "phone")
+    monkeypatch.setattr(job_devices, "candidates", lambda _, target: [target])
+    request = AsyncMock(return_value={"status": "ok", "effect": "pending"})
+    monkeypatch.setattr(job_devices, "request", request)
+    asyncio.run(errands.handle(req))
+    assert request.await_args.args == ("phone", "phone.ui", req.arg)
+    assert request.await_args.kwargs["allow_quick"] is False

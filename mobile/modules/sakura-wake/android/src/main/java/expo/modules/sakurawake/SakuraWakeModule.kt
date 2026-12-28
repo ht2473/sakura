@@ -138,6 +138,10 @@ class SakuraWakeModule : Module() {
       PhoneTrusted.configure(appContext.currentActivity)
     }
 
+    Function("configurePhoneSteps") {
+      PhoneSteps.configure(appContext.currentActivity)
+    }
+
     Function("configurePhoneFolder") {
       PhoneFolderActivity.open(appContext.currentActivity)
     }

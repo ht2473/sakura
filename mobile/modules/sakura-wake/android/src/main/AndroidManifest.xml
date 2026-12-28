@@ -52,6 +52,18 @@
   </queries>
 
   <application>
+    <service
+      android:name=".SakuraStepService"
+      android:enabled="@bool/sakura_steps_supported"
+      android:label="@string/sakura_step_label"
+      android:exported="true"
+      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService" />
+      </intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/sakura_step_service" />
+    </service>
+
     <activity
       android:name=".PhoneFolderActivity"
       android:exported="false"

@@ -5,6 +5,7 @@ import android.annotation.TargetApi
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
@@ -35,8 +36,11 @@ internal class CallSpeech(
   private var started = false
   private var closed = false
   private var ready = false
+  private val enabledBeforeOpen = PhoneQuick.listenOnPrompt(activity, contact)
+  private var automatic = false
   private val status = TextView(activity)
   private val listen = Button(activity)
+  private val quick = CheckBox(activity)
   private val watchdog = object : Runnable {
     override fun run() {
       if (!valid()) cancel() else handler.postDelayed(this, 200)
@@ -46,29 +50,69 @@ internal class CallSpeech(
   fun controls(): LinearLayout {
     val trusted = PhoneQuick.trusts(activity, contact)
     listen.text = "Слушать подтверждение"
+    listen.filterTouchesWhenObscured = true
     listen.isEnabled = trusted
     listen.setOnClickListener { start() }
+    quick.text = "Сразу слушать код при быстром показе этого номера"
+    quick.filterTouchesWhenObscured = true
+    quick.isChecked = enabledBeforeOpen
+    quick.setOnClickListener {
+      if (!focused() || !PhoneQuick.setListenOnPrompt(activity, contact, quick.isChecked, epoch))
+        quick.isChecked = false
+      if (automatic && !quick.isChecked) cancel()
+    }
     val choice = CheckBox(activity).apply {
       text = "Разрешить голосовое подтверждение этому контакту"
+      filterTouchesWhenObscured = true
       isChecked = trusted
       setOnCheckedChangeListener { _, enabled ->
         if (!focused()) return@setOnCheckedChangeListener
         PhoneQuick.trust(activity, contact, enabled, epoch)
         if (!enabled && started) cancel()
-        listen.isEnabled = enabled && !started && !closed
+        refresh()
       }
     }
+    refresh()
     return LinearLayout(activity).apply {
       orientation = LinearLayout.VERTICAL
       val gap = (16 * resources.displayMetrics.density).toInt()
       setPadding(gap, 0, gap, 0)
       addView(choice)
+      addView(quick)
       addView(listen)
       addView(status)
     }
   }
 
+  fun refresh() {
+    val trusted = PhoneQuick.trusts(activity, contact)
+    listen.isEnabled = trusted && !started && !closed
+    quick.isEnabled = trusted && contact.promptKey() in PhoneQuick.prompts(activity)
+    quick.isChecked = PhoneQuick.listenOnPrompt(activity, contact)
+  }
+
+  /** Only a visible, recently opened trusted prompt with a previous local opt-in. */
+  fun startOnPrompt(request: PhoneRequest) {
+    val now = SystemClock.elapsedRealtime()
+    if (started || closed || !focused() || !contact.mayStartVoice(request, PhoneQuick.prompts(activity),
+        now, PhoneQuick.alias(activity, request), enabledBeforeOpen,
+        PhoneQuick.listenOnPrompt(activity, contact))) return
+    // Let Sakura finish its acknowledgement. Never record the acknowledgement itself.
+    if (SakuraTtsPlayer.isSpeaking() && now - request.created < 4000L) {
+      status.text = "После озвучки начну слушать код."
+      handler.postDelayed({ startOnPrompt(request) }, 200)
+      return
+    }
+    if (!valid()) {
+      status.text = "Для голоса остановите музыку, озвучку и ожидание команды, затем нажмите «Слушать подтверждение»."
+      return
+    }
+    automatic = true
+    start()
+  }
+
   private fun valid() = !closed && epoch == PhoneQuick.contactEpoch && focused() && PhoneQuick.trusts(activity, contact) &&
+    (!automatic || PhoneQuick.listenOnPrompt(activity, contact)) &&
     activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
     !SakuraTtsPlayer.isSpeaking() && PhoneQuick.wakeListening?.invoke() != true &&
     activity.getSystemService(AudioManager::class.java)?.let { it.mode == AudioManager.MODE_NORMAL && !it.isMusicActive } == true
@@ -119,13 +163,19 @@ internal class CallSpeech(
     val generated = CallChallenge.create(SystemClock.elapsedRealtime())
     challenge = generated
     status.text = "Слушаю. Чтобы позвонить, скажите «${generated.phrase}»"
+    status.post {
+      if (!closed) status.requestRectangleOnScreen(Rect(0, 0, status.width, status.height), true)
+    }
   }
 
   override fun onResults(results: Bundle?) {
     val options = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-    val accepted = challenge?.accept(options, SystemClock.elapsedRealtime(), valid() && ready) == true
+    val eligible = valid() && ready
+    val dismissed = eligible && options.singleOrNull()?.trim()?.trimEnd('.', '!')?.lowercase() in
+      setOf("отмена", "отмени звонок", "не звони")
+    val accepted = challenge?.accept(options, SystemClock.elapsedRealtime(), eligible) == true
     cancel()
-    if (accepted) approved()
+    if (dismissed) activity.finish() else if (accepted) approved()
   }
 
   fun cancel() {

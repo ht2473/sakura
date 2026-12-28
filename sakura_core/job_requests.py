@@ -37,9 +37,52 @@ CROSS = re.compile(r"^(/find_everywhere|найди везде|поищи вез�
                    r"/everywhere_status|статус поиска везде)\b", re.IGNORECASE)
 PHONE_TEXT = re.compile(r"^(?:/phone_(?:search|share|note)\b|создай заметку на телефоне\b|"
                         r"(?:найди|подготовь) в приложении .+? на телефоне\b)", re.IGNORECASE)
+PHONE_UI = re.compile(r"^(?:/phone_ui\b|на телефоне в (?:youtube|ют[ую]бе?|википедии|wikipedia)\b)", re.IGNORECASE)
+_TABS = {"YouTube": {"главная", "home", "shorts", "шортс"},
+         "Wikipedia": {"лента", "explore", "главная", "обзор", "поиск", "search"}}
+_SENSITIVE = re.compile(r"парол|секрет|одноразов|подтверждени|password|passcode|secret|token|otp|\b(pin|код|пин)\b", re.IGNORECASE)
 PROGRAMS = {"ворд": "winword", "word": "winword", "эксель": "excel", "блокнот": "notepad",
             "хром": "chrome", "телеграм": "telegram", "телеграмм": "telegram",
             "яндекс браузер": "browser", "powerpoint": "powerpnt"}
+
+
+def _phone_ui(s):
+    target = ""
+    if m := re.fullmatch(r"/phone_ui(?: @" + DEVICE + r")? (.+)", s, re.IGNORECASE):
+        target = m[1] or ""
+        fields = [v.strip() for v in m[2].split("|")]
+        if len(fields) not in (2, 3):
+            return Request("jobs_help")
+        app, action, *extra = fields
+        action = action.casefold()
+    elif m := re.fullmatch(r"на телефоне в (\w+) (найди|выбери вкладку|прокрути) (.+)", s, re.IGNORECASE):
+        app = m[1]
+        if m[2].casefold() == "прокрути":
+            action = {"вниз": "down", "вверх": "up"}.get(m[3].rstrip(".!").casefold())
+            extra = []
+        else:
+            action = "search" if m[2].casefold() == "найди" else "tab"
+            extra = [m[3].strip()]
+    else:
+        return Request("jobs_help")
+    canonical = {"ютуб": "YouTube", "ютубе": "YouTube", "youtube": "YouTube", "ютюб": "YouTube", "ютюбе": "YouTube",
+                 "википедия": "Wikipedia", "википедии": "Wikipedia", "wikipedia": "Wikipedia"}.get(app.casefold())
+    if not canonical or action not in ("search", "tab", "up", "down"):
+        return Request("jobs_help")
+    limit = {"search": 100, "tab": 32}.get(action)
+    if limit:
+        if not extra or not extra[0] or len(extra[0].encode("utf-16-le")) > 2 * limit:
+            return Request("jobs_help")
+        value = extra[0]
+        if action == "tab" and value.casefold() not in _TABS[canonical]:
+            return Request("jobs_help")
+        if action == "search" and (not any(c.isalpha() for c in value) or _SENSITIVE.search(value)
+                                   or sum(c.isdigit() for c in value) > 3
+                                   or any(not c.isalpha() and c not in "0123456789 ,?!'’()-" for c in value)):
+            return Request("jobs_help")
+    elif extra:
+        return Request("jobs_help")
+    return Request("phone.ui", "\n".join([canonical, action, *extra]), target)
 
 
 def _phone_text(s):
@@ -135,7 +178,7 @@ def for_history(text):
         return "План поручения"
     if CROSS.match(clean):
         return "Поиск на устройствах"
-    if PHONE_COMMAND.match(text.strip()) or PHONE_TEXT.match(clean):
+    if PHONE_COMMAND.match(text.strip()) or PHONE_TEXT.match(clean) or PHONE_UI.match(clean):
         return "Запрос к телефону"
     if SEMANTIC.match(clean):
         return "Поиск файла на ПК"
@@ -184,6 +227,8 @@ def parse(text: str, now=None):
             return Request("jobs_help")
         return Request("refine_everywhere" if verb in ("/refine_everywhere", "уточни поиск везде")
                        else "everywhere", arg)
+    if PHONE_UI.match(s):
+        return _phone_ui(s) if len(text) <= 280 and s.isprintable() else Request("jobs_help")
     if PHONE_TEXT.match(s):
         return _phone_text(s) if len(text) <= 640 and s.isprintable() else Request("jobs_help")
     if len(text) > 640 or "\n" in text or "\r" in text:

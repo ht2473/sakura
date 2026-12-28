@@ -21,6 +21,7 @@ internal object PhoneQuick {
   @Volatile private var generation = 0L
   @Volatile var contactEpoch = 0L
     private set
+  @Volatile private var aliasesChanged = -1L
 
   data class Result(val effect: String, val percent: Int? = null)
   val failed = Result("failed")
@@ -30,8 +31,7 @@ internal object PhoneQuick {
 
   @Synchronized fun revoke(ctx: Context) {
     generation++
-    contactEpoch++
-    prefs(ctx).edit().remove("allowed").remove("voice").remove("prompts").apply()
+    clearContacts(ctx, all = true)
   }
 
   fun voices(ctx: Context) = prefs(ctx).getStringSet("voice", null).orEmpty()
@@ -45,18 +45,29 @@ internal object PhoneQuick {
     // Older builds stored the fingerprint alone. Upgrade it on the next explicit change.
     val current = voices(ctx) - contact.voiceKey()
     val next = if (enabled) current + contact.promptKey() else current - contact.promptKey()
-    prefs(ctx).edit().putStringSet("voice", next).apply()
+    val edit = prefs(ctx).edit().putStringSet("voice", next)
+    if (!enabled) edit.putStringSet("listen", listeners(ctx) - contact.promptKey())
+    edit.apply()
   }
 
-  @Synchronized fun forgetContacts(ctx: Context) {
+  @Synchronized fun forgetContacts(ctx: Context) = clearContacts(ctx, all = false)
+
+  private fun clearContacts(ctx: Context, all: Boolean) {
     contactEpoch++
-    prefs(ctx).edit().remove("voice").remove("prompts").apply()
+    aliasesChanged = SystemClock.elapsedRealtime()
+    val edit = prefs(ctx).edit().remove("voice").remove("prompts").remove("aliases").remove("listen")
+    if (all) edit.remove("allowed")
+    edit.apply()
   }
 
-  @Synchronized fun removeContacts(ctx: Context, shortcuts: Set<String>, speech: Set<String>) {
-    if (shortcuts.isEmpty() && speech.isEmpty()) return
+  @Synchronized fun removeContacts(ctx: Context, shortcuts: Set<String>, speech: Set<String>,
+                                   immediate: Set<String>) {
+    if (shortcuts.isEmpty() && speech.isEmpty() && immediate.isEmpty()) return
     contactEpoch++
+    aliasesChanged = SystemClock.elapsedRealtime()
     prefs(ctx).edit().putStringSet("voice", voices(ctx) - speech)
+      .putStringSet("aliases", CallAliases.without(aliases(ctx), shortcuts))
+      .putStringSet("listen", listeners(ctx) - shortcuts - speech - immediate)
       .putStringSet("prompts", prompts(ctx) - shortcuts).apply()
   }
 
@@ -67,7 +78,48 @@ internal object PhoneQuick {
     val current = prompts(ctx)
     if (enabled && current.size >= 24 && key !in current) return false
     val next = if (enabled) current + key else current - key
-    return prefs(ctx).edit().putStringSet("prompts", next).commit()
+    val edit = prefs(ctx).edit().putStringSet("prompts", next)
+    if (!enabled) {
+      aliasesChanged = SystemClock.elapsedRealtime()
+      edit.putStringSet("listen", listeners(ctx) - key)
+      edit.putStringSet("aliases", CallAliases.without(aliases(ctx), setOf(key)))
+    }
+    return edit.commit()
+  }
+
+  fun aliases(ctx: Context) = prefs(ctx).getStringSet("aliases", null).orEmpty()
+
+  fun alias(ctx: Context, req: PhoneRequest): String? =
+    if (req.created <= aliasesChanged) "" else CallAliases.lookup(aliases(ctx), req.arg)
+
+  @Synchronized fun setAlias(ctx: Context, contact: PhoneContact, label: String?, epoch: Long): Boolean {
+    val key = contact.promptKey()
+    if (epoch != contactEpoch || key !in prompts(ctx) || !PhoneTrusted.allowed(ctx)) return false
+    val old = aliases(ctx)
+    val next = if (label == null) CallAliases.without(old, setOf(key))
+      else CallAliases.assign(old, contact, label) ?: return false
+    contactEpoch++
+    aliasesChanged = SystemClock.elapsedRealtime()
+    if (prefs(ctx).edit().putStringSet("aliases", next).commit()) return true
+    // commit() can update the in-memory view even on a failed disk write.
+    prefs(ctx).edit().putStringSet("aliases", old).apply()
+    return false
+  }
+
+  fun listeners(ctx: Context) = prefs(ctx).getStringSet("listen", null).orEmpty()
+
+  fun listenOnPrompt(ctx: Context, contact: PhoneContact) = contact.promptKey().let {
+    it in prompts(ctx) && it in listeners(ctx) && trusts(ctx, contact)
+  }
+
+  @Synchronized fun setListenOnPrompt(ctx: Context, contact: PhoneContact, on: Boolean, epoch: Long): Boolean {
+    val key = contact.promptKey()
+    if (epoch != contactEpoch || !PhoneTrusted.allowed(ctx) ||
+      (on && (key !in prompts(ctx) || !trusts(ctx, contact)))) return false
+    val next = if (on) listeners(ctx) + key else listeners(ctx) - key
+    if (prefs(ctx).edit().putStringSet("listen", next).commit()) return true
+    prefs(ctx).edit().putStringSet("listen", next - key).apply()
+    return false
   }
 
   @Synchronized private fun save(ctx: Context, epoch: Long, keys: Set<String>): Boolean {

@@ -251,6 +251,7 @@ object SakuraNativeTransport {
       if (connChanged) {
         PhoneQuick.revoke(appCtx)
         PhoneFolder.disconnect(appCtx)
+        PhoneSteps.revoke(appCtx)
         Log.i(TAG, "Synced native transport config CHANGED (url=${next.url.take(36)}, noise=${next.hasNoiseKeys}, device=${next.deviceId})")
       } else {
         Log.d(TAG, "Synced native transport config unchanged (connected=$isConnected, registered=$isRegistered)")
@@ -732,6 +733,7 @@ object SakuraNativeTransport {
                     appContext?.let {
                       PhoneQuick.revoke(it)
                       PhoneFolder.disconnect(it)
+                      PhoneSteps.revoke(it)
                     }
                     resetPhoneRequestsLocked()
                   }
@@ -775,7 +777,9 @@ object SakuraNativeTransport {
   private fun sendRegisterJson(gen: Int, cfg: TransportConfig) {
     registerSentAtMs = SystemClock.elapsedRealtime()
     val features = JSONArray().put("voice.playback").put("notifications")
-    if (cfg.hasNoiseKeys) PhoneRequest.features.forEach { features.put(it) }
+    if (cfg.hasNoiseKeys) PhoneRequest.features.forEach {
+      if (it != "phone.ui" || android.os.Build.VERSION.SDK_INT >= 33) features.put(it)
+    }
     val payload = JSONObject()
       .put("type", "register")
       .put("device_id", cfg.deviceId)
@@ -889,6 +893,7 @@ object SakuraNativeTransport {
             appContext?.let {
               PhoneQuick.revoke(it)
               PhoneFolder.disconnect(it)
+              PhoneSteps.revoke(it)
             }
             config = config.copy(deviceId = assignedId)
             appContext?.let { saveConfigLocked(it, config) }

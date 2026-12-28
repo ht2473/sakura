@@ -60,6 +60,7 @@ HELP = """Поручения · время московское
 /phone_calendar завтра — открыть календарь на дату
 /phone_settings wifi — wifi, bluetooth, sound, notifications, battery, storage, apps, display, location
 /phone_file отчёт — выбрать файл на телефоне
+/phone_ui YouTube | search | морской берег — действие в YouTube или Википедии
 /phone_search Telegram | встреча — поиск в приложении
 /phone_share Telegram | Буду к пяти — подготовить текст для передачи
 /phone_note Купить билеты — открыть создание заметки
@@ -76,6 +77,7 @@ TITLES = {"daily": "Сводка дня", "schedule": "Изменения рас
           "prepare_doc": "Подготовка документа в PDF"}
 PHONES = {"phone.dial": "Проверь контакт и подтверди вызов на телефоне.",
           "phone.search": "Выбери приложение на телефоне для поиска.",
+          "phone.ui": "Проверь действие на телефоне. Результат смотри в приложении.",
           "phone.share": "Проверь текст, приложение и получателя на телефоне.",
           "phone.note": "Проверь и сохрани заметку на телефоне.",
           "phone.alarm": "Проверь время и подтверди будильник на телефоне.",

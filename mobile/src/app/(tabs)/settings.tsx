@@ -38,6 +38,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   configurePhoneActions,
   configurePhoneFolder,
+  configurePhoneSteps,
   configureTrustedCalls,
   isBackgroundServiceRunning,
   isIgnoringBatteryOptimizations,
@@ -560,6 +561,21 @@ export default function SettingsScreen() {
                   }}>
                   <Text style={styles.secondaryActionText}>Выбрать действия без подтверждения</Text>
                 </Pressable>
+                <Text style={styles.toggleLabel}>Шаг в приложении</Text>
+                <Text style={styles.toggleSub}>
+                  Только на Android 13 и новее. Для одного шага в YouTube или Википедии
+                  нужно подтвердить запрос и нажать системную кнопку в самом приложении.
+                </Text>
+                <Pressable
+                  style={({ pressed }) => [styles.secondaryActionBtn, pressed && styles.pressed]}
+                  onPress={() => {
+                    hapticTap();
+                    if (!configurePhoneSteps()) {
+                      Alert.alert('Шаг недоступен', 'Проверьте версию Android и обновите Сакуру.');
+                    }
+                  }}>
+                  <Text style={styles.secondaryActionText}>Настроить шаг в приложении</Text>
+                </Pressable>
                 <Text style={styles.toggleLabel}>Документы</Text>
                 <Text style={styles.toggleSub}>
                   Поиск в выбранной папке и подпапках запускается только по вашему нажатию.
@@ -584,8 +600,8 @@ export default function SettingsScreen() {
                 {settings.directCallsEnabled && (
                   <>
                     <Text style={styles.toggleSub}>
-                      Для доверенных контактов Сакура сразу покажет кнопку «Позвонить», пока приложение на экране.
-                      Добавляйте контакты на экране подтверждения вызова.
+                      Отметьте быстрый показ номера при подтверждении звонка. В доверенных контактах
+                      можно привязать «маме» к выбранному номеру. Звонок требует кнопки или голосового кода.
                     </Text>
                     <Pressable
                       style={({ pressed }) => [styles.secondaryActionBtn, pressed && styles.pressed]}

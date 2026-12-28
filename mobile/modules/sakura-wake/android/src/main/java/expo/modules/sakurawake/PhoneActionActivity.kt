@@ -30,6 +30,7 @@ class PhoneActionActivity : Activity() {
   private var checkingCall = false
   private val contactEpoch = PhoneQuick.contactEpoch
   private var quickContact: String? = null
+  private var aliasContact: String? = null
   private var callSpeech: CallSpeech? = null
   private var searchDocumentText = false
   @Volatile private var checkingDocuments = false
@@ -52,6 +53,7 @@ class PhoneActionActivity : Activity() {
     when (request.action) {
       "phone.file" -> fileOptions()
       "phone.search", "phone.note", "phone.share" -> chooseHandoff()
+      "phone.ui" -> prepareAppStep()
       "phone.app" -> chooseApp(arg)
       "phone.settings" -> confirm("Открыть настройки · ${PhoneRequest.settings.getValue(arg)}?") {
         launch(PhoneTools.settings(this, arg))
@@ -119,7 +121,7 @@ class PhoneActionActivity : Activity() {
       finish()
     }
     // Never initiate a call from a now-background Activity after a slow Contacts lookup.
-    if ((checkingCall || quickContact != null) && !isFinishing) finish()
+    if ((checkingCall || quickContact != null || aliasContact != null) && !isFinishing) finish()
     window.decorView.removeCallbacks(sessionCheck)
     super.onPause()
   }
@@ -178,6 +180,25 @@ class PhoneActionActivity : Activity() {
         dialog = prompt("Открыть приложение").setItems(labels) { _, i -> launch(apps[i].intent) }.showPrivate()
       }
     }, "SakuraAppSearch").start()
+  }
+
+  private fun prepareAppStep() {
+    val step = AppStep.parse(request.arg) ?: return finish()
+    val target = PhoneSteps.installed(this, step.app)
+      ?: return close("Поддерживаемое приложение не установлено")
+    val issue = PhoneSteps.issue(this, target)
+    if (issue != null) return close(issue)
+    val hint = if (step.action == AppStep.Action.SEARCH) "Откройте поиск и поставьте курсор в пустое поле."
+      else "Покажите на экране нужную вкладку или список."
+    dialog = prompt("Один шаг · ${step.app.title}")
+      .setMessage("${step.app.pkg}\n\n${step.description}\n\n$hint " +
+        "В течение 30 секунд нажмите системную кнопку специальных возможностей «Шаг Сакуры». " +
+        "Без нажатия ничего не произойдёт.")
+      .setPositiveButton("Открыть и подготовить") { _, _ ->
+        if (!active()) return@setPositiveButton
+        val error = PhoneSteps.begin(this, target, request, step)
+        if (error == null) finish() else close(error)
+      }.showPrivate()
   }
 
   private fun chooseHandoff() {
@@ -479,6 +500,26 @@ class PhoneActionActivity : Activity() {
 
   private fun searchContacts() {
     dialog = prompt("Ищу в контактах…").showPrivate()
+    // An explicit alias identifies one opted-in phone row, not all names with the same spelling.
+    // Never redirect a stale alias to someone else by falling back to an address book search.
+    val alias = PhoneQuick.alias(this, request)
+    if (alias != null) {
+      aliasContact = alias
+      Thread({
+        val contact = runCatching { PhoneTrusted.selected(this, alias) }.getOrNull()
+        runOnUiThread {
+          if (!active()) return@runOnUiThread
+          dialog?.dismiss()
+          if (contact == null || !PhoneTrusted.allowed(this) || contactEpoch != PhoneQuick.contactEpoch ||
+              alias != PhoneQuick.alias(this, request) || alias !in PhoneQuick.prompts(this) ||
+              (quickContact != null && alias != quickContact)) {
+            return@runOnUiThread close("Обращение или номер изменились. Проверьте доверенные контакты.")
+          }
+          selectedContact(contact)
+        }
+      }, "SakuraAliasSearch").start()
+      return
+    }
     val matches = PhoneRequest.contactFilter(request.arg)
     Thread({
       val found = linkedMapOf<Pair<String, String>, PhoneContact>()
@@ -497,6 +538,8 @@ class PhoneActionActivity : Activity() {
         if (!active()) return@runOnUiThread
         dialog?.dismiss()
         val shortcut = quickContact
+        if (PhoneQuick.alias(this, request) != null)
+          return@runOnUiThread close("Обращения изменились. Повторите запрос.")
         if (shortcut != null && (!ok || !PhoneTrusted.allowed(this) || shortcut !in PhoneQuick.prompts(this) ||
             found.values.none { it.promptKey() == shortcut })) {
           return@runOnUiThread close("Контакт или разрешения изменились. Повторите запрос.")
@@ -535,8 +578,9 @@ class PhoneActionActivity : Activity() {
     if (!active()) return
     val number = contact.directTarget(contact, SakuraNativeTransport.directCallsAllowed(), callAllowed())
       ?: return dial(contact.number)
+    val alias = if (aliasContact != null) "По обращению «${request.arg}»\n" else ""
     val builder = prompt(if (quickContact == null) "Позвонить из Сакуры?" else "Позвонить доверенному контакту?")
-      .setMessage("${contact.name}\n$number\n\nВозможна плата по тарифу оператора.")
+      .setMessage("$alias${contact.name}\n$number\n\nВозможна плата по тарифу оператора.")
       .setNeutralButton("Открыть набор") { _, _ -> dial(number) }
       .setPositiveButton("Позвонить") { _, _ -> call(contact) }
     val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -549,14 +593,15 @@ class PhoneActionActivity : Activity() {
           return@setOnCheckedChangeListener
         if (!PhoneQuick.togglePrompt(context, contact.promptKey(), enabled, contactEpoch))
           close("Не удалось сохранить выбор. Можно добавить до 24 контактов.")
-        else if (!enabled && quickContact != null) close("Быстрое подтверждение отключено")
+        else if (!enabled && (quickContact != null || aliasContact != null)) close("Быстрое подтверждение отключено")
+        else callSpeech?.refresh()
       }
     })
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
         runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)) {
       val speech = CallSpeech(this, contact, contactEpoch, focused = {
-        !checkingCall && active() && callAllowed() && SakuraNativeTransport.directCallsAllowed() &&
+        !checkingCall && active() && PhoneTrusted.allowed(this) &&
           dialog?.window?.decorView?.hasWindowFocus() == true
       }, approved = { call(contact, voice = true) })
       callSpeech = speech
@@ -570,9 +615,14 @@ class PhoneActionActivity : Activity() {
     confirmation.setOnDismissListener { callSpeech?.cancel() }
     val button = confirmation.getButton(AlertDialog.BUTTON_POSITIVE)
     button.filterTouchesWhenObscured = true
-    if (quickContact != null) {
+    if (quickContact != null || aliasContact != null) {
       button.isEnabled = false
-      button.postDelayed({ if (confirmation.isShowing) button.isEnabled = true }, 650)
+      button.postDelayed({
+        if (confirmation.isShowing && active()) {
+          button.isEnabled = true
+          if (quickContact != null) callSpeech?.startOnPrompt(request)
+        }
+      }, 650)
     }
     dialog = confirmation
   }
@@ -607,6 +657,8 @@ class PhoneActionActivity : Activity() {
               checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED))
             return@runOnUiThread close("Голосовое подтверждение отключено.")
           if (!PhoneTrusted.allowed(this) ||
+              (aliasContact != null && (aliasContact != contact.promptKey() ||
+                aliasContact != PhoneQuick.alias(this, request) || contact.promptKey() !in PhoneQuick.prompts(this))) ||
               (quickContact != null && (quickContact != contact.promptKey() ||
                 contact.promptKey() !in PhoneQuick.prompts(this))) ||
               !PhoneQuick.claim(this, request.id)) return@runOnUiThread close("Вызов отменён. Проверьте разрешения.")
