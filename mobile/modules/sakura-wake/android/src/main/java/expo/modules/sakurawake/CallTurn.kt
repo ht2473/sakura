@@ -1,8 +1,8 @@
 package expo.modules.sakurawake
 
 /** Audio output and recognition are separate turns. A failure consumes the one local attempt. */
-internal class CallTurn(val challenge: CallChallenge, val spoken: Boolean) {
-  enum class Result { ACCEPT, DISMISS, REJECT }
+internal class CallTurn(val challenge: CallChallenge, val spoken: Boolean, val second: Boolean = false) {
+  enum class Result { ACCEPT, DISMISS, REPEAT, REJECT }
   private enum class Phase { OUTPUT, SILENCE, OPENING, READY, SPEECH, CLOSED }
   private var phase = if (spoken) Phase.OUTPUT else Phase.SILENCE
   private var quietFrom: Long? = null
@@ -37,11 +37,15 @@ internal class CallTurn(val challenge: CallChallenge, val spoken: Boolean) {
   }
 
   fun finish(options: List<String>, now: Long, eligible: Boolean): Result {
-    val allowed = eligible && phase == Phase.SPEECH && now >= speechAt
+    val allowed = eligible && phase == Phase.SPEECH && now >= speechAt && challenge.current(now)
     phase = Phase.CLOSED
-    if (allowed && options.singleOrNull()?.trim()?.trimEnd('.', '!')?.lowercase() in
-      setOf("отмена", "отмени звонок", "не звони")) return Result.DISMISS
-    return if (challenge.accept(options, now, allowed)) Result.ACCEPT else Result.REJECT
+    if (challenge.accept(options, now, allowed)) return Result.ACCEPT
+    if (!allowed) return Result.REJECT
+    return when (options.singleOrNull()?.trim()?.trimEnd('.', '!')?.lowercase()) {
+      "отмена", "отмени", "отмени звонок", "не звони", "не набирай", "стоп" -> Result.DISMISS
+      "повтори", "повтори код", "ещё раз", "еще раз" -> if (second) Result.REJECT else Result.REPEAT
+      else -> Result.REJECT
+    }
   }
 
   fun close() { phase = Phase.CLOSED }
@@ -52,5 +56,20 @@ internal class CallTurn(val challenge: CallChallenge, val spoken: Boolean) {
 
   companion object {
     const val QUIET_MS = 650L
+  }
+}
+
+/** Once interrupted, the same approval cannot be reused even if focus or audio returns. */
+internal class CallConsent(private val approvedAt: Long, private val epoch: Long) {
+  private var revoked = false
+
+  fun current(now: Long, currentEpoch: Long, visible: Boolean, allowed: Boolean, audioFree: Boolean): Boolean {
+    if (!visible || !allowed || !audioFree || epoch != currentEpoch || now - approvedAt !in 0L until TTL)
+      revoked = true
+    return !revoked
+  }
+
+  companion object {
+    const val TTL = 4000L
   }
 }

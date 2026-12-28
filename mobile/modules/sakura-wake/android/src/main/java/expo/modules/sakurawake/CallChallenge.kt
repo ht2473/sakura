@@ -3,9 +3,12 @@ package expo.modules.sakurawake
 import java.security.SecureRandom
 
 /** A single local attempt. Never accept a bare yes, a partial hypothesis or multiple alternatives. */
-internal class CallChallenge(val code: String, private val issued: Long) {
+internal class CallChallenge(val code: String, private val issued: Long, val short: Boolean = false) {
   private var used = false
-  val phrase get() = "Подтверждаю звонок " + code.toList().joinToString(" ")
+  private val prefix get() = if (short) "Набирай" else "Подтверждаю звонок"
+  val phrase get() = prefix + " " + code.toList().joinToString(" ")
+
+  fun current(now: Long) = !used && now - issued in 0L until TTL
 
   /** Only fixed vocabulary and digits. Neither contact text nor the approval phrase enters TTS. */
   fun announcement(contact: PhoneContact): String? {
@@ -15,12 +18,13 @@ internal class CallChallenge(val code: String, private val issued: Long) {
   }
 
   fun accept(results: List<String>, now: Long, eligible: Boolean): Boolean {
-    if (used) return false
+    val active = current(now)
     used = true
-    if (!eligible || now - issued !in 0L until TTL || results.size != 1) return false
+    if (!eligible || !active || results.size != 1) return false
     val words = results.single().trim().trimEnd('.', '!').lowercase().split(Regex("\\s+"))
-    if (words.take(2) != listOf("подтверждаю", "звонок")) return false
-    val digits = words.drop(2).joinToString("") { word ->
+    val required = prefix.lowercase().split(" ")
+    if (words.take(required.size) != required) return false
+    val digits = words.drop(required.size).joinToString("") { word ->
       when {
         word in numbers -> numbers.indexOf(word).toString()
         word.all { it in '0'..'9' } -> word
@@ -33,6 +37,11 @@ internal class CallChallenge(val code: String, private val issued: Long) {
   companion object {
     const val TTL = 15_000L
     private val numbers = listOf("ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять")
-    fun create(now: Long) = CallChallenge((1000 + SecureRandom().nextInt(9000)).toString(), now)
+    fun create(now: Long, short: Boolean = false, exclude: String? = null): CallChallenge {
+      val random = SecureRandom()
+      var value: String
+      do { value = (1000 + random.nextInt(9000)).toString() } while (value == exclude)
+      return CallChallenge(value, now, short)
+    }
   }
 }

@@ -48,6 +48,7 @@ internal object PhoneQuick {
     val edit = prefs(ctx).edit().putStringSet("voice", next)
     if (!enabled) edit.putStringSet("listen", listeners(ctx) - contact.promptKey())
       .putStringSet("announce", announcements(ctx) - contact.promptKey())
+      .putStringSet("short_calls", shortCalls(ctx) - contact.promptKey())
     edit.apply()
   }
 
@@ -57,6 +58,7 @@ internal object PhoneQuick {
     contactEpoch++
     aliasesChanged = SystemClock.elapsedRealtime()
     val edit = prefs(ctx).edit().remove("voice").remove("prompts").remove("aliases").remove("listen").remove("announce")
+      .remove("short_calls")
     if (all) edit.remove("allowed")
     edit.apply()
   }
@@ -70,6 +72,7 @@ internal object PhoneQuick {
       .putStringSet("aliases", CallAliases.without(aliases(ctx), shortcuts))
       .putStringSet("listen", listeners(ctx) - shortcuts - speech - immediate)
       .putStringSet("announce", announcements(ctx) - shortcuts - speech - immediate)
+      .putStringSet("short_calls", shortCalls(ctx) - shortcuts - speech - immediate)
       .putStringSet("prompts", prompts(ctx) - shortcuts).apply()
   }
 
@@ -85,6 +88,7 @@ internal object PhoneQuick {
       aliasesChanged = SystemClock.elapsedRealtime()
       edit.putStringSet("listen", listeners(ctx) - key)
       edit.putStringSet("announce", announcements(ctx) - key)
+      edit.putStringSet("short_calls", shortCalls(ctx) - key)
       edit.putStringSet("aliases", CallAliases.without(aliases(ctx), setOf(key)))
     }
     return edit.commit()
@@ -111,6 +115,7 @@ internal object PhoneQuick {
 
   fun listeners(ctx: Context) = prefs(ctx).getStringSet("listen", null).orEmpty()
   fun announcements(ctx: Context) = prefs(ctx).getStringSet("announce", null).orEmpty()
+  fun shortCalls(ctx: Context) = prefs(ctx).getStringSet("short_calls", null).orEmpty()
 
   fun listenOnPrompt(ctx: Context, contact: PhoneContact) = contact.promptKey().let {
     it in prompts(ctx) && it in listeners(ctx) && trusts(ctx, contact)
@@ -123,8 +128,10 @@ internal object PhoneQuick {
     val next = if (on) listeners(ctx) + key else listeners(ctx) - key
     val edit = prefs(ctx).edit().putStringSet("listen", next)
     if (!on) edit.putStringSet("announce", announcements(ctx) - key)
+      .putStringSet("short_calls", shortCalls(ctx) - key)
     if (edit.commit()) return true
     prefs(ctx).edit().putStringSet("listen", next - key)
+      .putStringSet("short_calls", shortCalls(ctx) - key)
       .putStringSet("announce", announcements(ctx) - key).apply()
     return false
   }
@@ -135,6 +142,16 @@ internal object PhoneQuick {
     val next = if (on) announcements(ctx) + key else announcements(ctx) - key
     if (prefs(ctx).edit().putStringSet("announce", next).commit()) return true
     prefs(ctx).edit().putStringSet("announce", next - key).apply()
+    return false
+  }
+
+  @Synchronized fun setShortCall(ctx: Context, contact: PhoneContact, on: Boolean, epoch: Long): Boolean {
+    if (epoch != contactEpoch || !PhoneTrusted.allowed(ctx) || (on && !listenOnPrompt(ctx, contact))) return false
+    val key = contact.promptKey()
+    val next = if (on) shortCalls(ctx) + key else shortCalls(ctx) - key
+    contactEpoch++
+    if (prefs(ctx).edit().putStringSet("short_calls", next).commit()) return true
+    prefs(ctx).edit().putStringSet("short_calls", next - key).apply()
     return false
   }
 

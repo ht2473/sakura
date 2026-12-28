@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.media.AudioManager
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Handler
@@ -15,6 +16,7 @@ import android.os.SystemClock
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.Toast
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -35,6 +37,9 @@ internal object PhoneTrusted {
     SakuraNativeTransport.directCallsAllowed()
 
   fun allowed(ctx: Context) = configured(ctx) && PhoneQuick.unlocked(ctx)
+
+  /** Do not request call-log or phone-state access just to guard against a busy audio route. */
+  fun audioFree(ctx: Context) = ctx.getSystemService(AudioManager::class.java)?.mode == AudioManager.MODE_NORMAL
 
   /** Read only opted-in phone rows. No cached names or numbers, no lookup while locked. */
   private fun current(ctx: Context, keys: Set<String>, signal: CancellationSignal? = null): Map<String, PhoneContact> {
@@ -103,6 +108,7 @@ internal object PhoneTrusted {
     val voices = PhoneQuick.voices(host)
     val listeners = PhoneQuick.listeners(host)
     val announcements = PhoneQuick.announcements(host)
+    val shortCalls = PhoneQuick.shortCalls(host)
     val epoch = PhoneQuick.contactEpoch
     val keys = prompts.toList() + voices.toList() + listeners.toList()
     Thread({
@@ -122,7 +128,15 @@ internal object PhoneTrusted {
           text = "Обращения для звонков"
           filterTouchesWhenObscured = true
         }
-        if (eligible.isNotEmpty()) builder.setView(edit)
+        val practice = Button(host).apply {
+          text = "Проверить голос без звонка"
+          filterTouchesWhenObscured = true
+        }
+        if (eligible.isNotEmpty()) builder.setView(LinearLayout(host).apply {
+          orientation = LinearLayout.VERTICAL
+          addView(edit)
+          addView(practice)
+        })
         if (keys.isEmpty()) {
           builder.setMessage("Включите звонки из Сакуры и запросите звонок по имени. На экране с номером отметьте " +
             "быстрое подтверждение и нажмите «Отмена». Сакура запомнит выбор без звонка.")
@@ -132,6 +146,7 @@ internal object PhoneTrusted {
             val kind = when {
               i < prompts.size -> "Быстрый экран"
               i < prompts.size + voices.size -> "Голос"
+              key in shortCalls -> "Короткая фраза «Набирай»"
               key in announcements -> "Слушать и озвучивать код"
               else -> "Сразу слушать код"
             }
@@ -142,6 +157,7 @@ internal object PhoneTrusted {
           builder.setMultiChoiceItems(rows.toTypedArray(), checked) { _, i, on ->
             checked[i] = on
             edit.isEnabled = checked.all { it }
+            practice.isEnabled = edit.isEnabled
           }
             .setPositiveButton("Сохранить") { _, _ ->
               val removed = keys.indices.filterNot { checked[it] }
@@ -159,6 +175,13 @@ internal object PhoneTrusted {
                 epoch == PhoneQuick.contactEpoch) {
               dismiss()
               ContactAliasEditor.choose(host, eligible, epoch)
+            }
+          }
+          practice.setOnClickListener {
+            if (window?.decorView?.hasWindowFocus() == true && PhoneTrusted.allowed(host) &&
+                epoch == PhoneQuick.contactEpoch) {
+              dismiss()
+              CallPractice.choose(host, eligible, epoch)
             }
           }
           show()
