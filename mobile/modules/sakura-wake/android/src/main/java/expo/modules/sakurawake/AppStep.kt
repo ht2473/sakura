@@ -51,8 +51,6 @@ internal class AppStep private constructor(val app: App, val action: Action, val
   companion object {
     const val TTL = 30_000L
     private val phrase = Regex("[\\p{L}0-9 ,?!'’()-]{1,100}")
-    private val secret = Regex("парол|секрет|одноразов|подтверждени|password|passcode|secret|token|otp|\\b(pin|код|пин)\\b",
-      RegexOption.IGNORE_CASE)
 
     fun parse(raw: String): AppStep? {
       if (raw.length !in 1..160) return null
@@ -73,7 +71,7 @@ internal class AppStep private constructor(val app: App, val action: Action, val
       val value = fields.getOrNull(2).orEmpty()
       if (action == Action.SEARCH) {
         if (!phrase.matches(value) || value.none(Char::isLetter) || value.count(Char::isDigit) >= 4 ||
-            secret.containsMatchIn(value)) return null
+            PhoneRequest.sensitive.containsMatchIn(value)) return null
         return AppStep(app, action, value, null)
       }
       if (action == Action.TAB) {

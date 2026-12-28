@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.CalendarContract
 
 /** No remote intent strings, package names, components or URI grants. */
 internal object PhoneHandoff {
@@ -13,15 +14,19 @@ internal object PhoneHandoff {
   private const val NOTE_TEXT = "com.google.android.gms.actions.extra.TEXT"
   enum class Mode(val label: String) {
     SEARCH("Поиск"), MAP("Поиск на карте"), WEB("Поиск в интернете"), NOTE("Создание заметки"),
-    SHARE("Передача текста"), MAIL("Черновик письма"), MANUAL("Открыть без передачи запроса")
+    SHARE("Передача текста"), MAIL("Черновик письма"), MANUAL("Открыть без передачи запроса"),
+    RESULTS("Показать результаты"), EVENT("Черновик события")
   }
 
-  class Request(val action: String, val app: String, val text: String, val draft: MailDraft? = null) {
-    fun modes(): List<Mode> = when (action) {
+  class Request(val action: String, val app: String, val text: String, val draft: MailDraft? = null,
+                val event: CalendarDraft? = null,
+                val links: List<PhoneLink>? = if (action == "phone.search") PhoneLink.forSearch(app, text) else null) {
+    fun modes(): List<Mode> = if (links != null) listOf(Mode.RESULTS) else when (action) {
       "phone.search" -> listOf(Mode.SEARCH, Mode.MAP, Mode.WEB)
       "phone.share" -> listOf(Mode.SHARE)
       "phone.note" -> listOf(Mode.NOTE)
       "phone.mail" -> listOf(Mode.MAIL)
+      "phone.event" -> listOf(Mode.EVENT)
       else -> emptyList()
     }
 
@@ -30,8 +35,23 @@ internal object PhoneHandoff {
 
     fun namedExactly(label: String) = app != "*" && PhoneRequest.exactApp(app, label)
 
-    fun intent(mode: Mode): Intent = when (mode) {
+    fun intent(mode: Mode, link: PhoneLink? = null): Intent = when (mode) {
+      Mode.RESULTS -> {
+        require(link != null && links?.contains(link) == true)
+        if (link.url == null) {
+          Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
+            .putExtra(Intent.EXTRA_PROCESS_TEXT, text).putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+        } else Intent(Intent.ACTION_VIEW, Uri.parse(link.url)).apply {
+          if (link.isBrowser) addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+      }
       Mode.SEARCH -> Intent(Intent.ACTION_SEARCH).putExtra(SearchManager.QUERY, text)
+      Mode.EVENT -> Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI).apply {
+        val item = checkNotNull(event)
+        putExtra(CalendarContract.Events.TITLE, item.title)
+        putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, item.start)
+        putExtra(CalendarContract.EXTRA_EVENT_END_TIME, item.end)
+      }
       Mode.WEB -> Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, text)
       Mode.MAP -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(text)))
       Mode.NOTE -> Intent(CREATE_NOTE).setType("text/plain").putExtra(NOTE_TEXT, text)
@@ -47,41 +67,57 @@ internal object PhoneHandoff {
   }
 
   data class Target(val label: String, val component: ComponentName, val mode: Mode,
-                    val installed: Long, val updated: Long)
+                    val installed: Long, val updated: Long, val link: PhoneLink? = null) {
+    val title get() = link?.title ?: mode.label
+  }
 
   fun from(req: PhoneRequest): Request = when (req.action) {
     "phone.note" -> Request(req.action, "*", req.arg)
     "phone.mail" -> checkNotNull(MailDraft.parse(req.arg)).let { Request(req.action, "*", it.preview, it) }
+    "phone.route" -> checkNotNull(PhoneRoute.parse(req.arg)).let { Request(req.action, "*", it.preview, links = it.links) }
+    "phone.event" -> checkNotNull(req.event).let { Request(req.action, "*", it.preview, event = it) }
     "phone.search", "phone.share" ->
       Request(req.action, req.arg.substringBefore('\n').trim(), req.arg.substringAfter('\n').trim())
     else -> error("Not an application request")
   }
 
-  private fun resolve(ctx: Context, req: Request, mode: Mode, pkgFilter: String? = null): List<Target> {
+  private fun resolve(ctx: Context, req: Request, mode: Mode, pkgFilter: String? = null,
+                      link: PhoneLink? = null): List<Target> {
     val pm = ctx.packageManager
-    val intent = if (mode == Mode.MAIL) Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
-      else req.intent(mode)
+    val intent = when (mode) {
+      Mode.MAIL -> Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
+      Mode.EVENT -> Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+      else -> req.intent(mode, link)
+    }
     intent.setPackage(pkgFilter)
     // Searchable activities commonly omit CATEGORY_DEFAULT.
-    val flags = if (mode == Mode.SHARE || mode == Mode.MAP || mode == Mode.MAIL)
-      PackageManager.MATCH_DEFAULT_ONLY else 0
+    val flags = when (mode) {
+      Mode.SHARE, Mode.MAP, Mode.MAIL, Mode.RESULTS, Mode.EVENT -> PackageManager.MATCH_DEFAULT_ONLY
+      else -> 0
+    }
     return pm.queryIntentActivities(intent, flags).mapNotNull { item ->
       val info = item.activityInfo
       val pkg = info.packageName
+      if (link != null && !link.accepts(pkg, info.name)) return@mapNotNull null
       if (!info.exported || !info.enabled || !info.applicationInfo.enabled || pkg == ctx.packageName ||
           (info.permission != null && ctx.checkSelfPermission(info.permission) != PackageManager.PERMISSION_GRANTED))
         return@mapNotNull null
       val label = info.applicationInfo.loadLabel(pm).toString().trim()
       if (label.length !in 1..80 || label.any { it.isISOControl() || it.category == CharCategory.FORMAT ||
           it.category == CharCategory.LINE_SEPARATOR || it.category == CharCategory.PARAGRAPH_SEPARATOR } ||
-          !req.matches(label, pkg)) return@mapNotNull null
+          (link == null && !req.matches(label, pkg))) return@mapNotNull null
       val app = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull() ?: return@mapNotNull null
       if (app.firstInstallTime <= 0 || app.lastUpdateTime <= 0) return@mapNotNull null
-      Target(label, ComponentName(pkg, info.name), mode, app.firstInstallTime, app.lastUpdateTime)
+      Target(label, ComponentName(pkg, info.name), mode, app.firstInstallTime, app.lastUpdateTime, link)
     }.distinctBy { it.component.packageName }
   }
 
   fun choices(ctx: Context, req: Request): List<Target> {
+    req.links?.let { links ->
+      fun candidates(fallback: Boolean) = links.filter { it.browserFallback == fallback }
+        .flatMap { resolve(ctx, req, Mode.RESULTS, it.pkg, it) }
+      return candidates(false).ifEmpty { candidates(true) }
+    }
     val supported = req.modes().flatMap { resolve(ctx, req, it) }
     val choices = when {
       supported.isNotEmpty() -> supported
@@ -94,7 +130,7 @@ internal object PhoneHandoff {
 
   /** Re-resolve after local confirmation. Never substitute a different package or activity. */
   fun recheck(ctx: Context, req: Request, selected: Target): Intent? {
-    if (selected !in resolve(ctx, req, selected.mode, selected.component.packageName)) return null
-    return req.intent(selected.mode).setComponent(selected.component)
+    if (selected !in resolve(ctx, req, selected.mode, selected.component.packageName, selected.link)) return null
+    return req.intent(selected.mode, selected.link).setComponent(selected.component)
   }
 }

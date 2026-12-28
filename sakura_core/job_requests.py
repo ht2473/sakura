@@ -40,12 +40,68 @@ CROSS = re.compile(r"^(/find_everywhere|найди везде|поищи вез�
 PHONE_TEXT = re.compile(r"^(?:/phone_(?:search|share|note)\b|создай заметку на телефоне\b|"
                         r"(?:найди|подготовь) в приложении .+? на телефоне\b)", re.IGNORECASE)
 PHONE_UI = re.compile(r"^(?:/phone_ui\b|на телефоне в (?:youtube|ют[ую]бе?|википедии|wikipedia)\b)", re.IGNORECASE)
+PHONE_ROUTE = re.compile(r"^(?:/phone_route\b|(?:построй|покажи|проложи) маршрут на телефоне\b)", re.IGNORECASE)
+PHONE_EVENT = re.compile(r"^(?:/phone_event\b|(?:создай|добавь) событие на телефоне\b)", re.IGNORECASE)
+_TRAVEL = {"пешком": "walking", "на машине": "driving", "на велосипеде": "bicycling",
+           "на транспорте": "transit", "на общественном транспорте": "transit"}
+_APPS = {"ютубе": "YouTube", "ютюбе": "YouTube", "youtube": "YouTube",
+         "википедии": "Wikipedia", "wikipedia": "Wikipedia", "браузере": "Браузер",
+         "гугл картах": "Google Maps", "google maps": "Google Maps", "яндекс картах": "Яндекс Карты",
+         "google play": "Google Play", "гугл плей": "Google Play", "хроме": "Chrome",
+         "chrome": "Chrome", "firefox": "Firefox", "edge": "Edge", "яндекс браузере": "Яндекс Браузер"}
+_APP_SEARCH = re.compile(r"^(?:найди|поищи) на телефоне в (" + "|".join(_APPS) + r")\b", re.IGNORECASE)
 _TABS = {"YouTube": {"главная", "home", "shorts", "шортс"},
          "Wikipedia": {"лента", "explore", "главная", "обзор", "поиск", "search"}}
 _SENSITIVE = re.compile(r"парол|секрет|одноразов|подтверждени|password|passcode|secret|token|otp|\b(pin|код|пин)\b", re.IGNORECASE)
 PROGRAMS = {"ворд": "winword", "word": "winword", "эксель": "excel", "блокнот": "notepad",
             "хром": "chrome", "телеграм": "telegram", "телеграмм": "telegram",
             "яндекс браузер": "browser", "powerpoint": "powerpnt"}
+
+
+def _event(s):
+    day_time = r"((?:19|20)[0-9]{2}-[0-9]{2}-[0-9]{2}) (?:в )?([01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) "
+    target = ""
+    if m := re.fullmatch(r"/phone_event(?: @" + DEVICE + r")? " + day_time
+                         + r"([1-9][0-9]{0,3}) *\| *(.+)", s, re.IGNORECASE):
+        target = m[1] or ""
+        day, clock, duration, title = m.groups()[1:]
+    elif m := re.fullmatch(r"(?:создай|добавь) событие на телефоне " + day_time
+                           + r"на ([1-9][0-9]{0,3}) минут[уы]?[,:]? (.+)", s, re.IGNORECASE):
+        day, clock, duration, title = m.groups()
+    else:
+        return Request("jobs_help")
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return Request("jobs_help")
+    title = title.strip()
+    if (int(duration) > 1440 or not title or len(title.encode("utf-16-le")) > 200
+            or "|" in title or _SENSITIVE.search(title)):
+        return Request("jobs_help")
+    return Request("phone.event", f"{day}\n{clock}\n{duration}\n{title}", target)
+
+
+def _route(s):
+    target = ""
+    if m := re.fullmatch(r"/phone_route(?: @" + DEVICE + r")? (.+)", s, re.IGNORECASE):
+        target = m[1] or ""
+        fields = [v.strip() for v in m[2].split("|")]
+        if len(fields) != 3:
+            return Request("jobs_help")
+        mode, start, end = fields
+        mode = _TRAVEL.get(mode.casefold(), mode.casefold())
+    elif m := re.fullmatch(r"(?:построй|покажи|проложи) маршрут на телефоне (.+?)(?: от (.+?))? до (.+)", s,
+                           re.IGNORECASE):
+        mode, start, end = _TRAVEL.get(m[1].casefold()), m[2] or "*", m[3].rstrip(".!")
+    else:
+        return Request("jobs_help")
+    if mode not in _TRAVEL.values():
+        return Request("jobs_help")
+    for point in (end,) if start == "*" else (start, end):
+        if (len(point.encode("utf-16-le")) > 320 or not any(c.isalnum() for c in point)
+                or any(c in point for c in "*|@") or "://" in point or _SENSITIVE.search(point)):
+            return Request("jobs_help")
+    return Request("phone.route", f"{mode}\n{start}\n{end}", target)
 
 
 def _phone_ui(s):
@@ -124,6 +180,8 @@ def _phone_text(s):
         return Request("jobs_help")
     if not arg or not arg.isprintable() or len(arg.encode("utf-16-le")) > (360 if action == "search" else 1000):
         return Request("jobs_help")
+    if action == "search" and _SENSITIVE.search(arg):
+        return Request("jobs_help")
     if action != "note":
         if (not app.isprintable() or len(app.encode("utf-16-le")) > 160
                 or app != "*" and not any(ch.isalnum() for ch in app)):
@@ -199,7 +257,8 @@ def for_history(text):
         return "План поручения"
     if CROSS.match(clean):
         return "Поиск на устройствах"
-    if PHONE_COMMAND.match(text.strip()) or PHONE_TEXT.match(clean) or PHONE_UI.match(clean):
+    if (PHONE_COMMAND.match(text.strip()) or PHONE_TEXT.match(clean) or PHONE_UI.match(clean)
+            or PHONE_ROUTE.match(clean) or PHONE_EVENT.match(clean) or _APP_SEARCH.match(clean)):
         return "Запрос к телефону"
     if SEMANTIC.match(clean):
         return "Поиск файла на ПК"
@@ -256,6 +315,18 @@ def parse(text: str, now=None):
                        else "everywhere", arg)
     if s.casefold().startswith("/phone_mail"):
         return _mail(s) if len(text) <= 840 else Request("jobs_help")
+    if PHONE_ROUTE.match(s):
+        return _route(s) if len(text) <= 420 and s.isprintable() else Request("jobs_help")
+    if PHONE_EVENT.match(s):
+        return _event(s) if len(text) <= 220 and s.isprintable() else Request("jobs_help")
+    if m := _APP_SEARCH.match(s):
+        query = s[m.end():].lstrip(" ,:")
+        if (len(text) > 250 or not s.isprintable() or not query or s[m.end()] not in " :,"
+                or _SENSITIVE.search(query)
+                or len(query.encode("utf-16-le")) > 360):
+            return Request("jobs_help")
+        app = _APPS.get(m[1].casefold())
+        return Request("phone.search", app + "\n" + query) if app else Request("jobs_help")
     if PHONE_UI.match(s):
         return _phone_ui(s) if len(text) <= 280 and s.isprintable() else Request("jobs_help")
     if PHONE_TEXT.match(s):

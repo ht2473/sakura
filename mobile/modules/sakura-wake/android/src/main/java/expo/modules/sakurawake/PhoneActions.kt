@@ -22,13 +22,17 @@ internal object PhoneActions {
   fun take(id: String) = inbox.take(id)
 
   fun receive(context: Context, msg: JSONObject, gen: Int, device: String, enabled: Boolean): JSONObject {
-    val req = PhoneRequest.parse(msg, gen, SystemClock.elapsedRealtime())
+    val event = msg.optString("action") == "phone.event"
+    val req = if (event && Build.VERSION.SDK_INT < 26) null
+      else PhoneRequest.parse(msg, gen, SystemClock.elapsedRealtime())
     val result = JSONObject().put("type", "command_result").put("device_id", device)
       .put("id", msg.optString("id").take(124)).put("action", msg.optString("action"))
     fun answer(ok: Boolean, detail: String, effect: String = if (ok) "pending" else "failed") =
       result.put("ok", ok).put("effect", effect)
         .put("status", if (ok) "done" else "failed").put("detail", detail)
-    if (req == null) return answer(false, "Проверьте параметры команды для телефона.")
+    if (req == null) return answer(false, if (event)
+      "Проверьте дату и время события с учётом часового пояса телефона. Нужен Android 8 или новее."
+      else "Проверьте параметры команды для телефона.")
     if (req.action == "phone.check") {
       if (!SakuraNativeTransport.phoneCheckAllowed(req) || !inbox.offer(req) || inbox.take(req.id) != req)
         return answer(false, "Проверка телефона недоступна.")
@@ -72,6 +76,8 @@ internal object PhoneActions {
       "phone.alarm" -> "Запрос на телефоне. Откройте уведомление и проверьте будильник в «Часах»."
       "phone.message" -> "Запрос на телефоне. Откройте уведомление и проверьте черновик. SMS ещё не отправлено."
       "phone.mail" -> "Выберите почтовое приложение на телефоне. Письмо ещё не отправлено."
+      "phone.route" -> "Выберите приложение на телефоне и проверьте маршрут."
+      "phone.event" -> "Проверьте время в календаре на телефоне. Событие ещё не сохранено."
       "phone.photo" -> "Откройте уведомление на телефоне и выберите до 20 фото для проверки даты съёмки."
       else -> "Запрос на телефоне. Откройте уведомление и проверьте действие."
     })

@@ -52,7 +52,7 @@ class PhoneActionActivity : Activity() {
     val arg = request.arg
     when (request.action) {
       "phone.file" -> fileOptions()
-      "phone.search", "phone.note", "phone.share", "phone.mail" -> chooseHandoff()
+      "phone.search", "phone.note", "phone.share", "phone.mail", "phone.route", "phone.event" -> chooseHandoff()
       "phone.ui" -> prepareAppStep()
       "phone.app" -> chooseApp(arg)
       "phone.settings" -> confirm("Открыть настройки · ${PhoneRequest.settings.getValue(arg)}?") {
@@ -211,6 +211,8 @@ class PhoneActionActivity : Activity() {
         dialog?.dismiss()
         if (targets.isEmpty()) return@runOnUiThread close("Нет приложений с поддержкой этого действия")
         val title = when {
+          targets.first().link?.browserFallback == true ->
+            "Приложение недоступно для поиска. Выберите браузер для веб-версии"
           task.action == "phone.note" && targets.first().mode == PhoneHandoff.Mode.SHARE ->
             "Нет прямого создания заметок. Выберите приложение для передачи текста"
           else -> PhoneRequest.titles.getValue(task.action)
@@ -218,6 +220,11 @@ class PhoneActionActivity : Activity() {
         fun preview(selected: PhoneHandoff.Target) {
           if (!active()) return
           val detail = when (selected.mode) {
+            PhoneHandoff.Mode.RESULTS -> {
+              if (task.action == "phone.route") "Сервис карт получит адреса. Проверьте маршрут перед началом поездки."
+              else "Запрос получит выбранный поисковый сервис. Он может остаться в истории."
+            }
+            PhoneHandoff.Mode.EVENT -> "Проверьте время, часовой пояс и выберите календарь. Сохранение вручную."
             PhoneHandoff.Mode.MANUAL -> "Приложение не поддерживает внешний поиск. Запрос придётся ввести вручную."
             PhoneHandoff.Mode.WEB -> "Приложение передаст запрос поисковой системе в интернете."
             PhoneHandoff.Mode.SHARE -> "Приложение получит текст. Получателя и отправку проверьте в нём."
@@ -225,16 +232,24 @@ class PhoneActionActivity : Activity() {
             PhoneHandoff.Mode.MAIL -> "Проверьте адрес, тему и текст в почтовом приложении. Отправка вручную."
             else -> "Приложение получит запрос и может искать в интернете."
           }
-          confirm(selected.mode.label, "${selected.label}\n${selected.component.packageName}\n\n${task.text}\n\n$detail") {
+          confirm(selected.title, "${selected.label}\n${selected.component.packageName}\n\n${task.text}\n\n$detail") {
             if (!active()) return@confirm
             val intent = runCatching { PhoneHandoff.recheck(this, task, selected) }.getOrNull()
               ?: return@confirm close("Приложение изменилось или действие недоступно")
+            if (task.event != null) {
+              if (!task.event.current()) return@confirm close("Часовой пояс изменился. Повторите запрос.")
+              if (!PhoneQuick.claim(this, request.id)) return@confirm close("Повторное открытие отменено")
+            }
             launch(intent)
           }
         }
-        val exact = targets.singleOrNull()?.takeIf { task.namedExactly(it.label) }
+        val exact = targets.singleOrNull()?.takeIf {
+          if (it.link == null) task.namedExactly(it.label)
+          else !it.link.browserFallback && task.action == "phone.search" &&
+            task.links?.count { link -> !link.browserFallback } == 1
+        }
         if (exact != null) return@runOnUiThread preview(exact)
-        val rows = targets.map { "${it.label} · ${it.mode.label}\n${it.component.packageName}" }
+        val rows = targets.map { "${it.label} · ${it.title}\n${it.component.packageName}" }
         dialog = prompt(title).setItems(rows.toTypedArray()) { _, i -> preview(targets[i]) }.showPrivate()
       }
     }, "SakuraAppActions").start()

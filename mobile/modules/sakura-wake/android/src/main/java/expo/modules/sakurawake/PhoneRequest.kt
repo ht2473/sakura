@@ -7,7 +7,7 @@ import java.util.Locale
 /** Only explicit server and local opt-ins can bypass the notification for low-risk actions. */
 internal data class PhoneRequest(
   val id: String, val action: String, val arg: String, val session: Int, val created: Long,
-  val quick: Boolean = false
+  val quick: Boolean = false, val event: CalendarDraft? = null
 ) {
   fun current(session: Int, now: Long) =
     this.session == session && now - created in 0L until TTL_MS
@@ -26,6 +26,8 @@ internal data class PhoneRequest(
       "phone.note" to "Подготовить заметку",
       "phone.ui" to "Подтвердить шаг в приложении",
       "phone.mail" to "Выбрать почтовое приложение",
+      "phone.route" to "Посмотреть маршрут",
+      "phone.event" to "Выбрать календарь",
       "phone.file" to "Найти или выбрать документ",
       "phone.volume" to "Настроить громкость",
       "phone.media" to "Управление воспроизведением",
@@ -40,6 +42,8 @@ internal data class PhoneRequest(
     val media = mapOf("play" to "Воспроизвести", "pause" to "Пауза",
       "next" to "Следующий трек", "previous" to "Предыдущий трек")
     private val job = Regex("job_[A-Za-z0-9._:-]{1,120}")
+    val sensitive = Regex("парол|секрет|одноразов|подтверждени|password|passcode|secret|token|otp|\\b(pin|код|пин)\\b",
+      RegexOption.IGNORE_CASE)
     private val clock = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]")
     private val name = Regex("[\\p{L}][\\p{L}0-9 .’'\\-]{0,79}")
     private val digits = Regex("\\+?[0-9]{3,15}")
@@ -91,6 +95,10 @@ internal data class PhoneRequest(
       if (action == "phone.check") return if (raw.isEmpty()) PhoneRequest(id, action, "", session, now) else null
       if (action == "phone.ui") return AppStep.parse(raw)?.let { PhoneRequest(id, action, raw, session, now) }
       if (action == "phone.mail") return MailDraft.parse(raw)?.let { PhoneRequest(id, action, raw, session, now) }
+      if (action == "phone.route") return PhoneRoute.parse(raw)?.let { PhoneRequest(id, action, raw, session, now) }
+      if (action == "phone.event") return CalendarDraft.parse(raw)?.let {
+        PhoneRequest(id, action, raw, session, now, event = it)
+      }
       if (raw.length !in 1..581) return null
       val arg = raw.trim()
       val appText = action == "phone.search" || action == "phone.share"
@@ -114,7 +122,7 @@ internal data class PhoneRequest(
           val body = arg.substringAfter('\n', "").trim()
           val limit = if (action == "phone.search") 180 else 500
           if (label.length !in 1..80 || (label != "*" && words(label).isEmpty()) ||
-              body.length !in 1..limit) return null
+              body.length !in 1..limit || (action == "phone.search" && sensitive.containsMatchIn(body))) return null
         }
         "phone.note" -> if (arg.length > 500) return null
         "phone.file" -> if (arg.length > 180 || (arg != "*" && words(arg).isEmpty())) return null
