@@ -14,6 +14,31 @@ _CHECKS = {
 }
 
 
+def _next_steps(action, peer, values):
+    """Используем объявленные функции того же сеанса. Ничего пробного не запускаем."""
+    if action == "pc.check":
+        if not values["folder"]:
+            yield "Для поиска выбери доступную папку на ПК и переподключи Сакуру."
+        elif not {"documents.recent", "documents.search", "documents.fetch"} <= peer.features:
+            yield "Для ожидания свежей версии обнови и переподключи клиент ПК."
+        else:
+            yield "ПК поддерживает ожидание свежей версии файла."
+        if not config.COMPUTER_USE or not values["windows"]:
+            where = "на сервере" if not config.COMPUTER_USE else "в клиенте ПК"
+            yield f"Для поиска вкладок проверь разрешение управления окнами {where}."
+        return
+    available = [label for key, label in (("phone.route", "маршруты"), ("phone.event", "черновики событий"),
+                                          ("phone.ui", "шаги в приложениях")) if key in peer.features]
+    if available:
+        yield "Клиент поддерживает команды — " + ", ".join(available) + "."
+    if not values["notifications"]:
+        yield "Проверь уведомления и в Сакуре, и в настройках Android."
+    elif values["calls"]:
+        yield "Проба без набора — «Доверенные контакты» → «Проверить голос без звонка» в обновлённом приложении."
+    if not {"phone.route", "phone.event"} <= peer.features:
+        yield "Если команды нет в списке, проверь версию приложения и Android, затем переподключи телефон."
+
+
 async def _check(action, device):
     peers = job_devices.candidates(action, device)
     if not peers:
@@ -28,6 +53,7 @@ async def _check(action, device):
     if not isinstance(values, dict) or any(type(values.get(k)) is not bool for k in _CHECKS[action]):
         return None, "клиент вернул неполную проверку"
     lines = [label + (" — да" if values[k] else " — нет") for k, label in _CHECKS[action].items()]
+    lines.extend(_next_steps(action, peer, values))
     return peer, "\n".join(lines)
 
 
