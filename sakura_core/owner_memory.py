@@ -21,7 +21,7 @@ log = logging.getLogger("sakura.owner_memory")
 _DB_ERRORS = (sqlite3.Error, OSError, TypeError, ValueError, AttributeError, OverflowError)
 _PC = {"search", "semantic", "watch_doc", "process", "pc.health", "pc.pair", "on_pc"}
 _PHONE = {"phone.app", "phone.calendar", "phone.dial", "phone.photo", "phone.timer", "phone.alarm",
-          "phone.search", "phone.share", "phone.note", "phone.ui",
+          "phone.search", "phone.share", "phone.note", "phone.ui", "phone.mail",
           "phone.volume", "phone.settings", "phone.media", "phone.file", "phone.navigate"}
 _COUNTS = {"daily": "daily", "pc.health": "health", "search": "docs", "phone.app": "app", "where": "project"}
 _NAMES = {"pc": "ПК", "phone": "Телефон", "app": "Приложение"}

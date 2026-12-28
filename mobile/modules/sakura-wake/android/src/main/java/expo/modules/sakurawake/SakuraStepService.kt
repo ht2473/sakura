@@ -19,6 +19,7 @@ class SakuraStepService : AccessibilityService() {
     val gate = StepWindow(step.app.pkg, SystemClock.uptimeMillis())
     var scrolling: AccessibilityNodeInfo? = null
     var startedScroll = Long.MAX_VALUE
+    var search: SearchTransition? = null
   }
 
   private var pending: Pending? = null
@@ -81,8 +82,10 @@ class SakuraStepService : AccessibilityService() {
     val item = pending ?: return
     if (event == null || !TextUtils.equals(event.packageName, item.step.app.pkg)) return
     when (event.eventType) {
-      AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
+      AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
         item.gate.observe(item.step.app.pkg, event.windowId, event.eventTime)
+        item.search?.observe(item.step.app.pkg, event.windowId, event.eventTime)
+      }
       AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
         val list = item.scrolling ?: return
         if (event.eventTime < item.startedScroll || event.windowId != list.windowId || !active(item)) return
@@ -100,10 +103,49 @@ class SakuraStepService : AccessibilityService() {
     // No prefetch or content cache. Only the local accessibility button reaches this point.
     val root = getRootInActiveWindow(0) ?: return finish(stale)
     val widget = StepWidget(item.step, window)
-    val node = widget.target(root) ?: return finish("Нет однозначной видимой цели. Шаг отменён.")
+    val direct = widget.target(root)
+    val node = direct ?: widget.searchButton(root) ?: return finish("Нет однозначной видимой цели. Шаг отменён.")
     if (!active(item) || !PhoneQuick.claim(this, item.request.id)) return finish(stale)
+    if (direct == null) {
+      val button = getRootInActiveWindow(0)?.let(widget::searchButton)
+      if (button == null || button != node || !active(item)) return finish(stale)
+      item.search = SearchTransition(item.step.app.pkg, window, SystemClock.uptimeMillis())
+      if (!widget.openSearch(button)) return finish("Не удалось открыть поиск.")
+      waitForEditor(item)
+      return
+    }
+    perform(item, widget, node)
+  }
+
+  /** Poll only for the pre-approved editor. Never press a second icon or a submit key. */
+  private fun waitForEditor(item: Pending) {
+    main.postDelayed({
+      if (pending !== item) return@postDelayed
+      runCatching { checkEditor(item) }.onFailure { finish("Поиск прерван. Повтора не будет.") }
+    }, 140)
+  }
+
+  private fun checkEditor(item: Pending) {
+    if (!active(item) || !ready()) return cancel()
+    val search = item.search ?: return cancel()
+    val root = getRootInActiveWindow(0) ?: return finish("Поиск прерван. Проверьте окно приложения.")
+    val same = TextUtils.equals(root.packageName, item.step.app.pkg)
+    val widget = StepWidget(item.step, root.windowId)
+    val node = if (same && search.matches(root.windowId)) widget.target(root) else null
+    when (search.inspect(SystemClock.uptimeMillis(), same, root.windowId, active(item), node != null)) {
+      SearchTransition.Decision.STOP -> finish("Пустое поле поиска не подтверждено. Текст не введён.")
+      SearchTransition.Decision.WAIT -> waitForEditor(item)
+      SearchTransition.Decision.READY -> {
+        item.search = null
+        if (PhoneSteps.installed(this, item.step.app)?.key != item.target.key) return cancel()
+        perform(item, widget, checkNotNull(node))
+      }
+    }
+  }
+
+  private fun perform(item: Pending, widget: StepWidget, node: AccessibilityNodeInfo) {
     val fresh = getRootInActiveWindow(0)?.let(widget::target)
-    if (fresh == null || fresh != node || !active(item)) return finish(stale)
+    if (fresh == null || fresh != node || !active(item)) return finish("Окно изменилось. Шаг отменён.")
     val scroll = item.step.action == AppStep.Action.UP || item.step.action == AppStep.Action.DOWN
     if (scroll) {
       item.scrolling = fresh
@@ -113,7 +155,11 @@ class SakuraStepService : AccessibilityService() {
     main.postDelayed({
       if (pending !== item) return@postDelayed
       if (!active(item)) return@postDelayed cancel()
-      val verified = !scroll && runCatching { widget.verified(fresh) }.getOrDefault(false)
+      val verified = !scroll && runCatching {
+        val current = getRootInActiveWindow(0)
+        current != null && current.windowId == fresh.windowId &&
+          TextUtils.equals(current.packageName, item.step.app.pkg) && widget.verified(fresh)
+      }.getOrDefault(false)
       finish(when {
         !verified -> "Результат не подтверждён. Проверьте экран. Повторения не будет."
         item.step.action == AppStep.Action.SEARCH -> "Поле заполнено. Проверьте запрос на экране."

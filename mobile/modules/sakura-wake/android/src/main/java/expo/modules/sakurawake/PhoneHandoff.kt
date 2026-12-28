@@ -7,25 +7,28 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 
-/** No remote intent strings, package names, components, URI grants or recipient identifiers. */
+/** No remote intent strings, package names, components or URI grants. */
 internal object PhoneHandoff {
   private const val CREATE_NOTE = "com.google.android.gms.actions.CREATE_NOTE"
   private const val NOTE_TEXT = "com.google.android.gms.actions.extra.TEXT"
   enum class Mode(val label: String) {
     SEARCH("Поиск"), MAP("Поиск на карте"), WEB("Поиск в интернете"), NOTE("Создание заметки"),
-    SHARE("Передача текста"), MANUAL("Открыть без передачи запроса")
+    SHARE("Передача текста"), MAIL("Черновик письма"), MANUAL("Открыть без передачи запроса")
   }
 
-  data class Request(val action: String, val app: String, val text: String) {
+  class Request(val action: String, val app: String, val text: String, val draft: MailDraft? = null) {
     fun modes(): List<Mode> = when (action) {
       "phone.search" -> listOf(Mode.SEARCH, Mode.MAP, Mode.WEB)
       "phone.share" -> listOf(Mode.SHARE)
       "phone.note" -> listOf(Mode.NOTE)
+      "phone.mail" -> listOf(Mode.MAIL)
       else -> emptyList()
     }
 
     fun matches(label: String, pkg: String) = app == "*" || PhoneRequest.matchesApp(app, label) ||
       (pkg == "com.google.android.apps.maps" && PhoneRequest.matchesApp(app, "Google Maps"))
+
+    fun namedExactly(label: String) = app != "*" && PhoneRequest.exactApp(app, label)
 
     fun intent(mode: Mode): Intent = when (mode) {
       Mode.SEARCH -> Intent(Intent.ACTION_SEARCH).putExtra(SearchManager.QUERY, text)
@@ -33,6 +36,12 @@ internal object PhoneHandoff {
       Mode.MAP -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(text)))
       Mode.NOTE -> Intent(CREATE_NOTE).setType("text/plain").putExtra(NOTE_TEXT, text)
       Mode.SHARE -> Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+      Mode.MAIL -> Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+        val message = checkNotNull(draft)
+        message.recipient?.let { putExtra(Intent.EXTRA_EMAIL, arrayOf(it)) }
+        putExtra(Intent.EXTRA_SUBJECT, message.subject)
+        putExtra(Intent.EXTRA_TEXT, message.body)
+      }
       Mode.MANUAL -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     }
   }
@@ -42,6 +51,7 @@ internal object PhoneHandoff {
 
   fun from(req: PhoneRequest): Request = when (req.action) {
     "phone.note" -> Request(req.action, "*", req.arg)
+    "phone.mail" -> checkNotNull(MailDraft.parse(req.arg)).let { Request(req.action, "*", it.preview, it) }
     "phone.search", "phone.share" ->
       Request(req.action, req.arg.substringBefore('\n').trim(), req.arg.substringAfter('\n').trim())
     else -> error("Not an application request")
@@ -49,9 +59,12 @@ internal object PhoneHandoff {
 
   private fun resolve(ctx: Context, req: Request, mode: Mode, pkgFilter: String? = null): List<Target> {
     val pm = ctx.packageManager
-    val intent = req.intent(mode).setPackage(pkgFilter)
+    val intent = if (mode == Mode.MAIL) Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
+      else req.intent(mode)
+    intent.setPackage(pkgFilter)
     // Searchable activities commonly omit CATEGORY_DEFAULT.
-    val flags = if (mode == Mode.SHARE || mode == Mode.MAP) PackageManager.MATCH_DEFAULT_ONLY else 0
+    val flags = if (mode == Mode.SHARE || mode == Mode.MAP || mode == Mode.MAIL)
+      PackageManager.MATCH_DEFAULT_ONLY else 0
     return pm.queryIntentActivities(intent, flags).mapNotNull { item ->
       val info = item.activityInfo
       val pkg = info.packageName

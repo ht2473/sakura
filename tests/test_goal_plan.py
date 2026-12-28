@@ -157,6 +157,7 @@ def test_next_lesson_uses_only_fresh_safe_unique_topic(scenario, monkeypatch, ev
     ("/phone_search Telegram | встреча", "search", "Telegram\nвстреча"),
     ("/phone_share Два  слова.", "share", "*\nДва  слова."),
     ("/phone_note Отчёт", "note", "Отчёт"),
+    ("/phone_mail * | Встреча | Буду в пять", "mail", "*\nВстреча\nБуду в пять"),
     ("/phone_ui YouTube | tab | Главная", "ui", "YouTube\ntab\nГлавная"),
     ("На телефоне в Ютюбе найди путешествия", "ui", "YouTube\nsearch\nпутешествия"),
     ("На телефоне в Википедии прокрути вниз", "ui", "Wikipedia\ndown"),
@@ -197,3 +198,14 @@ def test_phone_ui_uses_selected_device_without_quick_permission(monkeypatch):
     asyncio.run(errands.handle(req))
     assert request.await_args.args == ("phone", "phone.ui", req.arg)
     assert request.await_args.kwargs["allow_quick"] is False
+
+
+@pytest.mark.parametrize("recipient", ["a..a@test.org", "a@bad-.test", "-@.org", "one@a.org,two@b.org",
+                                      "a@test.org?bcc=x", "a@b", "я@п.рф", "a@b.org\nCc:x@y.ru"])
+def test_phone_mail_does_not_log_or_forward_malformed_address(recipient):
+    text = f"/phone_mail @phone {recipient} | Счета | Спасибо"
+    assert for_history(text) == "Запрос к телефону"
+    assert parse(text).action == "jobs_help"
+    req = parse("/phone_mail @phone a+1@test.org | A | B")
+    assert req == Request("phone.mail", "a+1@test.org\nA\nB", "phone")
+    assert parse("/phone_mail * | A | " + "😀" * 251).action == "jobs_help"

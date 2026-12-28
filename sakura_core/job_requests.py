@@ -85,6 +85,25 @@ def _phone_ui(s):
     return Request("phone.ui", "\n".join([canonical, action, *extra]), target)
 
 
+def _mail(s):
+    match = re.fullmatch(r"/phone_mail(?: @" + DEVICE + r")? (.+)", s, re.IGNORECASE)
+    if not match or not s.isprintable():
+        return Request("jobs_help")
+    fields = [v.strip() for v in match[2].split("|", 2)]
+    if len(fields) != 3 or not all(fields):
+        return Request("jobs_help")
+    address, subject, body = fields
+    if address != "*":
+        local, _, domain = address.partition("@")
+        if (len(address) > 120 or len(local) > 64
+                or not re.fullmatch(r"[a-zA-Z0-9_+-]+(?:\.[a-zA-Z0-9_+-]+)*", local)
+                or not re.fullmatch(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}", domain)):
+            return Request("jobs_help")
+    if len(subject.encode("utf-16-le")) > 200 or len(body.encode("utf-16-le")) > 1000:
+        return Request("jobs_help")
+    return Request("phone.mail", "\n".join(fields), match[1] or "")
+
+
 def _phone_text(s):
     target = ""
     if m := re.fullmatch(r"/phone_(search|share|note)(?: @" + DEVICE + r")? (.+)", s, re.IGNORECASE):
@@ -231,6 +250,8 @@ def parse(text: str, now=None):
             return Request("jobs_help")
         return Request("refine_everywhere" if verb in ("/refine_everywhere", "уточни поиск везде")
                        else "everywhere", arg)
+    if s.casefold().startswith("/phone_mail"):
+        return _mail(s) if len(text) <= 840 else Request("jobs_help")
     if PHONE_UI.match(s):
         return _phone_ui(s) if len(text) <= 280 and s.isprintable() else Request("jobs_help")
     if PHONE_TEXT.match(s):

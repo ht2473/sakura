@@ -29,6 +29,8 @@ class PhoneHandoffTest {
   @Test fun aliasesOnlyFilterLocalApplications() {
     val task = PhoneHandoff.from(parse("search", "Телеграме\nёжик")!!)
     assertTrue(task.matches("Telegram", "org.telegram.messenger"))
+    assertTrue(task.namedExactly("Telegram"))
+    assertFalse(task.namedExactly("Telegram Plus"))
     assertFalse(task.matches("Other", "telegram"))
     assertEquals("ёжик", task.text)
     assertEquals(listOf(Mode.SEARCH, Mode.MAP, Mode.WEB), task.modes())
@@ -47,6 +49,35 @@ class PhoneHandoffTest {
       assertFalse(QuickPolicy.allow(req, setOf(req.action), true, true, 201))
       if (action == "share") assertEquals(listOf(Mode.SHARE), task.modes())
       if (action == "note") assertEquals(listOf(Mode.NOTE), task.modes())
+    }
+  }
+
+  @Test fun mailHasOneOptionalRecipientAndNoImplicitShareOrQuickFallback() {
+    val req = parse("mail", "*\nПроект\nВстреча в пять")!!
+    val task = PhoneHandoff.from(req)
+    assertFalse(req.quick)
+    assertEquals(listOf(Mode.MAIL), task.modes())
+    assertFalse(task.namedExactly("Mail"))
+    assertNull(task.draft!!.recipient)
+    assertEquals("Проект", task.draft.subject)
+    assertEquals("Встреча в пять", task.draft.body)
+    val to = "work.me+home@example.org"
+    val selected = PhoneHandoff.from(parse("mail", "$to\nТема\nТекст | два")!!)
+    assertEquals(to, selected.draft!!.recipient)
+    assertTrue(selected.text.contains(to))
+    assertEquals("Текст | два", selected.draft.body)
+    assertNotNull(parse("mail", "$to\n" + "а".repeat(100) + "\n" + "б".repeat(500)))
+  }
+
+  @Test fun mailRejectsInjectedAddressesHeadersOrControlCharacters() {
+    for (to in listOf("mailto:a@site.org", "a@b.org?cc=x@y.org", "a@@site.com", "x", "abc@example",
+        "a@b.org,c@d.org", "a@b.org;c@d.org", "x%0aBcc@example.org", ".a@example.org", "a..b@example.org",
+        "a@-b.corp", "a@x-.org", "a@b.c", "а@site.org", "x".repeat(65) + "@example.org")) {
+      assertNull(to, parse("mail", "$to\nSubject\nBody"))
+    }
+    for (payload in listOf("*\n\nТекст", "*\nТема\n ", "*\nТема\nТекст\nBcc: other", "*\nТема\r\nBody",
+        "*\nТема\n\u202eabc", "*\n" + "x".repeat(101) + "\ny", "*\nx\n" + "x".repeat(501))) {
+      assertNull(parse("mail", payload))
     }
   }
 }

@@ -47,6 +47,29 @@ internal class StepWidget(private val step: AppStep, private val window: Int) {
   private fun nodes(root: Node, id: String) = root.findAccessibilityNodeInfosByViewId(prefix + id)
     .filter { it.viewIdResourceName == prefix + id && visible(it) }
 
+  private fun isSearchButton(node: Node): Boolean {
+    if (!visible(node) || !node.isClickable || node.isEditable || node.actionList.none { it.id == Node.ACTION_CLICK })
+      return false
+    if (step.acceptsSearchButton(node.viewIdResourceName, node.contentDescription)) return true
+    if (step.app != AppStep.App.WIKI || node.isSelected || node.isChecked) return false
+    val bar = node.getParent(0) ?: return false
+    return visible(bar) && step.acceptsSearchTab(bar.viewIdResourceName, node.contentDescription)
+  }
+
+  fun searchButton(root: Node): Node? {
+    if (step.action != AppStep.Action.SEARCH || !visible(root) ||
+        step.app.search.any { nodes(root, it).isNotEmpty() } ||
+        root.findFocus(Node.FOCUS_INPUT)?.isEditable == true) return null
+    val icons = step.searchButtons.flatMap { nodes(root, it) }.filter(::isSearchButton)
+    if (icons.isNotEmpty() || step.app != AppStep.App.WIKI) return icons.singleOrNull()
+    // Wikipedia also exposes Search as a dedicated bottom navigation tab.
+    val bar = nodes(root, step.app.bar).singleOrNull() ?: return null
+    if (bar.childCount !in 1..8) return null
+    return (0 until bar.childCount).mapNotNull { bar.getChild(it, 0) }.singleOrNull(::isSearchButton)
+  }
+
+  fun openSearch(node: Node) = node.refresh() && isSearchButton(node) && node.performAction(Node.ACTION_CLICK)
+
   fun target(root: Node): Node? {
     if (!visible(root)) return null
     val ids = when (step.action) {

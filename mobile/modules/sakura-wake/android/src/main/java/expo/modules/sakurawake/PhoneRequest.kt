@@ -25,6 +25,7 @@ internal data class PhoneRequest(
       "phone.share" to "Передать текст приложению",
       "phone.note" to "Подготовить заметку",
       "phone.ui" to "Подтвердить шаг в приложении",
+      "phone.mail" to "Выбрать почтовое приложение",
       "phone.file" to "Найти или выбрать документ",
       "phone.volume" to "Настроить громкость",
       "phone.media" to "Управление воспроизведением",
@@ -89,6 +90,7 @@ internal data class PhoneRequest(
       if (!job.matches(id)) return null
       if (action == "phone.check") return if (raw.isEmpty()) PhoneRequest(id, action, "", session, now) else null
       if (action == "phone.ui") return AppStep.parse(raw)?.let { PhoneRequest(id, action, raw, session, now) }
+      if (action == "phone.mail") return MailDraft.parse(raw)?.let { PhoneRequest(id, action, raw, session, now) }
       if (raw.length !in 1..581) return null
       val arg = raw.trim()
       val appText = action == "phone.search" || action == "phone.share"

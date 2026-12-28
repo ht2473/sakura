@@ -74,4 +74,54 @@ class AppStepTest {
     assertFalse(step.acceptsSearchField(true, true, true, 0, 0, false))
     assertFalse(AppStep.parse("Wikipedia\ndown")!!.acceptsSearchField(true, true, true, 0, 0, true))
   }
+
+  @Test fun searchOpenerRequiresBothTheFixedResourceAndItsCurrentAccessibilityLabel() {
+    val yt = AppStep.parse("YouTube\nsearch\nморе")!!
+    val wiki = AppStep.parse("Wikipedia\nsearch\nморе")!!
+    val indexed = "com.google.android.youtube:id/menu_item_1"
+    val dedicated = "org.wikipedia:id/search_container"
+    assertTrue(yt.acceptsSearchButton(indexed, "Search"))
+    assertTrue(yt.acceptsSearchButton(indexed, "Поиск"))
+    assertTrue(wiki.acceptsSearchButton(dedicated, "Search Wikipedia"))
+    assertTrue(wiki.acceptsSearchTab("org.wikipedia:id/main_nav_bar", "Поиск"))
+    assertFalse(wiki.acceptsSearchTab("org.wikipedia:id/main_nav_bar", "Поиск по истории"))
+    assertFalse(wiki.acceptsSearchTab("org.wikipedia:id/dialog", "Поиск"))
+    assertFalse(yt.acceptsSearchTab("org.wikipedia:id/main_nav_bar", "Поиск"))
+    for (label in listOf(null, "Search with voice", "Поиск в чате", "Отправить", "Search ", "search")) {
+      assertFalse(yt.acceptsSearchButton(indexed, label))
+    }
+    assertFalse(wiki.acceptsSearchButton(indexed, "Search"))
+    assertFalse(yt.acceptsSearchButton(dedicated, "Search"))
+    assertFalse(yt.acceptsSearchButton("com.google.android.youtube:id/subscribe", "Search"))
+    assertFalse(AppStep.parse("YouTube\ndown")!!.acceptsSearchButton(indexed, "Search"))
+  }
+
+  @Test fun onlyOneConfirmedSearchWindowCanReceiveText() {
+    val flow = SearchTransition("org.wikipedia", 7, 100)
+    assertTrue(flow.matches(7))
+    assertEquals(SearchTransition.Decision.WAIT, flow.inspect(150, true, 7, true, false))
+    flow.observe("org.wikipedia", 8, 99)
+    flow.observe("other", 8, 180)
+    assertFalse(flow.matches(8))
+    assertEquals(SearchTransition.Decision.WAIT, flow.inspect(210, true, 8, true, true))
+    flow.observe("org.wikipedia", 8, 230)
+    assertFalse(flow.matches(7))
+    assertEquals(SearchTransition.Decision.READY, flow.inspect(250, true, 8, true, true))
+    assertEquals(SearchTransition.Decision.STOP, flow.inspect(251, true, 8, true, true))
+    assertEquals(SearchTransition.Decision.READY,
+      SearchTransition("org.wikipedia", 7, 100).inspect(140, true, 7, true, true))
+  }
+
+  @Test fun switchingAppsLosingConsentOrAnUnexpectedWindowAbortsSearch() {
+    for ((now, same, active) in listOf(Triple(120L, false, true), Triple(120L, true, false),
+        Triple(2500L, true, true), Triple(99L, true, true))) {
+      val flow = SearchTransition("org.wikipedia", 7, 100)
+      assertEquals(SearchTransition.Decision.STOP, flow.inspect(now, same, 7, active, true))
+      assertEquals(SearchTransition.Decision.STOP, flow.inspect(300, true, 7, true, true))
+    }
+    val flow = SearchTransition("org.wikipedia", 7, 100)
+    flow.observe("org.wikipedia", 8, 200)
+    flow.observe("org.wikipedia", 9, 250)
+    assertEquals(SearchTransition.Decision.STOP, flow.inspect(300, true, 9, true, true))
+  }
 }
