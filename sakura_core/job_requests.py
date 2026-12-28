@@ -287,7 +287,7 @@ def for_history(text):
     if masked != text:
         return masked
     clean = re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)
-    if clean.casefold().startswith("/devices_check"):
+    if clean.casefold().startswith(("/devices_check", "/selfcheck", "проверь работу сакуры", "запусти самодиагностику")):
         return "Проверка устройств"
     if GOAL.match(clean) or _CHAIN.match(clean[:640]) or clean.casefold().startswith("/plan_edit"):
         return "План поручения"
@@ -314,6 +314,12 @@ def parse(text: str, now=None):
     if not isinstance(text, str) or not text:
         return None
     s = re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)
+    if s.casefold().rstrip(".!") in ("/selfcheck", "проверь работу сакуры", "запусти самодиагностику"):
+        return Request("selfcheck")
+    if s.casefold().startswith("/selfcheck"):
+        if pair := re.fullmatch(r"/selfcheck @" + DEVICE + " @" + DEVICE, s, re.IGNORECASE):
+            return Request("selfcheck", pair[2], pair[1])
+        return Request("jobs_help")
     if s.casefold() in ("/devices_check", "проверь готовность устройств", "проверь готовность устройств."):
         return Request("devices_check")
     if s.casefold().startswith("/devices_check "):

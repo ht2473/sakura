@@ -22,6 +22,7 @@ HELP = """Поручения · время московское
 /job show 5 — состояние и кнопки поручения №5
 /jobs_clear — очистить историю завершённых поручений и выбор файлов
 /devices_check — проверить доступность функций ПК и Android
+/selfcheck — проверить очередь, создание и чтение документов, настройки ПК и телефона
 /plan 08:00 @pc проект — заметки, сроки и материалы текущего проекта
 /plan @pc занятие — сроки и поиск по теме ближайшего занятия сегодня
 /plan @pc найди смету или договор, сводка, нагрузка — независимые шаги
@@ -232,6 +233,9 @@ async def handle(req: Request, *, key=None):
     owner = config.MASTER_ID
     if req.action == "jobs_help":
         return HELP, []
+    if req.action == "selfcheck":
+        from sakura_core.selfcheck import run as selfcheck
+        return await selfcheck(req), []
     if req.action == "devices_check":
         from sakura_core.device_check import inspect_pair
         return await inspect_pair(req), []
@@ -364,7 +368,7 @@ async def telegram(message, text, bot):
                                                      "forward_from_chat", "via_bot")):
         return True
     key = f"tg:{message.chat.id}:{message.message_id}"
-    if req.action in CROSS_ACTIONS or req.action in ("devices_check", "goal_edit"):
+    if req.action in CROSS_ACTIONS or req.action in ("devices_check", "selfcheck", "goal_edit"):
         with private_telegram_reply():
             reply, rows = await handle(req, key=key)
             await message.answer(reply, parse_mode=None, reply_markup=delivery.keyboard(rows) if rows else None)
