@@ -174,7 +174,7 @@ def for_history(text):
     clean = re.sub(r"^сакура[ ,:]+", "", text.strip(), flags=re.IGNORECASE)
     if clean.casefold().startswith("/devices_check"):
         return "Проверка устройств"
-    if GOAL.match(clean):
+    if GOAL.match(clean) or clean.casefold().startswith("/plan_edit"):
         return "План поручения"
     if CROSS.match(clean):
         return "Поиск на устройствах"
@@ -202,6 +202,10 @@ def parse(text: str, now=None):
     if s.casefold().startswith("/devices_check "):
         if pair := re.fullmatch(r"/devices_check @" + DEVICE + " @" + DEVICE, s, re.IGNORECASE):
             return Request("devices_check", pair[2], pair[1])
+        return Request("jobs_help")
+    if s.casefold().startswith("/plan_edit"):
+        if s.isprintable() and (edit := re.fullmatch(r"/plan_edit ([1-9]\d{0,11} (?:[1-9]|1[0-6]) .{1,180})", s, re.IGNORECASE)):
+            return Request("goal_edit", edit[1])
         return Request("jobs_help")
     if m := GOAL.match(s):
         if not s.isprintable() or len(text) > 640:

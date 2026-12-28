@@ -141,6 +141,21 @@ class Queue:
     async def pause(self, owner, id) -> bool:
         return await asyncio.to_thread(self._control, str(owner), id, "pause")
 
+    async def revise(self, owner, id, update) -> bool:
+        """Применяет синхронную правку под блокировкой. Продолжение остаётся отдельной командой."""
+        def edit():
+            with self._db(write=True) as db:
+                job = _read(db.execute(
+                    "SELECT * FROM errands WHERE owner=? AND id=? AND status='paused'", (str(owner), id)
+                ).fetchone())
+                if not job or not update(job):
+                    return False
+                plan = encode([vars(step) for step in job.steps])
+                db.execute("UPDATE errands SET steps=?,updated=?,note='' WHERE id=?", (plan, self.clock(), id))
+                return True
+
+        return await asyncio.to_thread(edit)
+
     async def resume(self, owner, id) -> bool:
         return await asyncio.to_thread(self._control, str(owner), id, "resume")
 

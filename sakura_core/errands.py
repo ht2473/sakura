@@ -25,6 +25,8 @@ HELP = """Поручения · время московское
 /plan 08:00 @pc проект — заметки, сроки и материалы текущего проекта
 /plan @pc занятие — сроки и поиск по теме ближайшего занятия сегодня
 /plan @pc найди смету или договор, сводка, нагрузка — независимые шаги
+/plan @pc на 8 часов дождись файла План.docx, затем план дня в PDF
+/plan_edit 5 2 смета за май — уточнить поиск в пункте 2 плана №5 на паузе
 /autonomy — отдельные разрешения на выдачу файлов и действия Android
 /mine — личные команды и привычки
 /brief — сводка дня
@@ -278,6 +280,9 @@ async def handle(req: Request, *, key=None):
     if blocked():
         return "Для нового поручения выйди из приватного режима и включи журнал.", []
     try:
+        if req.action == "goal_edit":
+            from sakura_core.goal_plan import revise
+            return await revise(q, owner, req.arg), []
         grants = await owner_permissions.grants() if req.action in ("send_doc", "prepare_doc") else None
         if req.action == "goal":
             from sakura_core.goal_plan import build
@@ -339,7 +344,7 @@ async def telegram(message, text, bot):
                                                      "forward_from_chat", "via_bot")):
         return True
     key = f"tg:{message.chat.id}:{message.message_id}"
-    if req.action in CROSS_ACTIONS or req.action == "devices_check":
+    if req.action in CROSS_ACTIONS or req.action in ("devices_check", "goal_edit"):
         with private_telegram_reply():
             reply, rows = await handle(req, key=key)
             await message.answer(reply, parse_mode=None, reply_markup=delivery.keyboard(rows) if rows else None)
