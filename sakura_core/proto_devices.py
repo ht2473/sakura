@@ -211,6 +211,22 @@ def _quote(today: dt.date | None = None) -> str:
     return str(quotes[day % len(quotes)])
 
 
+def busy_for_hint(device_id: str) -> bool:
+    """Только свежий признак занятости. Название окна не выходит за пределы модуля."""
+    data = _devices.get(device_id, {})
+    now = time.time()
+    def fresh(field):
+        stamp = data.get(field)
+        return type(stamp) in (int, float) and 0 <= now - stamp <= 90
+
+    stats = data.get("stats")
+    if fresh("stats_at") and isinstance(stats, dict) and stats.get("media_playing") is True:
+        return True
+    from sakura_core.prompt import _window_category
+    title = data.get("window")
+    return bool(fresh("window_at") and title and _window_category(title) in ("call", "game"))
+
+
 def status(today: dt.date | None = None) -> dict:
     from modules.tts_server import TTS_TONE
     tone = TONE_IDS.get((TTS_TONE or "").strip().lower(), "neutral")
@@ -261,8 +277,10 @@ async def on_heartbeat(device_id: str | None, data: dict) -> None:
         info["last_seen"] = time.time()
         if data.get("system_info") is not None or data.get("pc_presence") is not None:
             info["stats"] = _stats(data.get("system_info"), data)
+            info["stats_at"] = info["last_seen"]
         if data.get("active_window") is not None:
             info["window"] = str(data.get("active_window") or "")
+            info["window_at"] = info["last_seen"]
         for src, dst in (("device_name", "name"), ("device_kind", "kind")):
             if data.get(src):
                 info[dst] = data[src]
@@ -278,7 +296,10 @@ async def on_disconnect(device_id: str | None) -> None:
     if not device_id:
         return
     try:
-        _devices.setdefault(device_id, {})["last_seen"] = time.time()
+        info = _devices.setdefault(device_id, {})
+        info["last_seen"] = time.time()
+        info.pop("window_at", None)
+        info.pop("stats_at", None)
         await push_device(device_id, force=True)
         await push_status()
     except Exception as e:

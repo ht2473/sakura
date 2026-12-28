@@ -49,6 +49,7 @@ class Choice:
     deadline: bool = False
     signal: str = ""
     stamp: str = ""
+    job_id: int = 0
 
 
 _pending = {}
@@ -81,6 +82,34 @@ def _choice(profile, now):
     return None
 
 
+def _occupied(profile):
+    from sakura_core.proto_devices import busy_for_hint
+    if not profile.contextual or profile.paused:
+        return False
+    pcs = job_devices.candidates("pc.check", profile.pc)
+    return len(pcs) == 1 and busy_for_hint(pcs[0].device)
+
+
+async def _paused_plan(profile, today):
+    """Предлагаем посмотреть план, не меняя его состояние и не копируя запрос."""
+    owner = config.MASTER_ID
+    queue = errands.queue()
+    if not queue.path.is_file():
+        return None
+    try:
+        jobs = await queue.list(owner, limit=30)
+    except owner_memory._DB_ERRORS:
+        return None
+    paused = [j for j in jobs if j.status == "paused" and j.steps and j.steps[0].action == "goal.advance"
+              and time.time() < j.steps[0].args.get("until", 0)
+              and (j.note.startswith("Жду выбора файла") or j.note.startswith("Уточни запрос"))]
+    if not paused:
+        return None
+    job = min(paused, key=lambda j: j.steps[0].args["until"])
+    return Choice(owner, profile.revision, "day", today, "context", "", False, signal="pending",
+                  stamp=key(job.id, job.index, job.note, job.steps), job_id=job.id)
+
+
 async def _pick(profile, now):
     base = _choice(profile, now)
     today = now.date().toordinal()
@@ -88,6 +117,8 @@ async def _pick(profile, now):
             or profile.quiet.get("day:context", 0) > today):
         return base, None
     day = await asyncio.to_thread(day_brief.collect, now, profile)
+    if day.signal in ("", "resume") and (pending := await _paused_plan(profile, today)):
+        return pending, None
     if not day.signal:
         return base, None
     return Choice(config.MASTER_ID, profile.revision, "day", today, "context", "", False,
@@ -133,6 +164,8 @@ async def _offer(bot):
         return
     if not profile.contextual and not profile.choices(now):
         return
+    if _occupied(profile) and not profile.habits.get(period(now)):
+        return
     stamp = key("routine", owner, now.date().toordinal())
     state = await asyncio.to_thread(policy.load_state)
     if (stamp in state.get("receipts", {}) or _silent(state, owner, now)
@@ -141,7 +174,9 @@ async def _offer(bot):
     choice, day = await _pick(profile, now)
     if not choice or choice.owner != owner:
         return
-    if choice.signal:
+    if choice.signal == "pending":
+        text = "План ждёт выбора файла или уточнения поиска. Показать оставшиеся шаги и время до остановки?"
+    elif choice.signal:
         text = day_brief.PROMPTS[choice.signal]
     elif choice.deadline:
         text = "У текущего проекта близкий или недавно прошедший срок. Показать заметки и оставшиеся шаги?"
@@ -153,7 +188,7 @@ async def _offer(bot):
     refreshed = await owner_memory.read()
     if not refreshed or choice != (await _pick(refreshed, datetime.now(MOSCOW)))[0]:
         return
-    if owner != config.MASTER_ID or owner_memory.blocked():
+    if owner != config.MASTER_ID or owner_memory.blocked() or (not choice.explicit and _occupied(refreshed)):
         return
     _retry_after = time.monotonic() + 1800
     focus = day.focus if day and choice.signal != "overlap" else None
@@ -240,6 +275,16 @@ async def respond(call, bot):
                      else "Настройки изменились. Пауза не сохранена.")
         except owner_memory._DB_ERRORS:
             reply = "Не удалось сохранить паузу."
+    elif choice.signal == "pending":
+        from sakura_core import goal_plan
+        job = await errands.queue().get(choice.owner, choice.job_id)
+        if (not job or job.status != "paused" or config.MASTER_ID != choice.owner or owner_memory.blocked()
+                or key(job.id, job.index, job.note, job.steps) != choice.stamp):
+            return
+        minutes = int((job.steps[0].args["until"] - time.time()) / 60)
+        reply = (f"План №{job.id} на паузе. Осталось около {minutes} мин.\n{goal_plan.progress(job)}\n"
+                 f"Посмотри варианты в чате или открой /job show {job.id}. "
+                 "Чтобы обновить поиск, нажми «Продолжить».") if minutes > 0 else "Время плана на исходе. Проверь /jobs."
     elif choice.signal:
         fresh = await owner_memory.read()
         if not fresh or fresh.revision != choice.revision or config.MASTER_ID != choice.owner:
