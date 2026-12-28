@@ -94,7 +94,7 @@ async def _pick(profile, now):
                   signal=day.signal, stamp=day.stamp), day
 
 
-def _buttons(token, focus=None):
+def _buttons(token, focus=None, *, materials=False):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     rows = [[
         InlineKeyboardButton(text="Да", callback_data=f"mine:{token}:go"),
@@ -102,6 +102,8 @@ def _buttons(token, focus=None):
     ]]
     if focus:
         rows.append([InlineKeyboardButton(text=f"Напомни в {focus:%H:%M} МСК", callback_data=f"mine:{token}:focus")])
+    if materials:
+        rows.append([InlineKeyboardButton(text="Найти материалы проекта на ПК", callback_data=f"mine:{token}:materials")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -157,12 +159,16 @@ async def _offer(bot):
     focus = day.focus if day and choice.signal != "overlap" else None
     if focus:
         text += " Могу напомнить в начале свободных 25 минут."
-    message = await bot.send_message(choice.owner, text,
-                                     parse_mode=None, reply_markup=_buttons(token, focus))
+    peers = (job_devices.candidates("documents.search", profile.pc)
+             if choice.kind == "project" or choice.signal in ("project", "resume") else [])
+    peer = peers[0] if len(peers) == 1 else None
+    message = await bot.send_message(choice.owner, text, parse_mode=None,
+                                     reply_markup=_buttons(token, focus, materials=peer is not None))
     if not receipt(message) or choice.owner != config.MASTER_ID:
         return
     _pending.clear()
-    _pending[token] = (choice, message.message_id, time.monotonic() + 900, now, focus)
+    _pending[token] = (choice, message.message_id, time.monotonic() + 900, now, focus,
+                       peer.session if peer else "")
     await asyncio.to_thread(policy.mark_sent, "habit", receipt=stamp)
     return True
 
@@ -171,13 +177,13 @@ async def respond(call, bot):
     if not errands.private(call.message, call.from_user):
         await call.answer()
         return
-    match = re.fullmatch(r"mine:([0-9a-f]{24}):(go|later|focus)", call.data)
+    match = re.fullmatch(r"mine:([0-9a-f]{24}):(go|later|focus|materials)", call.data)
     entry = _pending.get(match[1]) if match else None
     if not entry or entry[1] != call.message.message_id or time.monotonic() >= entry[2]:
         await call.answer("Предложение устарело.")
         return
     token, action = match.groups()
-    choice, _, expires, anchor, focus = _pending.pop(token)
+    choice, _, expires, anchor, focus, session = _pending.pop(token)
     await call.answer()
     state = await asyncio.to_thread(policy.load_state)
     profile = await owner_memory.read()
@@ -188,7 +194,26 @@ async def respond(call, bot):
         if choice.owner == config.MASTER_ID:
             await bot.send_message(choice.owner, "Обстоятельства изменились. Ничего не запускала.")
         return
-    if action == "focus":
+    if action == "materials":
+        from sakura_core import goal_plan
+
+        peers = job_devices.candidates("documents.search", profile.pc)
+        if not session or len(peers) != 1 or peers[0].session != session:
+            reply = "Подключение ПК изменилось. Для нового поиска используй /materials."
+        else:
+            try:
+                steps = await goal_plan.build(Request("goal", "материалы проекта", peers[0].device))
+                args = steps[0].args
+                if (args["revision"] != choice.revision or owner_memory.blocked() or time.monotonic() >= expires
+                        or config.MASTER_ID != choice.owner or not job_devices.current(peers[0])):
+                    return
+                args["session"] = session
+                args["until"] = args["start"] + 600
+                job = await errands.queue().submit(choice.owner, "Материалы проекта", steps, key="materials:" + token)
+                reply = f"Поищу по теме проекта на выбранном ПК. Отменить — /job cancel {job.id}."
+            except owner_memory._DB_ERRORS:
+                reply = "Не удалось запланировать поиск материалов. Проверь /jobs."
+    elif action == "focus":
         if not focus or not day or datetime.now(MOSCOW) >= focus:
             reply = "Это окно уже недоступно. Запроси /plan план дня."
         else:
@@ -220,7 +245,7 @@ async def respond(call, bot):
         if not fresh or fresh.revision != choice.revision or config.MASTER_ID != choice.owner:
             return
         reply = (owner_memory.checkpoint(profile) + "\n\n" + day.project
-                 if choice.signal == "project" else day.text)
+                 if choice.signal in ("project", "resume") else day.text)
     elif choice.kind == "project":
         reply = owner_memory.checkpoint(profile)
     elif choice.kind == "docs":

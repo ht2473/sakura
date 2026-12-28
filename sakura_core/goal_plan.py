@@ -316,6 +316,8 @@ async def _read(job, task, args):
         query = task["query"]
     until = min(args["until"], lesson[1].timestamp()) if lesson else args["until"]
     scan = goal_files.search_args(args, task, query, until)
+    if "session" in args:
+        scan["sessions"] = [args["session"]]
     found = await job_search.scan(scan, job=job, guard=lambda: time.time() < until)
     if lesson:
         if lesson != await _lesson():

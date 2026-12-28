@@ -15,6 +15,8 @@ PROMPTS = {
     "overlap": "Два занятия пересекаются. Показать время и план дня?",
     "project": "Нашла в сегодняшнем плане совпадение с темой проекта. Сверим его со следующим шагом?",
     "prepare": "До срока задачи меньше двух часов. Показать свободное время для подготовки?",
+    "return": "За последние сутки прошёл срок задачи, а она ещё открыта. Показать, когда можно к ней вернуться?",
+    "resume": "У проекта остался следующий шаг. Показать заметки и свободные 25 минут?",
 }
 
 
@@ -73,7 +75,7 @@ def collect(now, profile=None, *, anchor=None):
         lines.append("Нет свежего расписания. Свободные промежутки не определяю.")
     if items is None:
         lines.append("Список задач недоступен.")
-    intervals, events, deadlines = [], [], []
+    intervals, events, deadlines, unfinished = [], [], [], []
     topic = preparation._words(profile.projects[profile.active]["topic"]) if profile and profile.active else set()
     related = []
     overlap = conflict = None
@@ -91,13 +93,17 @@ def collect(now, profile=None, *, anchor=None):
         if topic & preparation._words(name) and name != "название скрыто":
             related.append((start, line))
     for item in items or []:
-        if not isinstance(item, dict) or item.get("done") or item.get("due_date") != str(now.date()):
+        if not isinstance(item, dict) or item.get("done"):
             continue
         due = tasks._due_dt(item)
         if not due:
             continue
         due = due.replace(tzinfo=now.tzinfo)
         name = _title(item.get("text"))
+        if now - timedelta(days=1) <= due < now and name != "название скрыто":
+            unfinished.append((due, name))
+        if due.date() != now.date():
+            continue
         clock = due.strftime("%H:%M") if item.get("due_time") else "конца дня"
         line = f"До {clock} · {name}"
         if due < now:
@@ -148,5 +154,20 @@ def collect(now, profile=None, *, anchor=None):
         focus = None
     if not signal and focus and min(deadlines)[0] <= now + timedelta(hours=2):
         signal = "prepare"
+    # Не занимаем последнее свободное окно перед дедлайном другой задачей.
+    # Предлагаем вернуться к работе только после обязательных дел дня.
+    if (not signal and not deadlines and rows is not None and items is not None
+            and profile and profile.contextual and not profile.paused):
+        end = now.replace(hour=22, minute=0, second=0, microsecond=0)
+        slot = _slot(now, end, intervals)
+        if slot and unfinished:
+            due, name = min(unfinished)
+            focus, signal = slot, "return"
+            subject = f"Открытая задача — {name}. Срок прошёл {due:%d.%m в %H:%M}."
+            lines.extend([subject, _window(slot)])
+        elif slot and profile.active and (step := profile.projects[profile.active].get("next")):
+            focus, signal = slot, "resume"
+            subject = "Следующий шаг проекта — " + step + "."
+            project.append(_window(slot))
     return Brief("\n".join(lines), "\n".join(project), signal,
-                 preparation.key(events, rows is None, items is None, signal), focus, subject)
+                 preparation.key(events, rows is None, items is None, signal, subject), focus, subject)
