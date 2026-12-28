@@ -592,7 +592,7 @@ class Agent:
                 payload["features"].append("pc.pair")
             if _os.getenv("SAKURA_DOCUMENT_ROOTS", "").strip():
                 from desktop.core.control import documents
-                payload["features"].extend(("documents.search", "documents.fetch", "documents.fetch_part"))
+                payload["features"].extend(("documents.search", "documents.recent", "documents.fetch", "documents.fetch_part"))
                 if documents.semantic_configured():
                     payload["features"].append("documents.semantic")
         # Добавляем текущий трек — ТОЛЬКО из кэша heartbeat (не блокируем
@@ -963,7 +963,7 @@ class Agent:
             """command_result по контракту {ok, status, detail} (desktop.core.results)."""
             await self._send_result(cmd_id, res, extra)
 
-        if action in ("documents.search", "documents.semantic", "documents.fetch", "documents.fetch_part",
+        if action in ("documents.search", "documents.recent", "documents.semantic", "documents.fetch", "documents.fetch_part",
                       "process.check", "pc.health", "pc.pair", "pc.check"):
             from desktop.core.control.owner_jobs import run
             result = await run(self, _command_socket.get(), action, cmd_id, arg, confirmed)

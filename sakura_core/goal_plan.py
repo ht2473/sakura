@@ -67,12 +67,19 @@ def _stage(text):
             task = {"kind": kind, "pdf": pdf}
         elif m := re.fullmatch(r"напомни(?: мне)? (.{1,180})", part, re.IGNORECASE):
             task = {"kind": "remind", "text": m[1]}
-        elif m := re.fullmatch(r"дождись (?:файла|документа) (.+)", part, re.IGNORECASE):
-            name = m[1].strip(" «»")
+        elif m := re.fullmatch(r"дождись нового (?:файла|документа) по описанию (.+)", part, re.IGNORECASE):
+            query = m[1].strip()
+            if not 2 <= len(query) <= 180 or query.startswith(("@", "/")) or not any(c.isalpha() for c in query):
+                raise ValueError("Укажи короткое описание нового файла.")
+            task = {"kind": "wait_file", "query": query, "recent": True, "description": True}
+        elif m := re.fullmatch(r"дождись (обновления |нового )?(?:файла|документа) (.+)", part, re.IGNORECASE):
+            name = m[2].strip(" «»")
             match = _FILE.fullmatch(name)
             if not match or match[1].lower() not in job_devices.EXTENSIONS or name.startswith("."):
                 raise ValueError("Для ожидания нужно точное имя с расширением, например План.docx.")
             task = {"kind": "wait_file", "query": name}
+            if m[1]:
+                task["recent"] = True
         elif m := re.fullmatch(r"найди (.+)", part, re.IGNORECASE):
             variants = [v.strip() for v in re.split(r"\s+или\s+", m[1], flags=re.IGNORECASE)]
             if len(variants) > 2 or any(not v or len(v) > 180 or v.startswith(("@", "/")) for v in variants):
@@ -186,6 +193,8 @@ def progress(job):
     for i, task in enumerate(tasks):
         if i not in done:
             label = f"{i + 1}. " + _LABEL[task["kind"]] + (" PDF" if task.get("pdf") else "")
+            if task.get("recent"):
+                label += " по описанию с начала плана" if task.get("description") else " с новой датой изменения"
             if "deliver" in task:
                 label += " и выдача " + ("PDF" if task["deliver"] == "pdf" else "файла")
             parts.setdefault(task.get("stage", 0), []).append(label)
@@ -210,6 +219,8 @@ async def revise(queue, owner, command):
         if task["kind"] not in {"search", "alternate", "wait_file"}:
             return False
         prefix = "дождись файла " if task["kind"] == "wait_file" else "найди "
+        if task.get("description"):
+            prefix = "дождись нового файла по описанию "
         parsed = _stage(prefix + query.strip())
         if len(parsed) != 1:
             return False
@@ -304,14 +315,8 @@ async def _read(job, task, args):
     else:
         query = task["query"]
     until = min(args["until"], lesson[1].timestamp()) if lesson else args["until"]
-    found = await job_search.scan({"query": query, "device": args["device"], "until": until,
-                                   "watch": kind == "wait_file"},
-                                  job=job, guard=lambda: time.time() < until)
-    if kind == "wait_file" and isinstance(found, job_search.Found) and not any(
-        item.get("exact") is True and item["name"].casefold() == query.casefold()
-        for _, items in found.groups for item in items
-    ):
-        return Outcome.wait("Жду точного совпадения имени файла.", delay=90)
+    scan = goal_files.search_args(args, task, query, until)
+    found = await job_search.scan(scan, job=job, guard=lambda: time.time() < until)
     if lesson:
         if lesson != await _lesson():
             return Outcome.fail("Занятие уже началось или расписание изменилось. Повтори запрос.")

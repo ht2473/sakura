@@ -94,6 +94,11 @@ async def run(agent, peer, action, cmd_id, arg, confirmed):
             return R.unsupported("на ПК не выбраны папки для поиска документов")
         if action == "documents.search":
             return session.documents.search(arg, roots, active)
+        if action == "documents.recent":
+            parts = re.fullmatch(r"([0-9]{1,12}) (.{1,180})", arg)
+            if not parts or not parts[2].isprintable() or not parts[2].strip():
+                return R.failed("нужны время начала плана и описание файла")
+            return session.documents.search(parts[2], roots, active, after=int(parts[1]))
         if action == "documents.semantic":
             return session.documents.semantic(arg, roots, active)
         if action == "documents.fetch":

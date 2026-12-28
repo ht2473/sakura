@@ -33,7 +33,7 @@ SETTINGS = {"вайфай": "wifi", "wi-fi": "wifi", "wifi": "wifi", "блюту
             "хранилища": "storage", "приложений": "apps", "экрана": "display", "геолокации": "location"}
 SEMANTIC = re.compile(r"^(?:/semantic\b|(?:найди|поищи) (?:мне )?(?:на пк )?по смыслу\b)", re.IGNORECASE)
 GOAL = re.compile(r"^(?:/plan\b|составь и выполни план\b|подготовь меня к\b)", re.IGNORECASE)
-_CHAIN = re.compile(r"^(?:найди (?:файл|документ|таблицу|презентацию) |дождись (?:файла|документа) )"
+_CHAIN = re.compile(r"^(?:найди (?:файл|документ|таблицу|презентацию) |дождись (?:(?:нового |обновления )?(?:файла|документа)) )"
                     r".+?[,; ]+(?:(?:и|а) )?(?:затем|потом|после этого) ", re.IGNORECASE)
 CROSS = re.compile(r"^(/find_everywhere|найди везде|поищи везде|/refine_everywhere|уточни поиск везде|"
                    r"/everywhere_status|статус поиска везде)\b", re.IGNORECASE)

@@ -131,7 +131,7 @@ class _Cache:
         return value
 
 
-def _candidates(roots, query, active, deadline):
+def _candidates(roots, query, active, deadline, *, modified=None):
     entries = MAX_ENTRIES
     possible = []
     configured = [Path(p.strip()) for p in os.getenv("SAKURA_DOCUMENT_ROOTS", "").split(";") if p.strip()]
@@ -171,6 +171,8 @@ def _candidates(roots, query, active, deadline):
                             partial = True
                             continue
                         info = path.lstat()
+                        if modified and not modified(info):
+                            continue
                         # Дату съёмки нельзя отсеивать по времени копирования файла.
                         if ext not in IMAGES and not query.accepts(ext, info.st_mtime):
                             continue
@@ -185,10 +187,10 @@ def _candidates(roots, query, active, deadline):
     return possible, partial
 
 
-def _search(roots, query, active, cache, *, ranking=None):
+def _search(roots, query, active, cache, *, ranking=None, modified=None):
     deadline = time.monotonic() + (semantic_search.MAX_SECONDS if ranking else MAX_SECONDS)
     remaining = MAX_BYTES
-    possible, partial = _candidates(roots, query, active, deadline)
+    possible, partial = _candidates(roots, query, active, deadline, modified=modified)
     labels = Labels(roots)
     best = []
     for _, _, path, ext, size in sorted(possible, reverse=True):
@@ -203,6 +205,8 @@ def _search(roots, query, active, cache, *, ranking=None):
         try:
             raw, info = _read(path, roots)
             remaining -= len(raw)
+            if modified and not modified(info):
+                continue
             digest = hashlib.sha256(raw).hexdigest()
             value = cache.get(raw, ext, digest)
             partial |= value.incomplete
@@ -242,12 +246,18 @@ class Offers:
         self.cache = _Cache()
         self.models = semantic_search.Models()
 
-    def search(self, arg, roots, active):
+    def search(self, arg, roots, active, *, after=None):
         try:
             query = Query(arg)
         except (ValueError, OverflowError):
             return R.failed("уточни тему, тип документа или дату изменения")
-        best, partial = _search(roots, query, active, self.cache)
+        # Отбор до ранжирования и повторно после чтения. Дата съёмки фото тут не участвует.
+        upper = int(time.time())
+
+        def modified(info):
+            return after < info.st_mtime_ns // 10**9 <= upper
+
+        best, partial = _search(roots, query, active, self.cache, modified=modified if after is not None else None)
         return self._publish(query, best, partial)
 
     def semantic(self, arg, roots, active):

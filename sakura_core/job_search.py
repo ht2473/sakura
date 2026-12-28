@@ -90,10 +90,12 @@ _RECOVERY = {
 }
 
 
-async def _search_peer(peer, query, semantic, allowed):
+async def _search_peer(peer, query, semantic, allowed, after=None):
     """Смена способа чтения только на исходном подключении. Не повторять неизвестные ошибки."""
     if not await allowed(peer):
         return None, ""
+    if after is not None:
+        return await devices.request(peer, "documents.recent", f"{after} {query}"), ""
     if not semantic:
         return await devices.request(peer, "documents.search", query), ""
     if "documents.semantic" not in peer.features:
@@ -149,12 +151,15 @@ async def scan(args, *, replayable=False, job=None, guard=None):
             return await devices.request(peer, "documents.semantic", args["query"])
         return None
 
-    results = await asyncio.gather(*(_search_peer(p, args["query"], semantic, allowed) for p in peers))
+    after = args.get("modified_after")
+    if after is not None and any("documents.recent" not in p.features for p in peers):
+        return Outcome.fail("Обнови клиент ПК для поиска новых версий файлов.")
+    results = await asyncio.gather(*(_search_peer(p, args["query"], semantic, allowed, after) for p in peers))
     notes = list(dict.fromkeys(note for _, note in results if note))
     replies = [reply for reply, _ in results]
     # Не подменять ожидание конкретного файла и поиск по полному имени похожим результатом.
     manual = semantic
-    if (not semantic and not watch and not re.search(r'\.\w{1,8}[»"]?$', args["query"])
+    if (after is None and not semantic and not watch and not re.search(r'\.\w{1,8}[»"]?$', args["query"])
             and all(r and not devices.success(r) and r.get("files") == [] for r in replies)):
         retry = [i for i, p in enumerate(peers) if "documents.semantic" in p.features]
         if retry and await allowed(peers[retry[0]]) and all(devices.current(p) for p in peers):
@@ -194,7 +199,15 @@ async def scan(args, *, replayable=False, job=None, guard=None):
                        not in peer.features for item in items)):
             error = Outcome.fail("Не удалось проверить список файлов")
             continue
-        groups.append((peer, items))
+        original_count = len(items)
+        if after is not None:
+            items = [item for item in items if after < item["mtime"] <= int(time.time())]
+        if args.get("exact_name"):
+            items = [item for item in items if item.get("exact") is True
+                     and item["name"].casefold() == args["query"].casefold()]
+        partial |= len(items) != original_count
+        if items:
+            groups.append((peer, items))
     if not groups:
         if watch and (error is None or error.status == "unknown"):
             return Outcome.wait("Совпадений пока нет, проверю ещё раз" if not error else "Жду ответа от ПК",
@@ -333,6 +346,8 @@ async def transfer(job, args, found, scope, grant, pdf, bot, review, *, selected
             return Outcome.wait("Передача остановлена до отправки файла.", delay=5)
         fresh = await scan(args, job=job)
         if isinstance(fresh, Outcome):
+            if args.get("watch") and fresh.status == "waiting":
+                return fresh
             return Outcome.fail("Не удалось повторно проверить файл. Повтори поиск.")
         return await review(fresh, "Не удалось проверить или обработать файл. Обновила список.")
     if not await permitted():

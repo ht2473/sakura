@@ -118,18 +118,28 @@ def selected(job, position):
     return None
 
 
+def search_args(args, task, query, until):
+    """Сохраняем условия ожидания при повторной проверке перед отправкой."""
+    scan = {"device": args["device"], "until": until, "query": query,
+            "watch": task["kind"] == "wait_file"}
+    if scan["watch"]:
+        scan["exact_name"] = not task.get("description")
+        if task.get("recent"):
+            scan["modified_after"] = int(args["start"])
+    return scan
+
+
 async def deliver(job, position, bot, result, *, picked):
     args = job.steps[0].args
     task = args["tasks"][position]
-    scan = {"device": args["device"], "until": args["until"], "query": task["query"],
-            "watch": task["kind"] == "wait_file"}
+    scan = search_args(args, task, task["query"], args["until"])
 
     async def review(fresh, reason):
         return await pause(job, position, bot, reason, fresh)
 
     scope = job_search._scope(result, task["query"])
     grant = args.get("rights", {}).get(scope)
-    if not picked and (not grant or "picked" in task or task.get("edited")):
+    if not picked and (not grant or "picked" in task or task.get("edited") or task.get("description")):
         return await review(result, "Проверь найденное перед отправкой.")
     return await job_search.transfer(job, scan, result, scope, grant, task["deliver"] == "pdf",
                                      bot, review, selected=picked)
